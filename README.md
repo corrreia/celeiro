@@ -60,7 +60,15 @@ await env.SYS.nodes.list()                   // heartbeats + counters of every n
 await env.SYS.workers.deploy("demo", { code, hosts: ["demo.example.com"] })
 await env.SYS.workers.rollback("demo", version)
 await env.SYS.workers.delete("demo")
+
+// raw HTTP, like a service binding (no JSON parsing, no throwing):
+const res = await env.SYS.fetch("/workers/demo/versions")
 ```
+
+Under the hood `env.SYS` is a workerd `wrapped` binding around a `service`
+binding to cellar's unix socket; every method is one plain HTTP/JSON request
+(`GET /workers`, `PUT /workers/<name>`, `POST /workers/<name>/rollback`,
+`GET /nodes`, … — see `crates/cellar-sys/src/api.rs`).
 
 - Workers without a grant have no `env.SYS`. A `read` grant is wired to a
   socket that refuses writes.

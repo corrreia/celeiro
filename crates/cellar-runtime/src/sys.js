@@ -43,6 +43,18 @@ class Sys {
     Object.freeze(this);
   }
 
+  /**
+   * Raw access to the SYS HTTP API, like a service binding's fetch(). Takes a
+   * path ("/nodes"), a URL or a Request; the host is ignored. Returns the
+   * Response as is (no JSON parsing, no throwing on errors). Same
+   * permissions as the methods: a read grant gets 403 on writes.
+   */
+  fetch(input, init) {
+    const req = new Request(typeof input === "string" && input.startsWith("/") ? `http://sys${input}` : input, init);
+    const url = new URL(req.url);
+    return this.#api.fetch(new Request(`http://sys${url.pathname}${url.search}`, req));
+  }
+
   /** Who this binding is: { access: "read" | "admin" }. */
   whoami() {
     return this.#call("GET", "/whoami");
