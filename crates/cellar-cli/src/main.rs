@@ -33,6 +33,9 @@ enum Cmd {
         /// How often to check S3 for deploys, in seconds.
         #[arg(long, env = "CELLAR_POLL_INTERVAL", default_value_t = 2)]
         poll_interval: u64,
+        /// Name of this node, passed to workers as `cf-cellar-node`. Defaults to the hostname.
+        #[arg(long, env = "CELLAR_NODE_NAME")]
+        node_name: Option<String>,
     },
     /// Upload a worker (single ES module) and make it live on every node.
     Deploy {
@@ -81,7 +84,10 @@ async fn main() -> Result<()> {
         .init();
 
     match Cli::parse().cmd {
-        Cmd::Serve { s3, listen, data_dir, workerd_bin, poll_interval } => {
+        Cmd::Serve { s3, listen, data_dir, workerd_bin, poll_interval, node_name } => {
+            let node_name = node_name
+                .or_else(|| std::fs::read_to_string("/proc/sys/kernel/hostname").ok().map(|h| h.trim().to_string()))
+                .unwrap_or_else(|| "unknown".into());
             let store = Store::connect(&s3)?;
             let routes: SharedRoutes = Arc::new(arc_swap::ArcSwap::from_pointee(RouteTable::default()));
             let data_dir = std::path::absolute(&data_dir)?;
@@ -100,7 +106,7 @@ async fn main() -> Result<()> {
             };
             tokio::select! {
                 r = cellar_runtime::run(cfg, store, routes.clone()) => r,
-                r = cellar_router::serve(listen, routes) => r,
+                r = cellar_router::serve(listen, routes, node_name) => r,
                 r = cellar_r2::serve(&r2_socket, r2) => r,
                 r = cellar_kv::serve(&kv_socket, kv) => r,
                 _ = shutdown_signal() => { tracing::info!("shutting down"); Ok(()) }

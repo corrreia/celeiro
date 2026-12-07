@@ -58,14 +58,19 @@ fn normalize_host(host: &str) -> String {
     without_port.to_ascii_lowercase()
 }
 
-pub async fn serve(addr: SocketAddr, routes: SharedRoutes) -> Result<()> {
+/// Header telling the worker which node served the request.
+pub const NODE_HEADER: &str = "cf-cellar-node";
+
+pub async fn serve(addr: SocketAddr, routes: SharedRoutes, node: String) -> Result<()> {
+    let node = HeaderValue::from_str(&node).unwrap_or(HeaderValue::from_static("unknown"));
     let listener = TcpListener::bind(addr).await?;
     tracing::info!(%addr, "router listening");
     loop {
         let (stream, peer) = listener.accept().await?;
         let routes = routes.clone();
+        let node = node.clone();
         tokio::spawn(async move {
-            let svc = service_fn(move |req| handle(req, routes.clone(), peer));
+            let svc = service_fn(move |req| handle(req, routes.clone(), peer, node.clone()));
             let conn = hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(stream), svc);
             if let Err(e) = conn.await {
                 tracing::debug!(%peer, error = %e, "connection closed with error");
@@ -74,7 +79,7 @@ pub async fn serve(addr: SocketAddr, routes: SharedRoutes) -> Result<()> {
     }
 }
 
-async fn handle(mut req: Request<Incoming>, routes: SharedRoutes, peer: SocketAddr) -> Result<Response<Body>, hyper::Error> {
+async fn handle(mut req: Request<Incoming>, routes: SharedRoutes, peer: SocketAddr, node: HeaderValue) -> Result<Response<Body>, hyper::Error> {
     let host = req
         .headers()
         .get(HOST)
@@ -90,6 +95,7 @@ async fn handle(mut req: Request<Incoming>, routes: SharedRoutes, peer: SocketAd
     if let Ok(ip) = HeaderValue::from_str(&peer.ip().to_string()) {
         req.headers_mut().insert("cf-connecting-ip", ip);
     }
+    req.headers_mut().insert(NODE_HEADER, node);
 
     match forward(req, &socket).await {
         Ok(resp) => Ok(resp),
