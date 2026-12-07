@@ -5,7 +5,7 @@ mod conformance;
 mod workers;
 
 pub use conformance::{CheckResult, run_conformance};
-pub use workers::{WorkerManifest, validate_worker_name};
+pub use workers::{R2BucketBinding, WorkerManifest, validate_binding_name, validate_bucket_name, validate_worker_name};
 
 use std::sync::Arc;
 

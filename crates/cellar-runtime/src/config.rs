@@ -15,10 +15,38 @@ pub struct LocalWorker<'a> {
     pub socket: &'a Path,
 }
 
-pub fn render(workers: &[LocalWorker<'_>]) -> Result<String> {
+/// Header carrying the bucket name to cellar's R2 service.
+pub const R2_BUCKET_HEADER: &str = "cellar-r2-bucket";
+
+fn r2_service(bucket: &str) -> String {
+    format!("cellar-r2:{bucket}")
+}
+
+/// `r2_socket` is cellar's R2 service; required if any worker binds a bucket.
+pub fn render(workers: &[LocalWorker<'_>], r2_socket: Option<&Path>) -> Result<String> {
     let mut services = String::new();
     let mut sockets = String::new();
     let mut defs = String::new();
+
+    // One external service per bucket, all on the same socket; workerd injects
+    // the bucket header, so a worker can only reach buckets it is bound to.
+    let mut buckets: Vec<&str> = workers.iter().flat_map(|w| w.manifest.r2_buckets.iter().map(|b| b.bucket.as_str())).collect();
+    buckets.sort_unstable();
+    buckets.dedup();
+    if !buckets.is_empty() {
+        let Some(sock) = r2_socket.and_then(|p| p.to_str()) else { bail!("R2 bindings need the R2 service socket") };
+        for b in &buckets {
+            cellar_storage::validate_bucket_name(b)?;
+            writeln!(
+                services,
+                "    (name = {}, external = (address = {}, http = (injectRequestHeaders = [(name = {}, value = {})]))),",
+                q(&r2_service(b)),
+                q(&format!("unix:{sock}")),
+                q(R2_BUCKET_HEADER),
+                q(b)
+            )?;
+        }
+    }
 
     for (i, w) in workers.iter().enumerate() {
         let m = w.manifest;
@@ -39,13 +67,19 @@ pub fn render(workers: &[LocalWorker<'_>]) -> Result<String> {
             q(&m.name)
         )?;
         let flags: Vec<String> = m.compatibility_flags.iter().map(|f| q(f)).collect();
+        let mut bindings = Vec::new();
+        for b in &m.r2_buckets {
+            cellar_storage::validate_binding_name(&b.binding)?;
+            bindings.push(format!("(name = {}, r2Bucket = {})", q(&b.binding), q(&r2_service(&b.bucket))));
+        }
         write!(
             defs,
-            "\nconst w{i} :Workerd.Worker = (\n  modules = [ (name = {}, esModule = embed {}) ],\n  compatibilityDate = {},\n  compatibilityFlags = [{}],\n);\n",
+            "\nconst w{i} :Workerd.Worker = (\n  modules = [ (name = {}, esModule = embed {}) ],\n  compatibilityDate = {},\n  compatibilityFlags = [{}],\n  bindings = [{}],\n);\n",
             q(&m.main_module),
             q(&w.module_path),
             q(&m.compatibility_date),
-            flags.join(", ")
+            flags.join(", "),
+            bindings.join(", ")
         )?;
     }
 
@@ -94,6 +128,7 @@ mod tests {
             main_module: "worker.js".into(),
             compatibility_date: "2026-12-01".into(),
             compatibility_flags: vec!["nodejs_compat".into()],
+            r2_buckets: vec![],
         }
     }
 
@@ -101,10 +136,13 @@ mod tests {
     fn renders_one_service_and_socket_per_worker() {
         let (a, b) = (manifest("a"), manifest("b"));
         let (sa, sb) = (PathBuf::from("/d/s/0.sock"), PathBuf::from("/d/s/1.sock"));
-        let out = render(&[
-            LocalWorker { manifest: &a, module_path: "workers/a/worker.js".into(), socket: &sa },
-            LocalWorker { manifest: &b, module_path: "workers/b/worker.js".into(), socket: &sb },
-        ])
+        let out = render(
+            &[
+                LocalWorker { manifest: &a, module_path: "workers/a/worker.js".into(), socket: &sa },
+                LocalWorker { manifest: &b, module_path: "workers/b/worker.js".into(), socket: &sb },
+            ],
+            None,
+        )
         .unwrap();
         assert!(out.contains(r#"(name = "a", worker = .w0),"#));
         assert!(out.contains(r#"address = "unix:/d/s/1.sock", http = (), service = "b""#));
@@ -117,10 +155,34 @@ mod tests {
         let mut m = manifest("a");
         m.compatibility_date = "tomorrow".into();
         let s = PathBuf::from("/s");
-        assert!(render(&[LocalWorker { manifest: &m, module_path: "x".into(), socket: &s }]).is_err());
+        assert!(render(&[LocalWorker { manifest: &m, module_path: "x".into(), socket: &s }], None).is_err());
         let mut m = manifest("a");
         m.compatibility_flags = vec!["x\"]".into()];
-        assert!(render(&[LocalWorker { manifest: &m, module_path: "x".into(), socket: &s }]).is_err());
+        assert!(render(&[LocalWorker { manifest: &m, module_path: "x".into(), socket: &s }], None).is_err());
+        let mut m = manifest("a");
+        m.r2_buckets = vec![cellar_storage::R2BucketBinding { binding: "B".into(), bucket: "photos".into() }];
+        assert!(render(&[LocalWorker { manifest: &m, module_path: "x".into(), socket: &s }], None).is_err(), "r2 needs a socket");
+    }
+
+    #[test]
+    fn renders_r2_bindings() {
+        let mut a = manifest("a");
+        a.r2_buckets = vec![cellar_storage::R2BucketBinding { binding: "PHOTOS".into(), bucket: "photos".into() }];
+        let mut b = manifest("b");
+        b.r2_buckets = vec![cellar_storage::R2BucketBinding { binding: "P".into(), bucket: "photos".into() }];
+        let s = PathBuf::from("/d/s/0.sock");
+        let r2 = PathBuf::from("/d/r2.sock");
+        let out = render(
+            &[
+                LocalWorker { manifest: &a, module_path: "a.js".into(), socket: &s },
+                LocalWorker { manifest: &b, module_path: "b.js".into(), socket: &s },
+            ],
+            Some(&r2),
+        )
+        .unwrap();
+        assert_eq!(out.matches("external = ").count(), 1, "one service per bucket:\n{out}");
+        assert!(out.contains(r#"injectRequestHeaders = [(name = "cellar-r2-bucket", value = "photos")]"#));
+        assert!(out.contains(r#"bindings = [(name = "PHOTOS", r2Bucket = "cellar-r2:photos")]"#));
     }
 
     #[test]

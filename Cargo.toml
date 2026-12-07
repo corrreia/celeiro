@@ -11,8 +11,12 @@ license = "Apache-2.0"
 cellar-storage = { path = "crates/cellar-storage" }
 cellar-runtime = { path = "crates/cellar-runtime" }
 cellar-router = { path = "crates/cellar-router" }
+cellar-r2 = { path = "crates/cellar-r2" }
 
 anyhow = "1"
+aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", "default-https-client", "behavior-version-latest"] }
+aws-smithy-types = { version = "1", features = ["http-body-1-x"] }
+base64 = "0.22"
 arc-swap = "1"
 bytes = "1"
 clap = { version = "4", features = ["derive", "env"] }
