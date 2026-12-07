@@ -9,6 +9,8 @@ external S3-compatible store (RustFS, MinIO, R2, AWS, ...).
 - **S3 is the source of truth.** A node's local disk is a disposable cache,
   rebuilt from S3 on start.
 
+See [docs/architecture.md](docs/architecture.md) for what workerd does and what cellar adds.
+
 ## Quick start
 
 ```sh
