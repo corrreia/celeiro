@@ -1,6 +1,6 @@
 // cellar demo: one page showing which node served you, a guestbook in KV
 // and file uploads in R2. Deploy with
-//   cellar deploy examples/demo/worker.js --name demo --host <node-ip> ... \
+//   cellar deploy examples/demo/worker.js --name demo --host demo.cellar.example.com --host <node-ip> ... \
 //     --kv KV=demo --r2 FILES=demo-files
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
