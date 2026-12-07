@@ -1,0 +1,16 @@
+[package]
+name = "cellar-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+cellar-router.workspace = true
+cellar-storage.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+libc = "0.2"
+
+[dev-dependencies]
+tempfile.workspace = true

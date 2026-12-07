@@ -1,0 +1,11 @@
+# One cellar node. S3 is external: point the CELLAR_S3_* variables at your
+# store (RustFS, MinIO, R2, AWS...). Scale with `docker compose up --scale cellar=N`
+# behind any load balancer — every node is identical.
+services:
+  cellar:
+    build: .
+    image: cellar:dev
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    env_file: .env
