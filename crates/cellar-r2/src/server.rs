@@ -20,9 +20,9 @@ use hyper_util::rt::TokioIo;
 use tokio::net::UnixListener;
 use tokio::sync::mpsc;
 
-use cellar_blob::{Backend, BackendError, BodyIn, BodyOut, ListParams, ObjectMeta, WriteCond};
 use crate::logic::{conditional_passes, parse_content_range, range_header, validate_key};
 use crate::protocol::*;
+use cellar_blob::{Backend, BackendError, BodyIn, BodyOut, ListParams, ObjectMeta, WriteCond};
 
 /// Header workerd injects to tell us which bucket a binding targets.
 pub const BUCKET_HEADER: &str = "cellar-r2-bucket";
@@ -39,9 +39,14 @@ pub async fn serve<B: Backend>(socket: &Path, backend: Arc<B>) -> Result<()> {
         tokio::spawn(async move {
             let svc = service_fn(move |req| {
                 let backend = backend.clone();
-                async move { Ok::<_, Infallible>(handle(req, &*backend).await.unwrap_or_else(error_response)) }
+                async move {
+                    Ok::<_, Infallible>(handle(req, &*backend).await.unwrap_or_else(error_response))
+                }
             });
-            if let Err(e) = hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(stream), svc).await {
+            if let Err(e) = hyper::server::conn::http1::Builder::new()
+                .serve_connection(TokioIo::new(stream), svc)
+                .await
+            {
                 tracing::debug!(error = %e, "r2 connection error");
             }
         });
@@ -75,8 +80,12 @@ async fn handle<B: Backend>(req: Request<Incoming>, backend: &B) -> HResult {
 
     match *req.method() {
         Method::GET => {
-            let raw = req.headers().get(HEADER_REQUEST).ok_or_else(|| R2Error::invalid_argument("missing request"))?;
-            let parsed: R2Request = serde_json::from_slice(raw.as_bytes()).map_err(|e| R2Error::invalid_argument(format!("bad request: {e}")))?;
+            let raw = req
+                .headers()
+                .get(HEADER_REQUEST)
+                .ok_or_else(|| R2Error::invalid_argument("missing request"))?;
+            let parsed: R2Request = serde_json::from_slice(raw.as_bytes())
+                .map_err(|e| R2Error::invalid_argument(format!("bad request: {e}")))?;
             match parsed {
                 R2Request::Head(r) => head(backend, &bucket, r).await,
                 R2Request::Get(r) => get(backend, &bucket, r).await,
@@ -85,35 +94,51 @@ async fn handle<B: Backend>(req: Request<Incoming>, backend: &B) -> HResult {
             }
         }
         Method::PUT => {
-            let meta_size: usize = header_num(&req, HEADER_METADATA_SIZE).ok_or_else(|| R2Error::invalid_argument("missing metadata size"))?;
+            let meta_size: usize = header_num(&req, HEADER_METADATA_SIZE)
+                .ok_or_else(|| R2Error::invalid_argument("missing metadata size"))?;
             let total: Option<u64> = header_num(&req, CONTENT_LENGTH.as_str());
             let (json, value) = split_body(req.into_body(), meta_size).await?;
             let value_len = total.map(|t| t.saturating_sub(meta_size as u64));
-            let parsed: R2Request = serde_json::from_slice(&json).map_err(|e| R2Error::invalid_argument(format!("bad request: {e}")))?;
-            let body = |rx| BodyIn { rx, len: value_len.unwrap_or(0) };
+            let parsed: R2Request = serde_json::from_slice(&json)
+                .map_err(|e| R2Error::invalid_argument(format!("bad request: {e}")))?;
+            let body = |rx| BodyIn {
+                rx,
+                len: value_len.unwrap_or(0),
+            };
             match parsed {
                 R2Request::Put(r) => {
-                    value_len.ok_or_else(|| R2Error::invalid_argument("put requires a known length"))?;
+                    value_len
+                        .ok_or_else(|| R2Error::invalid_argument("put requires a known length"))?;
                     put(backend, &bucket, r, body(value)).await
                 }
                 R2Request::Delete(r) => delete(backend, &bucket, r).await,
                 R2Request::CreateMultipartUpload(r) => {
                     validate_key(&r.object)?;
-                    let upload_id = backend.create_multipart(&bucket, &r.object, r.http_fields, r.custom_fields).await?;
+                    let upload_id = backend
+                        .create_multipart(&bucket, &r.object, r.http_fields, r.custom_fields)
+                        .await?;
                     Ok(json_response(&CreateMultipartResponse { upload_id }))
                 }
                 R2Request::UploadPart(r) => {
-                    value_len.ok_or_else(|| R2Error::invalid_argument("uploadPart requires a known length"))?;
-                    let etag = backend.upload_part(&bucket, &r.object, &r.upload_id, r.part_number, body(value)).await?;
+                    value_len.ok_or_else(|| {
+                        R2Error::invalid_argument("uploadPart requires a known length")
+                    })?;
+                    let etag = backend
+                        .upload_part(&bucket, &r.object, &r.upload_id, r.part_number, body(value))
+                        .await?;
                     Ok(json_response(&UploadPartResponse { etag }))
                 }
                 R2Request::CompleteMultipartUpload(r) => {
                     let parts = r.parts.into_iter().map(|p| (p.part, p.etag)).collect();
-                    let meta = backend.complete_multipart(&bucket, &r.object, &r.upload_id, parts).await?;
+                    let meta = backend
+                        .complete_multipart(&bucket, &r.object, &r.upload_id, parts)
+                        .await?;
                     Ok(json_response(&object_response(&meta, None)))
                 }
                 R2Request::AbortMultipartUpload(r) => {
-                    backend.abort_multipart(&bucket, &r.object, &r.upload_id).await?;
+                    backend
+                        .abort_multipart(&bucket, &r.object, &r.upload_id)
+                        .await?;
                     Ok(empty())
                 }
                 R2Request::Unsupported => Err(R2Error::unsupported("this R2 method").into()),
@@ -126,7 +151,10 @@ async fn handle<B: Backend>(req: Request<Incoming>, backend: &B) -> HResult {
 
 async fn head<B: Backend>(backend: &B, bucket: &str, r: HeadRequest) -> HResult {
     validate_key(&r.object)?;
-    let meta = backend.head(bucket, &r.object).await?.ok_or_else(R2Error::no_such_key)?;
+    let meta = backend
+        .head(bucket, &r.object)
+        .await?
+        .ok_or_else(R2Error::no_such_key)?;
     Ok(json_response(&object_response(&meta, None)))
 }
 
@@ -146,9 +174,15 @@ async fn get<B: Backend>(backend: &B, bucket: &str, r: GetRequest) -> HResult {
     for _ in 0..3 {
         let mut checked: Option<ObjectMeta> = None;
         if let Some(cond) = &r.only_if {
-            let meta = backend.head(bucket, &r.object).await?.ok_or_else(R2Error::no_such_key)?;
+            let meta = backend
+                .head(bucket, &r.object)
+                .await?
+                .ok_or_else(R2Error::no_such_key)?;
             if !conditional_passes(cond, Some((&meta.etag, meta.uploaded_ms))) {
-                return Err(Failure(R2Error::precondition_failed(), Some(Box::new(object_response(&meta, None)))));
+                return Err(Failure(
+                    R2Error::precondition_failed(),
+                    Some(Box::new(object_response(&meta, None))),
+                ));
             }
             checked = Some(meta);
         }
@@ -156,20 +190,38 @@ async fn get<B: Backend>(backend: &B, bucket: &str, r: GetRequest) -> HResult {
         if zero_len {
             let meta = match checked {
                 Some(m) => m,
-                None => backend.head(bucket, &r.object).await?.ok_or_else(R2Error::no_such_key)?,
+                None => backend
+                    .head(bucket, &r.object)
+                    .await?
+                    .ok_or_else(R2Error::no_such_key)?,
             };
             let offset = r.range.and_then(|x| x.offset).unwrap_or(0);
-            let resp = object_response(&meta, Some(Range { offset: Some(offset), length: Some(0), suffix: None }));
+            let resp = object_response(
+                &meta,
+                Some(Range {
+                    offset: Some(offset),
+                    length: Some(0),
+                    suffix: None,
+                }),
+            );
             return Ok(json_response(&resp));
         }
 
         let if_match = checked.map(|m| m.etag);
         let pinned = if_match.is_some();
-        match backend.get(bucket, &r.object, range.clone(), if_match).await {
+        match backend
+            .get(bucket, &r.object, range.clone(), if_match)
+            .await
+        {
             Ok(res) => {
-                let resp_range = if range.is_some() { res.content_range.as_deref().and_then(parse_content_range) } else { None };
+                let resp_range = if range.is_some() {
+                    res.content_range.as_deref().and_then(parse_content_range)
+                } else {
+                    None
+                };
                 let body_len = resp_range.and_then(|x| x.length).unwrap_or(res.meta.size);
-                let meta_json = serde_json::to_vec(&object_response(&res.meta, resp_range)).map_err(|_| R2Error::internal())?;
+                let meta_json = serde_json::to_vec(&object_response(&res.meta, resp_range))
+                    .map_err(|_| R2Error::internal())?;
                 return Ok(meta_then_body(meta_json, body_len, res.body));
             }
             Err(BackendError::PreconditionFailed) if pinned => continue,
@@ -187,7 +239,10 @@ async fn put<B: Backend>(backend: &B, bucket: &str, r: PutRequest, body: BodyIn)
         None => WriteCond::Always,
         Some(c) => {
             let current = backend.head(bucket, &r.object).await?;
-            if !conditional_passes(c, current.as_ref().map(|m| (m.etag.as_str(), m.uploaded_ms))) {
+            if !conditional_passes(
+                c,
+                current.as_ref().map(|m| (m.etag.as_str(), m.uploaded_ms)),
+            ) {
                 return Err(R2Error::precondition_failed().into());
             }
             match current {
@@ -196,7 +251,17 @@ async fn put<B: Backend>(backend: &B, bucket: &str, r: PutRequest, body: BodyIn)
             }
         }
     };
-    let meta = backend.put(bucket, &r.object, body, r.http_fields, r.custom_fields, r.md5, cond).await?;
+    let meta = backend
+        .put(
+            bucket,
+            &r.object,
+            body,
+            r.http_fields,
+            r.custom_fields,
+            r.md5,
+            cond,
+        )
+        .await?;
     Ok(json_response(&object_response(&meta, None)))
 }
 
@@ -208,7 +273,11 @@ async fn delete<B: Backend>(backend: &B, bucket: &str, r: DeleteRequest) -> HRes
     for k in &keys {
         validate_key(k)?;
     }
-    let results: Vec<_> = futures::stream::iter(keys).map(|k| async move { backend.delete(bucket, &k).await }).buffer_unordered(16).collect().await;
+    let results: Vec<_> = futures::stream::iter(keys)
+        .map(|k| async move { backend.delete(bucket, &k).await })
+        .buffer_unordered(16)
+        .collect()
+        .await;
     for r in results {
         r?;
     }
@@ -264,7 +333,12 @@ async fn list<B: Backend>(backend: &B, bucket: &str, r: ListRequest) -> HResult 
             o
         })
         .collect();
-    Ok(json_response(&ListResponse { objects, truncated: page.cursor.is_some(), cursor: page.cursor, delimited_prefixes: page.prefixes }))
+    Ok(json_response(&ListResponse {
+        objects,
+        truncated: page.cursor.is_some(),
+        cursor: page.cursor,
+        delimited_prefixes: page.prefixes,
+    }))
 }
 
 fn object_response(m: &ObjectMeta, range: Option<Range>) -> ObjectResponse {
@@ -278,7 +352,9 @@ fn object_response(m: &ObjectMeta, range: Option<Range>) -> ObjectResponse {
         http_fields: m.http.clone(),
         custom_fields: m.custom.clone(),
         range,
-        checksums: Checksums { md5: is_md5.then(|| m.etag.clone()) },
+        checksums: Checksums {
+            md5: is_md5.then(|| m.etag.clone()),
+        },
     }
 }
 
@@ -287,7 +363,10 @@ fn header_num<T: std::str::FromStr>(req: &Request<Incoming>, name: &str) -> Opti
 }
 
 /// Reads the `meta_size`-byte JSON prefix, then streams the rest through a channel.
-async fn split_body(mut body: Incoming, meta_size: usize) -> Result<(Bytes, mpsc::Receiver<io::Result<Bytes>>), R2Error> {
+async fn split_body(
+    mut body: Incoming,
+    meta_size: usize,
+) -> Result<(Bytes, mpsc::Receiver<io::Result<Bytes>>), R2Error> {
     let mut buf = BytesMut::with_capacity(meta_size);
     while buf.len() < meta_size {
         match body.frame().await {
@@ -326,7 +405,11 @@ async fn split_body(mut body: Incoming, meta_size: usize) -> Result<(Bytes, mpsc
 fn json_response<T: serde::Serialize>(v: &T) -> Response<OutBody> {
     let json = serde_json::to_vec(v).expect("serializable");
     let len = json.len();
-    let mut r = Response::new(Full::new(Bytes::from(json)).map_err(|never| match never {}).boxed_unsync());
+    let mut r = Response::new(
+        Full::new(Bytes::from(json))
+            .map_err(|never| match never {})
+            .boxed_unsync(),
+    );
     let h = r.headers_mut();
     h.insert(HEADER_METADATA_SIZE, len.into());
     h.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
@@ -335,7 +418,9 @@ fn json_response<T: serde::Serialize>(v: &T) -> Response<OutBody> {
 
 fn meta_then_body(meta: Vec<u8>, body_len: u64, body: BodyOut) -> Response<OutBody> {
     let meta_len = meta.len();
-    let stream = futures::stream::once(async move { Ok(Bytes::from(meta)) }).chain(body).map_ok(Frame::data);
+    let stream = futures::stream::once(async move { Ok(Bytes::from(meta)) })
+        .chain(body)
+        .map_ok(Frame::data);
     let mut r = Response::new(StreamBody::new(stream).boxed_unsync());
     let h = r.headers_mut();
     h.insert(HEADER_METADATA_SIZE, meta_len.into());
@@ -352,7 +437,8 @@ fn error_response(Failure(err, object): Failure) -> Response<OutBody> {
         Some(o) => json_response(&*o),
         None => empty(),
     };
-    *r.status_mut() = hyper::StatusCode::from_u16(err.status).unwrap_or(hyper::StatusCode::INTERNAL_SERVER_ERROR);
+    *r.status_mut() =
+        hyper::StatusCode::from_u16(err.status).unwrap_or(hyper::StatusCode::INTERNAL_SERVER_ERROR);
     if let Ok(v) = HeaderValue::from_str(&err.header_json()) {
         r.headers_mut().insert(HEADER_ERROR, v);
     }

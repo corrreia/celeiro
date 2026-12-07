@@ -12,12 +12,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use cellar_router::{RouteTable, SharedRoutes};
+use std::sync::atomic::Ordering;
+
+use cellar_router::{RouteTable, SharedRoutes, Stats};
 use cellar_storage::{Store, WorkerManifest};
 use tokio::net::UnixStream;
 use tokio::process::{Child, Command};
 
-pub use config::{BindingSockets, KV_NAMESPACE_HEADER, LocalWorker, R2_BUCKET_HEADER, render};
+pub use config::{
+    BindingSockets, KV_NAMESPACE_HEADER, LocalWorker, R2_BUCKET_HEADER, SYS_MODULE_FILE,
+    SYS_MODULE_SOURCE, render,
+};
 
 /// workerd release cellar is tested against; workerd rejects compatibility
 /// dates newer than its own build.
@@ -36,6 +41,9 @@ pub struct RuntimeConfig {
     pub r2_socket: Option<PathBuf>,
     /// cellar's KV service socket, used for `kvNamespace` bindings.
     pub kv_socket: Option<PathBuf>,
+    /// cellar's SYS API sockets (read-only and admin), used for `sys` grants.
+    pub sys_read_socket: Option<PathBuf>,
+    pub sys_admin_socket: Option<PathBuf>,
 }
 
 struct Generation {
@@ -44,7 +52,12 @@ struct Generation {
     dir: PathBuf,
 }
 
-pub async fn run(mut cfg: RuntimeConfig, store: Store, routes: SharedRoutes) -> Result<()> {
+pub async fn run(
+    mut cfg: RuntimeConfig,
+    store: Store,
+    routes: SharedRoutes,
+    stats: Arc<Stats>,
+) -> Result<()> {
     // workerd is spawned inside each generation dir, so a relative path like
     // ./bin/workerd must be resolved now. Bare names still go through $PATH.
     if cfg.workerd_bin.components().count() > 1 {
@@ -68,6 +81,7 @@ pub async fn run(mut cfg: RuntimeConfig, store: Store, routes: SharedRoutes) -> 
         let crashed = match current.as_mut().map(|g| g.child.try_wait()) {
             Some(Ok(Some(status))) => {
                 tracing::error!(%status, "workerd exited unexpectedly; restarting");
+                stats.workerd_restarts.fetch_add(1, Ordering::Relaxed);
                 true
             }
             _ => false,
@@ -82,14 +96,17 @@ pub async fn run(mut cfg: RuntimeConfig, store: Store, routes: SharedRoutes) -> 
         };
         let fp = fingerprint(&workers);
 
-        let unchanged = current.as_ref().is_some_and(|g| g.fingerprint == fp) || (current.is_none() && workers.is_empty());
-        if (unchanged && !crashed) || failed_fingerprint.as_deref() == Some(fp.as_str()) && !crashed {
+        let unchanged = current.as_ref().is_some_and(|g| g.fingerprint == fp)
+            || (current.is_none() && workers.is_empty());
+        if (unchanged && !crashed) || failed_fingerprint.as_deref() == Some(fp.as_str()) && !crashed
+        {
             continue;
         }
 
         if workers.is_empty() {
             tracing::info!("no workers deployed");
             routes.store(Arc::new(RouteTable::default()));
+            stats.workers_loaded.store(0, Ordering::Relaxed);
             if let Some(old) = current.take() {
                 retire(old, Duration::ZERO);
             }
@@ -100,10 +117,23 @@ pub async fn run(mut cfg: RuntimeConfig, store: Store, routes: SharedRoutes) -> 
         let dir = gen_root.join(counter.to_string());
         match start_generation(&cfg, &store, &workers, &dir).await {
             Ok((child, table)) => {
-                tracing::info!(generation = counter, workers = workers.len(), hosts = table.len(), "generation live");
+                tracing::info!(
+                    generation = counter,
+                    workers = workers.len(),
+                    hosts = table.len(),
+                    "generation live"
+                );
                 routes.store(Arc::new(table));
+                stats.generation.store(counter, Ordering::Relaxed);
+                stats
+                    .workers_loaded
+                    .store(workers.len() as u64, Ordering::Relaxed);
                 failed_fingerprint = None;
-                let new = Generation { fingerprint: fp, child, dir };
+                let new = Generation {
+                    fingerprint: fp,
+                    child,
+                    dir,
+                };
                 if let Some(old) = current.replace(new) {
                     retire(old, cfg.drain_grace);
                 }
@@ -111,6 +141,7 @@ pub async fn run(mut cfg: RuntimeConfig, store: Store, routes: SharedRoutes) -> 
             Err(e) => {
                 tracing::error!(generation = counter, error = %format!("{e:#}"), "failed to start generation; keeping previous");
                 failed_fingerprint = Some(fp);
+                stats.generation_failures.fetch_add(1, Ordering::Relaxed);
                 let _ = tokio::fs::remove_dir_all(&dir).await;
             }
         }
@@ -121,15 +152,36 @@ fn fingerprint(workers: &[WorkerManifest]) -> String {
     workers
         .iter()
         .map(|w| {
-            let r2: Vec<String> = w.r2_buckets.iter().map(|b| format!("{}={}", b.binding, b.bucket)).collect();
-            let kv: Vec<String> = w.kv_namespaces.iter().map(|b| format!("{}={}", b.binding, b.namespace)).collect();
-            format!("{}@{}:{}:{}:{}", w.name, w.version, w.hosts.join(","), r2.join(","), kv.join(","))
+            let r2: Vec<String> = w
+                .r2_buckets
+                .iter()
+                .map(|b| format!("{}={}", b.binding, b.bucket))
+                .collect();
+            let kv: Vec<String> = w
+                .kv_namespaces
+                .iter()
+                .map(|b| format!("{}={}", b.binding, b.namespace))
+                .collect();
+            let sys = w.sys.map(|a| a.as_str()).unwrap_or("-");
+            format!(
+                "{}@{}:{}:{}:{}:{sys}",
+                w.name,
+                w.version,
+                w.hosts.join(","),
+                r2.join(","),
+                kv.join(",")
+            )
         })
         .collect::<Vec<_>>()
         .join(";")
 }
 
-async fn start_generation(cfg: &RuntimeConfig, store: &Store, workers: &[WorkerManifest], dir: &Path) -> Result<(Child, RouteTable)> {
+async fn start_generation(
+    cfg: &RuntimeConfig,
+    store: &Store,
+    workers: &[WorkerManifest],
+    dir: &Path,
+) -> Result<(Child, RouteTable)> {
     let sock_dir = dir.join("s");
     tokio::fs::create_dir_all(&sock_dir).await?;
 
@@ -143,7 +195,10 @@ async fn start_generation(cfg: &RuntimeConfig, store: &Store, workers: &[WorkerM
 
         let socket = sock_dir.join(format!("{i}.sock"));
         if socket.as_os_str().len() > MAX_SOCKET_PATH {
-            bail!("socket path {} is too long; use a shorter --data-dir", socket.display());
+            bail!(
+                "socket path {} is too long; use a shorter --data-dir",
+                socket.display()
+            );
         }
         sockets.push((rel, socket));
     }
@@ -151,13 +206,29 @@ async fn start_generation(cfg: &RuntimeConfig, store: &Store, workers: &[WorkerM
     let locals: Vec<LocalWorker<'_>> = workers
         .iter()
         .zip(&sockets)
-        .map(|(m, (rel, socket))| LocalWorker { manifest: m, module_path: rel.clone(), socket })
+        .map(|(m, (rel, socket))| LocalWorker {
+            manifest: m,
+            module_path: rel.clone(),
+            socket,
+        })
         .collect();
+    if workers.iter().any(|w| w.sys.is_some()) {
+        tokio::fs::write(dir.join(SYS_MODULE_FILE), SYS_MODULE_SOURCE).await?;
+    }
     let config_path = dir.join("config.capnp");
-    tokio::fs::write(&config_path, render(&locals, BindingSockets { r2: cfg.r2_socket.as_deref(), kv: cfg.kv_socket.as_deref() })?).await?;
+    let binding_sockets = BindingSockets {
+        r2: cfg.r2_socket.as_deref(),
+        kv: cfg.kv_socket.as_deref(),
+        sys_read: cfg.sys_read_socket.as_deref(),
+        sys_admin: cfg.sys_admin_socket.as_deref(),
+    };
+    tokio::fs::write(&config_path, render(&locals, binding_sockets)?).await?;
 
     let mut cmd = Command::new(&cfg.workerd_bin);
-    cmd.arg("serve").arg(&config_path).current_dir(dir).kill_on_drop(true);
+    cmd.arg("serve")
+        .arg(&config_path)
+        .current_dir(dir)
+        .kill_on_drop(true);
     // If cellar dies hard (SIGKILL, panic=abort), take workerd down with it.
     #[cfg(target_os = "linux")]
     unsafe {
@@ -196,7 +267,7 @@ async fn start_generation(cfg: &RuntimeConfig, store: &Store, workers: &[WorkerM
                 tracing::warn!(%host, worker = %w.name, "host already claimed by another worker; ignoring");
                 continue;
             }
-            table.insert(host, socket.clone());
+            table.insert(host, &w.name, socket.clone());
         }
     }
     Ok((child, table))

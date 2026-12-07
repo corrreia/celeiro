@@ -39,6 +39,43 @@ deploy/install-node.sh debian@node1 my-s3.env   # repeat per node; all identical
 runs as user `cellar`, listens on `:8080`, and is restarted by systemd (workerd
 dies with it).
 
+## SYS: cellar's own API, for system Workers
+
+The dashboard and metrics are ordinary Workers. What makes them special is a
+`sys` grant, which only the CLI (S3 credentials) can give:
+
+```sh
+cellar deploy system/dash/worker.js    --name dash    --host dash.cellar.example.com    --sys admin
+cellar deploy system/metrics/worker.js --name metrics --host metrics.cellar.example.com --sys read
+```
+
+A granted Worker gets `env.SYS`, a native workerd wrapped binding:
+
+```js
+await env.SYS.workers.list()                 // live manifests
+await env.SYS.workers.versions("demo")       // [{ id, created_ms, main_module, live }]
+await env.SYS.workers.code("demo", version)
+await env.SYS.nodes.list()                   // heartbeats + counters of every node
+// admin only:
+await env.SYS.workers.deploy("demo", { code, hosts: ["demo.example.com"] })
+await env.SYS.workers.rollback("demo", version)
+await env.SYS.workers.delete("demo")
+```
+
+- Workers without a grant have no `env.SYS`. A `read` grant is wired to a
+  socket that refuses writes.
+- Deploys made through SYS keep the target Worker's existing grant and can
+  never add one, so an admin Worker can't mint new admin Workers.
+- Each node writes `nodes/<node>.json` (health + per-Worker request counts
+  and latency histogram) every 10 s. That's what `nodes.list()`, the metrics
+  Worker and the dashboard read: no node talks to another.
+- The dashboard has no login yet. Keep it on a trusted network.
+
+Metrics: point Prometheus/VictoriaMetrics at the `metrics` Worker
+(`deploy/victoriametrics-scrape.yml`). Series: `cellar_node_up`,
+`cellar_requests_total{node,worker,code}`, `cellar_request_duration_seconds`
+(histogram), `cellar_workerd_restarts_total`, `cellar_worker_info`, …
+
 ## Commands
 
 | | |

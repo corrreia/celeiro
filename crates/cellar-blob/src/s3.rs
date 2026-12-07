@@ -7,7 +7,9 @@ use std::io;
 
 use anyhow::anyhow;
 use aws_sdk_s3::Client;
-use aws_sdk_s3::config::{BehaviorVersion, Credentials, Region, RequestChecksumCalculation, ResponseChecksumValidation};
+use aws_sdk_s3::config::{
+    BehaviorVersion, Credentials, Region, RequestChecksumCalculation, ResponseChecksumValidation,
+};
 use aws_sdk_s3::error::{DisplayErrorContext, ProvideErrorMetadata, SdkError};
 use aws_sdk_s3::primitives::{ByteStream, DateTime};
 use aws_sdk_s3::types::{CompletedMultipartUpload, CompletedPart};
@@ -28,7 +30,13 @@ impl S3Backend {
         let mut cfg = aws_sdk_s3::Config::builder()
             .behavior_version(BehaviorVersion::latest())
             .region(Region::new(args.region.clone()))
-            .credentials_provider(Credentials::new(&args.access_key_id, &args.secret_access_key, None, None, "cellar"))
+            .credentials_provider(Credentials::new(
+                &args.access_key_id,
+                &args.secret_access_key,
+                None,
+                None,
+                "cellar",
+            ))
             // Trailing CRC checksums are not supported by every S3-compatible store.
             .request_checksum_calculation(RequestChecksumCalculation::WhenRequired)
             .response_checksum_validation(ResponseChecksumValidation::WhenRequired);
@@ -39,7 +47,11 @@ impl S3Backend {
             "" => format!("{root}/"),
             p => format!("{p}/{root}/"),
         };
-        Self { client: Client::from_conf(cfg.build()), bucket: args.bucket.clone(), prefix }
+        Self {
+            client: Client::from_conf(cfg.build()),
+            bucket: args.bucket.clone(),
+            prefix,
+        }
     }
 
     fn base(&self, bucket: &str) -> String {
@@ -56,7 +68,9 @@ fn unquote(etag: Option<&str>) -> String {
 }
 
 fn millis(t: Option<&DateTime>) -> u64 {
-    t.and_then(|t| t.to_millis().ok()).map(|m| m.max(0) as u64).unwrap_or(0)
+    t.and_then(|t| t.to_millis().ok())
+        .map(|m| m.max(0) as u64)
+        .unwrap_or(0)
 }
 
 fn http_fields(
@@ -78,13 +92,19 @@ fn http_fields(
     }
 }
 
-fn map_err<E: ProvideErrorMetadata + std::error::Error + Send + Sync + 'static>(e: SdkError<E, aws_sdk_s3::config::http::HttpResponse>) -> BackendError {
+fn map_err<E: ProvideErrorMetadata + std::error::Error + Send + Sync + 'static>(
+    e: SdkError<E, aws_sdk_s3::config::http::HttpResponse>,
+) -> BackendError {
     let status = e.raw_response().map(|r| r.status().as_u16());
     let code = e.code().map(str::to_string);
     let message = e.message().unwrap_or_default().to_ascii_lowercase();
     match (status, code.as_deref()) {
         (_, Some("XMinioInvalidObjectName" | "KeyTooLongError")) => BackendError::InvalidKey,
-        (_, Some("InvalidArgument")) if message.contains("object key") || message.contains("object name") => BackendError::InvalidKey,
+        (_, Some("InvalidArgument"))
+            if message.contains("object key") || message.contains("object name") =>
+        {
+            BackendError::InvalidKey
+        }
         (_, Some("NoSuchUpload")) => BackendError::NoSuchUpload,
         (_, Some("InvalidPart" | "InvalidPartOrder")) => BackendError::InvalidPart,
         (_, Some("EntityTooSmall")) => BackendError::EntityTooSmall,
@@ -103,15 +123,33 @@ fn byte_stream(body: BodyIn) -> ByteStream {
 
 impl Backend for S3Backend {
     async fn head(&self, bucket: &str, key: &str) -> BResult<Option<ObjectMeta>> {
-        match self.client.head_object().bucket(&self.bucket).key(self.key(bucket, key)).send().await {
+        match self
+            .client
+            .head_object()
+            .bucket(&self.bucket)
+            .key(self.key(bucket, key))
+            .send()
+            .await
+        {
             Ok(o) => {
-                let (custom, expiry) = unpack_meta(o.metadata().and_then(|m| m.get(META_KEY)).map(String::as_str));
+                let (custom, expiry) = unpack_meta(
+                    o.metadata()
+                        .and_then(|m| m.get(META_KEY))
+                        .map(String::as_str),
+                );
                 Ok(Some(ObjectMeta {
                     key: key.to_string(),
                     size: o.content_length().unwrap_or(0).max(0) as u64,
                     etag: unquote(o.e_tag()),
                     uploaded_ms: millis(o.last_modified()),
-                    http: Some(http_fields(o.content_type(), o.content_language(), o.content_disposition(), o.content_encoding(), o.cache_control(), expiry)),
+                    http: Some(http_fields(
+                        o.content_type(),
+                        o.content_language(),
+                        o.content_disposition(),
+                        o.content_encoding(),
+                        o.cache_control(),
+                        expiry,
+                    )),
                     custom: Some(custom),
                 }))
             }
@@ -122,7 +160,13 @@ impl Backend for S3Backend {
         }
     }
 
-    async fn get(&self, bucket: &str, key: &str, range: Option<String>, if_match: Option<String>) -> BResult<GetResult> {
+    async fn get(
+        &self,
+        bucket: &str,
+        key: &str,
+        range: Option<String>,
+        if_match: Option<String>,
+    ) -> BResult<GetResult> {
         let o = self
             .client
             .get_object()
@@ -133,7 +177,11 @@ impl Backend for S3Backend {
             .send()
             .await
             .map_err(map_err)?;
-        let (custom, expiry) = unpack_meta(o.metadata().and_then(|m| m.get(META_KEY)).map(String::as_str));
+        let (custom, expiry) = unpack_meta(
+            o.metadata()
+                .and_then(|m| m.get(META_KEY))
+                .map(String::as_str),
+        );
         let content_range = o.content_range().map(str::to_string);
         let size = match content_range.as_deref().and_then(|r| r.rsplit_once('/')) {
             Some((_, total)) => total.parse().unwrap_or(0),
@@ -144,17 +192,37 @@ impl Backend for S3Backend {
             size,
             etag: unquote(o.e_tag()),
             uploaded_ms: millis(o.last_modified()),
-            http: Some(http_fields(o.content_type(), o.content_language(), o.content_disposition(), o.content_encoding(), o.cache_control(), expiry)),
+            http: Some(http_fields(
+                o.content_type(),
+                o.content_language(),
+                o.content_disposition(),
+                o.content_encoding(),
+                o.cache_control(),
+                expiry,
+            )),
             custom: Some(custom),
         };
         let body = futures::stream::unfold(o.body, |mut b| async move {
             b.next().await.map(|r| (r.map_err(io::Error::other), b))
         })
         .boxed();
-        Ok(GetResult { meta, content_range, body })
+        Ok(GetResult {
+            meta,
+            content_range,
+            body,
+        })
     }
 
-    async fn put(&self, bucket: &str, key: &str, body: BodyIn, http: HttpFields, custom: Vec<Record>, md5_b64: Option<String>, cond: WriteCond) -> BResult<ObjectMeta> {
+    async fn put(
+        &self,
+        bucket: &str,
+        key: &str,
+        body: BodyIn,
+        http: HttpFields,
+        custom: Vec<Record>,
+        md5_b64: Option<String>,
+        cond: WriteCond,
+    ) -> BResult<ObjectMeta> {
         let size = body.len;
         let (if_match, if_none_match) = match cond {
             WriteCond::Always => (None, None),
@@ -174,7 +242,9 @@ impl Backend for S3Backend {
             .set_content_disposition(http.content_disposition.clone())
             .set_content_encoding(http.content_encoding.clone())
             .set_cache_control(http.cache_control.clone())
-            .set_metadata(pack_meta(&custom, http.cache_expiry).map(|v| [(META_KEY.to_string(), v)].into()))
+            .set_metadata(
+                pack_meta(&custom, http.cache_expiry).map(|v| [(META_KEY.to_string(), v)].into()),
+            )
             .set_if_match(if_match)
             .set_if_none_match(if_none_match)
             .customize()
@@ -183,12 +253,30 @@ impl Backend for S3Backend {
             .send()
             .await
             .map_err(map_err)?;
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
-        Ok(ObjectMeta { key: key.to_string(), size, etag: unquote(o.e_tag()), uploaded_ms: now, http: Some(http), custom: Some(custom) })
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        Ok(ObjectMeta {
+            key: key.to_string(),
+            size,
+            etag: unquote(o.e_tag()),
+            uploaded_ms: now,
+            http: Some(http),
+            custom: Some(custom),
+        })
     }
 
     async fn delete(&self, bucket: &str, key: &str) -> BResult<()> {
-        match self.client.delete_object().bucket(&self.bucket).key(self.key(bucket, key)).send().await.map_err(map_err) {
+        match self
+            .client
+            .delete_object()
+            .bucket(&self.bucket)
+            .key(self.key(bucket, key))
+            .send()
+            .await
+            .map_err(map_err)
+        {
             Ok(_) | Err(BackendError::NotFound) => Ok(()),
             Err(e) => Err(e),
         }
@@ -222,12 +310,27 @@ impl Backend for S3Backend {
                     custom: None,
                 })
                 .collect(),
-            prefixes: o.common_prefixes().iter().filter_map(|c| c.prefix()).map(strip).collect(),
-            cursor: if o.is_truncated() == Some(true) { o.next_continuation_token().map(str::to_string) } else { None },
+            prefixes: o
+                .common_prefixes()
+                .iter()
+                .filter_map(|c| c.prefix())
+                .map(strip)
+                .collect(),
+            cursor: if o.is_truncated() == Some(true) {
+                o.next_continuation_token().map(str::to_string)
+            } else {
+                None
+            },
         })
     }
 
-    async fn create_multipart(&self, bucket: &str, key: &str, http: HttpFields, custom: Vec<Record>) -> BResult<String> {
+    async fn create_multipart(
+        &self,
+        bucket: &str,
+        key: &str,
+        http: HttpFields,
+        custom: Vec<Record>,
+    ) -> BResult<String> {
         let o = self
             .client
             .create_multipart_upload()
@@ -238,14 +341,25 @@ impl Backend for S3Backend {
             .set_content_disposition(http.content_disposition)
             .set_content_encoding(http.content_encoding)
             .set_cache_control(http.cache_control)
-            .set_metadata(pack_meta(&custom, http.cache_expiry).map(|v| [(META_KEY.to_string(), v)].into()))
+            .set_metadata(
+                pack_meta(&custom, http.cache_expiry).map(|v| [(META_KEY.to_string(), v)].into()),
+            )
             .send()
             .await
             .map_err(map_err)?;
-        o.upload_id().map(str::to_string).ok_or_else(|| BackendError::Other(anyhow!("no upload id returned")))
+        o.upload_id()
+            .map(str::to_string)
+            .ok_or_else(|| BackendError::Other(anyhow!("no upload id returned")))
     }
 
-    async fn upload_part(&self, bucket: &str, key: &str, upload_id: &str, part: u32, body: BodyIn) -> BResult<String> {
+    async fn upload_part(
+        &self,
+        bucket: &str,
+        key: &str,
+        upload_id: &str,
+        part: u32,
+        body: BodyIn,
+    ) -> BResult<String> {
         let len = body.len;
         let o = self
             .client
@@ -264,26 +378,54 @@ impl Backend for S3Backend {
         Ok(unquote(o.e_tag()))
     }
 
-    async fn complete_multipart(&self, bucket: &str, key: &str, upload_id: &str, mut parts: Vec<(u32, String)>) -> BResult<ObjectMeta> {
+    async fn complete_multipart(
+        &self,
+        bucket: &str,
+        key: &str,
+        upload_id: &str,
+        mut parts: Vec<(u32, String)>,
+    ) -> BResult<ObjectMeta> {
         parts.sort_by_key(|(n, _)| *n);
         let parts = parts
             .into_iter()
-            .map(|(n, etag)| CompletedPart::builder().part_number(n as i32).e_tag(format!("\"{}\"", etag.trim_matches('"'))).build())
+            .map(|(n, etag)| {
+                CompletedPart::builder()
+                    .part_number(n as i32)
+                    .e_tag(format!("\"{}\"", etag.trim_matches('"')))
+                    .build()
+            })
             .collect();
         self.client
             .complete_multipart_upload()
             .bucket(&self.bucket)
             .key(self.key(bucket, key))
             .upload_id(upload_id)
-            .multipart_upload(CompletedMultipartUpload::builder().set_parts(Some(parts)).build())
+            .multipart_upload(
+                CompletedMultipartUpload::builder()
+                    .set_parts(Some(parts))
+                    .build(),
+            )
             .send()
             .await
             .map_err(map_err)?;
-        self.head(bucket, key).await?.ok_or(BackendError::Other(anyhow!("object missing after completing upload")))
+        self.head(bucket, key)
+            .await?
+            .ok_or(BackendError::Other(anyhow!(
+                "object missing after completing upload"
+            )))
     }
 
     async fn abort_multipart(&self, bucket: &str, key: &str, upload_id: &str) -> BResult<()> {
-        match self.client.abort_multipart_upload().bucket(&self.bucket).key(self.key(bucket, key)).upload_id(upload_id).send().await.map_err(map_err) {
+        match self
+            .client
+            .abort_multipart_upload()
+            .bucket(&self.bucket)
+            .key(self.key(bucket, key))
+            .upload_id(upload_id)
+            .send()
+            .await
+            .map_err(map_err)
+        {
             // Aborting twice, or after completion, is a no-op in R2.
             Ok(_) | Err(BackendError::NoSuchUpload | BackendError::NotFound) => Ok(()),
             Err(e) => Err(e),

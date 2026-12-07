@@ -1,0 +1,9 @@
+# Add under scrape_configs: in a Prometheus / VictoriaMetrics config.
+# One target for the whole cluster: the `metrics` Worker builds the answer
+# from every node's heartbeat in S3, so any node returns the same thing.
+# Series carry their own `node` and `worker` labels (keep them: honor_labels).
+  - job_name: cellar
+    scrape_interval: 15s
+    honor_labels: true
+    static_configs:
+      - targets: ["metrics.cellar.example.com:8080"]

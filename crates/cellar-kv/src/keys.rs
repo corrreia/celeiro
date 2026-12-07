@@ -86,7 +86,17 @@ mod tests {
 
     #[test]
     fn roundtrip() {
-        for k in ["", "a", "ab", "abc", "abcd", "abcde", "https://example.com//x?y#z", "ünï ✓", &"x".repeat(512)] {
+        for k in [
+            "",
+            "a",
+            "ab",
+            "abc",
+            "abcd",
+            "abcde",
+            "https://example.com//x?y#z",
+            "ünï ✓",
+            &"x".repeat(512),
+        ] {
             assert_eq!(decode(&encode(k)).as_deref(), Some(k), "{k}");
         }
         assert!(encode(&"x".repeat(512)).len() <= 825);
@@ -96,7 +106,18 @@ mod tests {
 
     #[test]
     fn preserves_order_and_prefixes() {
-        let mut keys = vec!["b", "a", "ab", "a\u{0}", "aa", "https://x", "https://x/1", "~", "é", "A"];
+        let mut keys = vec![
+            "b",
+            "a",
+            "ab",
+            "a\u{0}",
+            "aa",
+            "https://x",
+            "https://x/1",
+            "~",
+            "é",
+            "A",
+        ];
         let mut enc: Vec<String> = keys.iter().map(|k| encode(k)).collect();
         keys.sort();
         enc.sort();
@@ -106,13 +127,29 @@ mod tests {
         let long = "y".repeat(300);
         let long_prefix = &long[..130]; // encodes past the first segment boundary
         assert!(encode(&long).starts_with(&encoded_prefix(long_prefix)));
-        let mut seg_keys = vec![long.clone(), "y".repeat(125), "y".repeat(126), format!("{}z", "y".repeat(124))];
+        let mut seg_keys = vec![
+            long.clone(),
+            "y".repeat(125),
+            "y".repeat(126),
+            format!("{}z", "y".repeat(124)),
+        ];
         let mut seg_enc: Vec<String> = seg_keys.iter().map(|k| encode(k)).collect();
         seg_keys.sort();
         seg_enc.sort();
-        assert_eq!(seg_enc.iter().map(|e| decode(e).unwrap()).collect::<Vec<_>>(), seg_keys);
+        assert_eq!(
+            seg_enc
+                .iter()
+                .map(|e| decode(e).unwrap())
+                .collect::<Vec<_>>(),
+            seg_keys
+        );
 
-        for (k, p) in [("https://x/1", "https://"), ("abcdef", "abc"), ("ab", "a"), ("abcde", "abcde")] {
+        for (k, p) in [
+            ("https://x/1", "https://"),
+            ("abcdef", "abc"),
+            ("ab", "a"),
+            ("abcde", "abcde"),
+        ] {
             assert!(encode(k).starts_with(&encoded_prefix(p)), "{k} / {p}");
         }
     }

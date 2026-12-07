@@ -11,8 +11,8 @@
 
 use serde::{Deserialize, Serialize};
 
-pub use cellar_blob::{HttpFields, Record};
 pub(crate) use cellar_blob::opt_u64;
+pub use cellar_blob::{HttpFields, Record};
 
 pub const HEADER_REQUEST: &str = "cf-r2-request";
 pub const HEADER_METADATA_SIZE: &str = "cf-r2-metadata-size";
@@ -54,11 +54,23 @@ pub struct GetRequest {
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Range {
-    #[serde(default, deserialize_with = "opt_u64", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "opt_u64",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub offset: Option<u64>,
-    #[serde(default, deserialize_with = "opt_u64", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "opt_u64",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub length: Option<u64>,
-    #[serde(default, deserialize_with = "opt_u64", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "opt_u64",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub suffix: Option<u64>,
 }
 
@@ -82,8 +94,6 @@ pub struct Conditional {
     #[serde(default)]
     pub seconds_granularity: bool,
 }
-
-
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -212,37 +222,65 @@ pub struct R2Error {
 
 impl R2Error {
     fn new(status: u16, v4code: u32, message: impl Into<String>) -> Self {
-        Self { status, v4code, message: message.into() }
+        Self {
+            status,
+            v4code,
+            message: message.into(),
+        }
     }
     pub fn internal() -> Self {
-        Self::new(500, 10001, "We encountered an internal error. Please try again.")
+        Self::new(
+            500,
+            10001,
+            "We encountered an internal error. Please try again.",
+        )
     }
     pub fn no_such_key() -> Self {
         Self::new(404, 10007, "The specified key does not exist.")
     }
     pub fn entity_too_small() -> Self {
-        Self::new(400, 10011, "Your proposed upload is smaller than the minimum allowed object size.")
+        Self::new(
+            400,
+            10011,
+            "Your proposed upload is smaller than the minimum allowed object size.",
+        )
     }
     pub fn invalid_object_name() -> Self {
         Self::new(400, 10020, "The specified object name is not valid.")
     }
     pub fn invalid_max_keys() -> Self {
-        Self::new(400, 10022, "MaxKeys params must be positive integer <= 1000.")
+        Self::new(
+            400,
+            10022,
+            "MaxKeys params must be positive integer <= 1000.",
+        )
     }
     pub fn no_such_upload() -> Self {
         Self::new(400, 10024, "The specified multipart upload does not exist.")
     }
     pub fn invalid_part() -> Self {
-        Self::new(400, 10025, "One or more of the specified parts could not be found.")
+        Self::new(
+            400,
+            10025,
+            "One or more of the specified parts could not be found.",
+        )
     }
     pub fn invalid_argument(msg: impl Into<String>) -> Self {
         Self::new(400, 10029, msg)
     }
     pub fn precondition_failed() -> Self {
-        Self::new(412, 10031, "At least one of the pre-conditions you specified did not hold.")
+        Self::new(
+            412,
+            10031,
+            "At least one of the pre-conditions you specified did not hold.",
+        )
     }
     pub fn bad_digest() -> Self {
-        Self::new(400, 10037, "The MD5 checksum you specified did not match what we received.")
+        Self::new(
+            400,
+            10037,
+            "The MD5 checksum you specified did not match what we received.",
+        )
     }
     pub fn invalid_range() -> Self {
         Self::new(416, 10039, "The requested range is not satisfiable")
@@ -252,10 +290,10 @@ impl R2Error {
     }
 
     pub fn header_json(&self) -> String {
-        serde_json::json!({ "version": 1, "v4code": self.v4code, "message": self.message }).to_string()
+        serde_json::json!({ "version": 1, "v4code": self.v4code, "message": self.message })
+            .to_string()
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -269,14 +307,28 @@ mod tests {
         )
         .unwrap();
         let R2Request::Get(g) = r else { panic!() };
-        assert_eq!(g.range, Some(Range { offset: Some(5), length: Some(10), suffix: None }));
+        assert_eq!(
+            g.range,
+            Some(Range {
+                offset: Some(5),
+                length: Some(10),
+                suffix: None
+            })
+        );
         let c = g.only_if.unwrap();
-        assert_eq!(c.etag_matches.unwrap(), vec![Etag::Strong { value: "abc".into() }]);
+        assert_eq!(
+            c.etag_matches.unwrap(),
+            vec![Etag::Strong {
+                value: "abc".into()
+            }]
+        );
         assert_eq!(c.uploaded_before, Some(1_700_000_000_000));
 
-        let r: R2Request = serde_json::from_str(r#"{"version":1,"method":"delete","objects":["a","b"]}"#).unwrap();
+        let r: R2Request =
+            serde_json::from_str(r#"{"version":1,"method":"delete","objects":["a","b"]}"#).unwrap();
         assert!(matches!(r, R2Request::Delete(DeleteRequest::Many { .. })));
-        let r: R2Request = serde_json::from_str(r#"{"version":1,"method":"delete","object":"a"}"#).unwrap();
+        let r: R2Request =
+            serde_json::from_str(r#"{"version":1,"method":"delete","object":"a"}"#).unwrap();
         assert!(matches!(r, R2Request::Delete(DeleteRequest::One { .. })));
 
         let r: R2Request = serde_json::from_str(

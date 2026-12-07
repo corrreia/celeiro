@@ -2,10 +2,14 @@
 //! Host header picks a worker, and the request is proxied to the local
 //! workerd socket serving it.
 
+pub mod stats;
+pub use stats::{LATENCY_BUCKETS_MS, Stats, WorkerStats};
+
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use anyhow::Result;
 use arc_swap::ArcSwap;
@@ -20,18 +24,31 @@ use tokio::net::{TcpListener, UnixStream};
 
 type Body = BoxBody<Bytes, hyper::Error>;
 
+/// Where a host's requests go.
+#[derive(Debug, Clone)]
+pub struct Route {
+    pub worker: Arc<str>,
+    pub socket: PathBuf,
+}
+
 /// Host → workerd unix socket serving that host.
 #[derive(Debug, Default, Clone)]
 pub struct RouteTable {
-    hosts: HashMap<String, PathBuf>,
+    hosts: HashMap<String, Route>,
 }
 
 impl RouteTable {
-    pub fn insert(&mut self, host: &str, socket: PathBuf) {
-        self.hosts.insert(host.to_ascii_lowercase(), socket);
+    pub fn insert(&mut self, host: &str, worker: &str, socket: PathBuf) {
+        self.hosts.insert(
+            host.to_ascii_lowercase(),
+            Route {
+                worker: worker.into(),
+                socket,
+            },
+        );
     }
 
-    pub fn lookup(&self, host: &str) -> Option<&PathBuf> {
+    pub fn lookup(&self, host: &str) -> Option<&Route> {
         self.hosts.get(&normalize_host(host))
     }
 
@@ -51,9 +68,14 @@ pub type SharedRoutes = Arc<ArcSwap<RouteTable>>;
 fn normalize_host(host: &str) -> String {
     let host = host.trim();
     let without_port = if host.starts_with('[') {
-        host.split_once(']').map(|(h, _)| &host[..h.len() + 1]).unwrap_or(host)
+        host.split_once(']')
+            .map(|(h, _)| &host[..h.len() + 1])
+            .unwrap_or(host)
     } else {
-        host.rsplit_once(':').filter(|(_, p)| p.bytes().all(|b| b.is_ascii_digit())).map(|(h, _)| h).unwrap_or(host)
+        host.rsplit_once(':')
+            .filter(|(_, p)| p.bytes().all(|b| b.is_ascii_digit()))
+            .map(|(h, _)| h)
+            .unwrap_or(host)
     };
     without_port.to_ascii_lowercase()
 }
@@ -61,7 +83,12 @@ fn normalize_host(host: &str) -> String {
 /// Header telling the worker which node served the request.
 pub const NODE_HEADER: &str = "cf-cellar-node";
 
-pub async fn serve(addr: SocketAddr, routes: SharedRoutes, node: String) -> Result<()> {
+pub async fn serve(
+    addr: SocketAddr,
+    routes: SharedRoutes,
+    node: String,
+    stats: Arc<Stats>,
+) -> Result<()> {
     let node = HeaderValue::from_str(&node).unwrap_or(HeaderValue::from_static("unknown"));
     let listener = TcpListener::bind(addr).await?;
     tracing::info!(%addr, "router listening");
@@ -69,9 +96,13 @@ pub async fn serve(addr: SocketAddr, routes: SharedRoutes, node: String) -> Resu
         let (stream, peer) = listener.accept().await?;
         let routes = routes.clone();
         let node = node.clone();
+        let stats = stats.clone();
         tokio::spawn(async move {
-            let svc = service_fn(move |req| handle(req, routes.clone(), peer, node.clone()));
-            let conn = hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(stream), svc);
+            let svc = service_fn(move |req| {
+                handle(req, routes.clone(), peer, node.clone(), stats.clone())
+            });
+            let conn = hyper::server::conn::http1::Builder::new()
+                .serve_connection(TokioIo::new(stream), svc);
             if let Err(e) = conn.await {
                 tracing::debug!(%peer, error = %e, "connection closed with error");
             }
@@ -79,7 +110,14 @@ pub async fn serve(addr: SocketAddr, routes: SharedRoutes, node: String) -> Resu
     }
 }
 
-async fn handle(mut req: Request<Incoming>, routes: SharedRoutes, peer: SocketAddr, node: HeaderValue) -> Result<Response<Body>, hyper::Error> {
+async fn handle(
+    mut req: Request<Incoming>,
+    routes: SharedRoutes,
+    peer: SocketAddr,
+    node: HeaderValue,
+    stats: Arc<Stats>,
+) -> Result<Response<Body>, hyper::Error> {
+    let started = Instant::now();
     let host = req
         .headers()
         .get(HOST)
@@ -88,8 +126,14 @@ async fn handle(mut req: Request<Incoming>, routes: SharedRoutes, peer: SocketAd
         .unwrap_or("")
         .to_string();
 
-    let Some(socket) = routes.load().lookup(&host).cloned() else {
-        return Ok(text(StatusCode::NOT_FOUND, format!("cellar: no worker for host {host:?}\n")));
+    let Some(Route { worker, socket }) = routes.load().lookup(&host).cloned() else {
+        stats
+            .unrouted
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        return Ok(text(
+            StatusCode::NOT_FOUND,
+            format!("cellar: no worker for host {host:?}\n"),
+        ));
     };
 
     if let Ok(ip) = HeaderValue::from_str(&peer.ip().to_string()) {
@@ -98,10 +142,17 @@ async fn handle(mut req: Request<Incoming>, routes: SharedRoutes, peer: SocketAd
     req.headers_mut().insert(NODE_HEADER, node);
 
     match forward(req, &socket).await {
-        Ok(resp) => Ok(resp),
+        Ok(resp) => {
+            stats.record(&worker, resp.status().as_u16(), started.elapsed(), false);
+            Ok(resp)
+        }
         Err(e) => {
             tracing::warn!(%host, socket = %socket.display(), error = %e, "upstream error");
-            Ok(text(StatusCode::BAD_GATEWAY, "cellar: worker unavailable\n".into()))
+            stats.record(&worker, 502, started.elapsed(), true);
+            Ok(text(
+                StatusCode::BAD_GATEWAY,
+                "cellar: worker unavailable\n".into(),
+            ))
         }
     }
 }
@@ -119,10 +170,15 @@ async fn forward(req: Request<Incoming>, socket: &PathBuf) -> Result<Response<Bo
 }
 
 fn text(status: StatusCode, msg: String) -> Response<Body> {
-    let body = Full::new(Bytes::from(msg)).map_err(|never| match never {}).boxed();
+    let body = Full::new(Bytes::from(msg))
+        .map_err(|never| match never {})
+        .boxed();
     let mut r = Response::new(body);
     *r.status_mut() = status;
-    r.headers_mut().insert("content-type", HeaderValue::from_static("text/plain; charset=utf-8"));
+    r.headers_mut().insert(
+        "content-type",
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
     r
 }
 
@@ -140,7 +196,7 @@ mod tests {
     #[test]
     fn lookup_ignores_case_and_port() {
         let mut t = RouteTable::default();
-        t.insert("Hello.localhost", "/s/0.sock".into());
+        t.insert("Hello.localhost", "hello", "/s/0.sock".into());
         assert!(t.lookup("hello.LOCALHOST:8080").is_some());
         assert!(t.lookup("other.localhost").is_none());
     }

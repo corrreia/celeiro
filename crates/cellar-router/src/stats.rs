@@ -1,0 +1,95 @@
+//! Per-node counters: requests per worker (by status class, with a latency
+//! histogram) and runtime gauges. Cumulative since the process started; a
+//! snapshot is published to S3 by the heartbeat.
+
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+/// Upper bounds of the latency buckets, in milliseconds (time to response headers).
+pub const LATENCY_BUCKETS_MS: [u64; 10] = [5, 10, 25, 50, 100, 250, 500, 1000, 2500, 10000];
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WorkerStats {
+    pub requests: u64,
+    /// Responses by status class: index 0 = 1xx … 4 = 5xx.
+    pub status: [u64; 5],
+    /// Requests the router could not deliver (workerd unreachable → 502).
+    pub upstream_errors: u64,
+    /// Cumulative counts per bucket of [`LATENCY_BUCKETS_MS`]; the last entry is +Inf.
+    pub latency_buckets: [u64; LATENCY_BUCKETS_MS.len() + 1],
+    pub latency_sum_ms: f64,
+}
+
+impl WorkerStats {
+    fn record(&mut self, status: u16, took: Duration, upstream_error: bool) {
+        self.requests += 1;
+        if let Some(c) = (status / 100).checked_sub(1).filter(|c| *c < 5) {
+            self.status[c as usize] += 1;
+        }
+        self.upstream_errors += u64::from(upstream_error);
+        let ms = took.as_secs_f64() * 1000.0;
+        self.latency_sum_ms += ms;
+        for (i, le) in LATENCY_BUCKETS_MS.iter().enumerate() {
+            if ms <= *le as f64 {
+                self.latency_buckets[i] += 1;
+            }
+        }
+        *self.latency_buckets.last_mut().unwrap() += 1;
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Stats {
+    workers: Mutex<BTreeMap<String, WorkerStats>>,
+    /// Requests whose Host matched no worker.
+    pub unrouted: AtomicU64,
+    pub generation: AtomicU64,
+    pub workerd_restarts: AtomicU64,
+    pub workers_loaded: AtomicU64,
+    pub generation_failures: AtomicU64,
+}
+
+impl Stats {
+    pub fn record(&self, worker: &str, status: u16, took: Duration, upstream_error: bool) {
+        let mut w = self.workers.lock().unwrap();
+        match w.get_mut(worker) {
+            Some(s) => s.record(status, took, upstream_error),
+            None => w
+                .entry(worker.to_string())
+                .or_default()
+                .record(status, took, upstream_error),
+        }
+    }
+
+    pub fn workers(&self) -> BTreeMap<String, WorkerStats> {
+        self.workers.lock().unwrap().clone()
+    }
+
+    pub fn get(a: &AtomicU64) -> u64 {
+        a.load(Ordering::Relaxed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn records_classes_and_buckets() {
+        let s = Stats::default();
+        s.record("a", 200, Duration::from_millis(3), false);
+        s.record("a", 503, Duration::from_millis(300), false);
+        s.record("a", 502, Duration::from_secs(20), true);
+        let w = &s.workers()["a"];
+        assert_eq!(w.requests, 3);
+        assert_eq!(w.status, [0, 1, 0, 0, 2]);
+        assert_eq!(w.upstream_errors, 1);
+        assert_eq!(w.latency_buckets[0], 1); // <=5ms
+        assert_eq!(w.latency_buckets[6], 2); // <=500ms
+        assert_eq!(w.latency_buckets[10], 3); // +Inf
+    }
+}

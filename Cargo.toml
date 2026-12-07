@@ -14,6 +14,7 @@ cellar-router = { path = "crates/cellar-router" }
 cellar-r2 = { path = "crates/cellar-r2" }
 cellar-blob = { path = "crates/cellar-blob" }
 cellar-kv = { path = "crates/cellar-kv" }
+cellar-sys = { path = "crates/cellar-sys" }
 
 anyhow = "1"
 aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", "default-https-client", "behavior-version-latest"] }

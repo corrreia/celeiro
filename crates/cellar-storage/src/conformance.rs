@@ -22,33 +22,73 @@ pub async fn run_conformance(store: &Store) -> Result<Vec<CheckResult>> {
     // Basic CRUD.
     store.put(&k("a"), Bytes::from_static(b"hello")).await?;
     let got = store.get(&k("a")).await?;
-    check("put/get", got.as_deref() == Some(&b"hello"[..]), format!("{got:?}"));
+    check(
+        "put/get",
+        got.as_deref() == Some(&b"hello"[..]),
+        format!("{got:?}"),
+    );
 
     let listed = store.list(&base).await?;
-    check("list", listed.iter().any(|x| x.ends_with("/a")), format!("{listed:?}"));
+    check(
+        "list",
+        listed.iter().any(|x| x.ends_with("/a")),
+        format!("{listed:?}"),
+    );
 
     store.delete(&k("a")).await?;
     let gone = store.get(&k("a")).await?;
     check("delete", gone.is_none(), format!("{gone:?}"));
 
     // If-None-Match: *  (lease acquisition).
-    let first = store.put_if_absent(&k("lease"), Bytes::from_static(b"node-1")).await?;
-    check("create-if-absent (new key)", matches!(first, CondPut::Written { .. }), format!("{first:?}"));
-    let second = store.put_if_absent(&k("lease"), Bytes::from_static(b"node-2")).await?;
-    check("create-if-absent (existing key rejected)", second == CondPut::PreconditionFailed, format!("{second:?}"));
+    let first = store
+        .put_if_absent(&k("lease"), Bytes::from_static(b"node-1"))
+        .await?;
+    check(
+        "create-if-absent (new key)",
+        matches!(first, CondPut::Written { .. }),
+        format!("{first:?}"),
+    );
+    let second = store
+        .put_if_absent(&k("lease"), Bytes::from_static(b"node-2"))
+        .await?;
+    check(
+        "create-if-absent (existing key rejected)",
+        second == CondPut::PreconditionFailed,
+        format!("{second:?}"),
+    );
     let owner = store.get(&k("lease")).await?;
-    check("create-if-absent (original kept)", owner.as_deref() == Some(&b"node-1"[..]), format!("{owner:?}"));
+    check(
+        "create-if-absent (original kept)",
+        owner.as_deref() == Some(&b"node-1"[..]),
+        format!("{owner:?}"),
+    );
 
     // If-Match  (lease renewal / compare-and-swap).
     let etag = store.get_with_etag(&k("lease")).await?.and_then(|(_, e)| e);
     match etag {
         Some(etag) => {
-            let ok = store.put_if_match(&k("lease"), Bytes::from_static(b"node-1b"), &etag).await?;
-            check("if-match (current etag)", matches!(ok, CondPut::Written { .. }), format!("{ok:?}"));
-            let stale = store.put_if_match(&k("lease"), Bytes::from_static(b"node-3"), &etag).await?;
-            check("if-match (stale etag rejected)", stale == CondPut::PreconditionFailed, format!("{stale:?}"));
+            let ok = store
+                .put_if_match(&k("lease"), Bytes::from_static(b"node-1b"), &etag)
+                .await?;
+            check(
+                "if-match (current etag)",
+                matches!(ok, CondPut::Written { .. }),
+                format!("{ok:?}"),
+            );
+            let stale = store
+                .put_if_match(&k("lease"), Bytes::from_static(b"node-3"), &etag)
+                .await?;
+            check(
+                "if-match (stale etag rejected)",
+                stale == CondPut::PreconditionFailed,
+                format!("{stale:?}"),
+            );
             let v = store.get(&k("lease")).await?;
-            check("if-match (value)", v.as_deref() == Some(&b"node-1b"[..]), format!("{v:?}"));
+            check(
+                "if-match (value)",
+                v.as_deref() == Some(&b"node-1b"[..]),
+                format!("{v:?}"),
+            );
         }
         None => check("etag returned", false, "GET returned no ETag".into()),
     }
