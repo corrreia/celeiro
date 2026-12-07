@@ -25,6 +25,20 @@ curl -H 'Host: hello.localhost' localhost:8080
 
 Or with Docker: `docker compose up --build` (reads `.env`).
 
+## Running on servers (systemd)
+
+```sh
+# binaries built for Debian trixie glibc, taken from the Docker image
+docker build -t cellar:dev . && cid=$(docker create cellar:dev)
+mkdir -p dist && docker cp $cid:/usr/local/bin/cellar dist/ && docker cp $cid:/usr/local/bin/workerd dist/ && docker rm $cid
+
+deploy/install-node.sh debian@node1 my-s3.env   # repeat per node; all identical
+```
+
+`my-s3.env` holds the `CELLAR_S3_*` variables. The unit (`deploy/cellar.service`)
+runs as user `cellar`, listens on `:8080`, and is restarted by systemd (workerd
+dies with it).
+
 ## Commands
 
 | | |
