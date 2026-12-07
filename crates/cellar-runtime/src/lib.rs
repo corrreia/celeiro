@@ -17,7 +17,7 @@ use cellar_storage::{Store, WorkerManifest};
 use tokio::net::UnixStream;
 use tokio::process::{Child, Command};
 
-pub use config::{LocalWorker, R2_BUCKET_HEADER, render};
+pub use config::{BindingSockets, KV_NAMESPACE_HEADER, LocalWorker, R2_BUCKET_HEADER, render};
 
 /// workerd release cellar is tested against; workerd rejects compatibility
 /// dates newer than its own build.
@@ -34,6 +34,8 @@ pub struct RuntimeConfig {
     pub drain_grace: Duration,
     /// cellar's R2 service socket, used for `r2Bucket` bindings.
     pub r2_socket: Option<PathBuf>,
+    /// cellar's KV service socket, used for `kvNamespace` bindings.
+    pub kv_socket: Option<PathBuf>,
 }
 
 struct Generation {
@@ -120,7 +122,8 @@ fn fingerprint(workers: &[WorkerManifest]) -> String {
         .iter()
         .map(|w| {
             let r2: Vec<String> = w.r2_buckets.iter().map(|b| format!("{}={}", b.binding, b.bucket)).collect();
-            format!("{}@{}:{}:{}", w.name, w.version, w.hosts.join(","), r2.join(","))
+            let kv: Vec<String> = w.kv_namespaces.iter().map(|b| format!("{}={}", b.binding, b.namespace)).collect();
+            format!("{}@{}:{}:{}:{}", w.name, w.version, w.hosts.join(","), r2.join(","), kv.join(","))
         })
         .collect::<Vec<_>>()
         .join(";")
@@ -151,7 +154,7 @@ async fn start_generation(cfg: &RuntimeConfig, store: &Store, workers: &[WorkerM
         .map(|(m, (rel, socket))| LocalWorker { manifest: m, module_path: rel.clone(), socket })
         .collect();
     let config_path = dir.join("config.capnp");
-    tokio::fs::write(&config_path, render(&locals, cfg.r2_socket.as_deref())?).await?;
+    tokio::fs::write(&config_path, render(&locals, BindingSockets { r2: cfg.r2_socket.as_deref(), kv: cfg.kv_socket.as_deref() })?).await?;
 
     let mut cmd = Command::new(&cfg.workerd_bin);
     cmd.arg("serve").arg(&config_path).current_dir(dir).kill_on_drop(true);

@@ -9,7 +9,10 @@
 //!
 //! capnp's JSON codec encodes 64-bit integers as strings, so those accept both.
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
+
+pub use cellar_blob::{HttpFields, Record};
+pub(crate) use cellar_blob::opt_u64;
 
 pub const HEADER_REQUEST: &str = "cf-r2-request";
 pub const HEADER_METADATA_SIZE: &str = "cf-r2-metadata-size";
@@ -80,28 +83,7 @@ pub struct Conditional {
     pub seconds_granularity: bool,
 }
 
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HttpFields {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub content_type: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub content_language: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub content_disposition: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub content_encoding: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cache_control: Option<String>,
-    #[serde(default, deserialize_with = "opt_u64", skip_serializing_if = "Option::is_none")]
-    pub cache_expiry: Option<u64>,
-}
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-pub struct Record {
-    pub k: String,
-    pub v: String,
-}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -274,19 +256,6 @@ impl R2Error {
     }
 }
 
-fn opt_u64<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum N {
-        Num(u64),
-        Str(String),
-    }
-    match Option::<N>::deserialize(d)? {
-        None => Ok(None),
-        Some(N::Num(n)) => Ok(Some(n)),
-        Some(N::Str(s)) => s.parse().map(Some).map_err(serde::de::Error::custom),
-    }
-}
 
 #[cfg(test)]
 mod tests {

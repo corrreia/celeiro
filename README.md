@@ -42,7 +42,9 @@ Or with Docker: `docker compose up --build` (reads `.env`).
 | `cellar-router` | public HTTP ingress: Host → workerd unix socket |
 | `cellar-runtime` | renders workerd capnp config, runs/swaps workerd generations |
 | `cellar-storage` | S3 access, worker manifests, conformance checks |
-| `cellar-r2` | R2 bucket bindings: speaks workerd's R2 protocol, stores in S3 |
+| `cellar-blob` | object storage behind bindings (`Backend` trait; S3 impl) |
+| `cellar-r2` | R2 bucket bindings: speaks workerd's R2 protocol |
+| `cellar-kv` | KV namespace bindings: speaks workerd's KV protocol |
 
 S3 layout: `workers/<name>/manifest.json` (pointer) and
 `workers/<name>/versions/<version>/<module>` (code). Code is written before the
@@ -70,12 +72,35 @@ shared by name across workers. Each R2 object is a plain S3 object at
 
 Test suite: deploy `examples/r2-test/worker.js` (see the header) and GET it.
 
+## KV bindings
+
+```sh
+cellar deploy worker.js --name app --host app.example.com --kv CACHE=sessions
+```
+
+`env.CACHE` is a full `KVNamespace`: get (text/json/arrayBuffer/stream,
+single and bulk), getWithMetadata, put (metadata, `expiration`,
+`expirationTtl`), delete, list (prefix, limit, cursor). Same limits as
+Cloudflare (512-byte keys, 1 KiB metadata, 25 MiB values, TTL ≥ 60s).
+
+- Stored at `<prefix>kv/<namespace>/<encoded key>`. Keys are base32hex
+  encoded (order- and prefix-preserving) and split into ≤200-char segments,
+  because KV keys are often URLs and filesystem-backed stores reject `//`,
+  `..` and long path segments. The value is the object body.
+- Unlike Cloudflare KV, reads are strongly consistent (S3 is).
+- Expired keys disappear from get/list immediately and are deleted from S3
+  when next read or listed; untouched expired keys stay in S3 until then.
+- `list` costs one HEAD per returned key (metadata isn't in S3 listings).
+- `cacheTtl` is validated and ignored.
+
+Test suite: `examples/kv-test/worker.js` (see the header).
+
 ## Status
 
 Works: deploy / redeploy / delete with zero-downtime reload, multiple nodes,
-workerd crash restart, clean shutdown, R2 bindings.
+workerd crash restart, clean shutdown, R2 and KV bindings.
 
-Not yet: KV, D1, Durable Objects, Queues, multi-module bundles, wrangler
+Not yet: D1, Durable Objects, Queues, multi-module bundles, wrangler
 config, secrets, WebSockets, TLS, node discovery and S3 leases, Azure Blob
 backend (feasible: native conditional writes via object_store's Azure support
-for cluster state; R2 data needs a second `Backend` impl).
+for cluster state; R2 and KV data need a second `cellar-blob` `Backend` impl).

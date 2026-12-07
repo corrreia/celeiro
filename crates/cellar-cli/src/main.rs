@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use cellar_router::{RouteTable, SharedRoutes};
 use cellar_runtime::{DEFAULT_COMPATIBILITY_DATE, RuntimeConfig};
-use cellar_storage::{R2BucketBinding, S3Args, Store, WorkerManifest, validate_worker_name};
+use cellar_storage::{KvNamespaceBinding, R2BucketBinding, S3Args, Store, WorkerManifest, validate_worker_name};
 
 #[derive(Parser)]
 #[command(name = "cellar", version, about = "Self-hosted Cloudflare Workers on workerd + S3")]
@@ -52,6 +52,9 @@ enum Cmd {
         /// R2 bucket binding as BINDING=bucket (repeatable).
         #[arg(long = "r2", value_parser = R2BucketBinding::parse)]
         r2_buckets: Vec<R2BucketBinding>,
+        /// KV namespace binding as BINDING=namespace (repeatable).
+        #[arg(long = "kv", value_parser = KvNamespaceBinding::parse)]
+        kv_namespaces: Vec<KvNamespaceBinding>,
     },
     /// List deployed workers.
     List {
@@ -84,22 +87,26 @@ async fn main() -> Result<()> {
             let data_dir = std::path::absolute(&data_dir)?;
             tokio::fs::create_dir_all(&data_dir).await?;
             let r2_socket = data_dir.join("r2.sock");
-            let r2 = Arc::new(cellar_r2::S3Backend::new(&s3));
+            let r2 = Arc::new(cellar_blob::S3Backend::new(&s3, "r2"));
+            let kv_socket = data_dir.join("kv.sock");
+            let kv = Arc::new(cellar_blob::S3Backend::new(&s3, "kv"));
             let cfg = RuntimeConfig {
                 workerd_bin,
                 data_dir,
                 poll_interval: Duration::from_secs(poll_interval.max(1)),
                 drain_grace: Duration::from_secs(10),
                 r2_socket: Some(r2_socket.clone()),
+                kv_socket: Some(kv_socket.clone()),
             };
             tokio::select! {
                 r = cellar_runtime::run(cfg, store, routes.clone()) => r,
                 r = cellar_router::serve(listen, routes) => r,
                 r = cellar_r2::serve(&r2_socket, r2) => r,
+                r = cellar_kv::serve(&kv_socket, kv) => r,
                 _ = shutdown_signal() => { tracing::info!("shutting down"); Ok(()) }
             }
         }
-        Cmd::Deploy { s3, script, name, hosts, compatibility_date, compatibility_flags, r2_buckets } => {
+        Cmd::Deploy { s3, script, name, hosts, compatibility_date, compatibility_flags, r2_buckets, kv_namespaces } => {
             validate_worker_name(&name)?;
             let code = tokio::fs::read(&script).await.with_context(|| format!("reading {}", script.display()))?;
             let main_module = script
@@ -115,6 +122,7 @@ async fn main() -> Result<()> {
                 compatibility_date,
                 compatibility_flags,
                 r2_buckets,
+                kv_namespaces,
             };
             Store::connect(&s3)?.deploy_worker(&manifest, code.into()).await?;
             println!("deployed {} version {} → {}", manifest.name, manifest.version, manifest.hosts.join(", "));
@@ -126,8 +134,13 @@ async fn main() -> Result<()> {
                 println!("no workers deployed");
             }
             for w in workers {
-                let r2: Vec<String> = w.r2_buckets.iter().map(|b| format!("{}→r2:{}", b.binding, b.bucket)).collect();
-                println!("{:<24} {}  {}  {}", w.name, w.version, w.hosts.join(", "), r2.join(" "));
+                let bindings: Vec<String> = w
+                    .r2_buckets
+                    .iter()
+                    .map(|b| format!("{}→r2:{}", b.binding, b.bucket))
+                    .chain(w.kv_namespaces.iter().map(|b| format!("{}→kv:{}", b.binding, b.namespace)))
+                    .collect();
+                println!("{:<24} {}  {}  {}", w.name, w.version, w.hosts.join(", "), bindings.join(" "));
             }
             Ok(())
         }

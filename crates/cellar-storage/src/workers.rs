@@ -26,6 +26,32 @@ pub struct WorkerManifest {
     pub compatibility_flags: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub r2_buckets: Vec<R2BucketBinding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kv_namespaces: Vec<KvNamespaceBinding>,
+}
+
+/// `env.<binding>` in the worker is the KV namespace `<namespace>`, shared by
+/// name across workers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KvNamespaceBinding {
+    pub binding: String,
+    pub namespace: String,
+}
+
+impl KvNamespaceBinding {
+    /// Parses `BINDING=namespace`.
+    pub fn parse(s: &str) -> Result<Self> {
+        let (binding, namespace) = s.split_once('=').with_context(|| format!("expected BINDING=namespace, got {s:?}"))?;
+        let b = Self { binding: binding.to_string(), namespace: namespace.to_string() };
+        b.validate()?;
+        Ok(b)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        validate_binding_name(&self.binding)?;
+        // Same naming rule as buckets.
+        validate_bucket_name(&self.namespace).map_err(|_| anyhow::anyhow!("invalid namespace name {:?}: use 3-63 chars of a-z, 0-9 and '-'", self.namespace))
+    }
 }
 
 /// `env.<binding>` in the worker is the R2 bucket `<bucket>`. Buckets are
@@ -104,10 +130,11 @@ fn validate_module_name(name: &str) -> Result<()> {
 
 fn validate_bindings(m: &WorkerManifest) -> Result<()> {
     let mut seen = std::collections::HashSet::new();
-    for b in &m.r2_buckets {
-        b.validate()?;
-        if !seen.insert(&b.binding) {
-            bail!("binding {} is defined twice", b.binding);
+    let names = m.r2_buckets.iter().map(|b| (&b.binding, b.validate())).chain(m.kv_namespaces.iter().map(|b| (&b.binding, b.validate())));
+    for (name, valid) in names {
+        valid?;
+        if !seen.insert(name) {
+            bail!("binding {name} is defined twice");
         }
     }
     Ok(())
@@ -176,6 +203,8 @@ mod tests {
         assert!(R2BucketBinding::parse("MY_BUCKET=photos-1").is_ok());
         for bad in ["photos", "1X=photos", "X=ab", "X=Photos", "X=-ab", "X-Y=abc"] {
             assert!(R2BucketBinding::parse(bad).is_err(), "{bad}");
+            assert!(KvNamespaceBinding::parse(bad).is_err(), "{bad}");
         }
+        assert!(KvNamespaceBinding::parse("CACHE=sessions").is_ok());
     }
 }

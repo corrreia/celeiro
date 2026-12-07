@@ -1,6 +1,7 @@
-//! R2 on S3: one R2 object = one S3 object at `<prefix>r2/<bucket>/<key>`,
-//! so data stays readable by any S3 tool. HTTP metadata uses native S3
-//! headers; custom metadata is packed into one user-metadata value.
+//! Bindings on S3: one object = one S3 object at `<prefix><root>/<bucket>/<key>`
+//! (root is `r2` or `kv`), so data stays readable by any S3 tool. HTTP
+//! metadata uses native S3 headers; custom metadata is packed into one
+//! user-metadata value.
 
 use std::io;
 
@@ -14,7 +15,6 @@ use cellar_storage::S3Args;
 use futures::StreamExt;
 
 use crate::backend::*;
-use crate::protocol::{HttpFields, Record};
 
 pub struct S3Backend {
     client: Client,
@@ -23,7 +23,8 @@ pub struct S3Backend {
 }
 
 impl S3Backend {
-    pub fn new(args: &S3Args) -> Self {
+    /// `root` separates binding types in the bucket, e.g. `r2` or `kv`.
+    pub fn new(args: &S3Args, root: &str) -> Self {
         let mut cfg = aws_sdk_s3::Config::builder()
             .behavior_version(BehaviorVersion::latest())
             .region(Region::new(args.region.clone()))
@@ -35,8 +36,8 @@ impl S3Backend {
             cfg = cfg.endpoint_url(endpoint).force_path_style(true);
         }
         let prefix = match args.prefix.trim_matches('/') {
-            "" => "r2/".to_string(),
-            p => format!("{p}/r2/"),
+            "" => format!("{root}/"),
+            p => format!("{p}/{root}/"),
         };
         Self { client: Client::from_conf(cfg.build()), bucket: args.bucket.clone(), prefix }
     }

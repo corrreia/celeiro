@@ -11,10 +11,9 @@ use base64::Engine as _;
 use bytes::Bytes;
 use futures::stream::BoxStream;
 use hyper::body::{Body, Frame, SizeHint};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use tokio::sync::mpsc;
 
-use crate::protocol::{HttpFields, R2Error, Record};
 
 /// Upload body handed to a backend. A channel (rather than a boxed stream)
 /// so it is `Sync`, which the AWS SDK requires.
@@ -94,22 +93,42 @@ pub enum BackendError {
     Other(anyhow::Error),
 }
 
-impl From<BackendError> for R2Error {
-    fn from(e: BackendError) -> Self {
-        match e {
-            BackendError::NotFound => R2Error::no_such_key(),
-            BackendError::PreconditionFailed => R2Error::precondition_failed(),
-            BackendError::InvalidRange => R2Error::invalid_range(),
-            BackendError::NoSuchUpload => R2Error::no_such_upload(),
-            BackendError::InvalidPart => R2Error::invalid_part(),
-            BackendError::EntityTooSmall => R2Error::entity_too_small(),
-            BackendError::BadDigest => R2Error::bad_digest(),
-            BackendError::InvalidKey => R2Error::invalid_object_name(),
-            BackendError::Other(e) => {
-                tracing::error!(error = %format!("{e:#}"), "r2 backend error");
-                R2Error::internal()
-            }
-        }
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+/// R2-style HTTP metadata; KV leaves it empty.
+pub struct HttpFields {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content_language: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content_disposition: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content_encoding: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_control: Option<String>,
+    #[serde(default, deserialize_with = "opt_u64", skip_serializing_if = "Option::is_none")]
+    pub cache_expiry: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Record {
+    pub k: String,
+    pub v: String,
+}
+
+/// capnp JSON encodes 64-bit ints as strings; accept both.
+pub fn opt_u64<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum N {
+        Num(u64),
+        Str(String),
+    }
+    match Option::<N>::deserialize(d)? {
+        None => Ok(None),
+        Some(N::Num(n)) => Ok(Some(n)),
+        Some(N::Str(s)) => s.parse().map(Some).map_err(serde::de::Error::custom),
     }
 }
 

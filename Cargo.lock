@@ -520,11 +520,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "cellar-blob"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "aws-sdk-s3",
+ "aws-smithy-types",
+ "base64 0.22.1",
+ "bytes",
+ "cellar-storage",
+ "futures",
+ "hyper",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "cellar-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "arc-swap",
+ "cellar-blob",
+ "cellar-kv",
  "cellar-r2",
  "cellar-router",
  "cellar-runtime",
@@ -537,15 +557,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "cellar-kv"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "cellar-blob",
+ "futures",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "cellar-r2"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "aws-sdk-s3",
- "aws-smithy-types",
- "base64 0.22.1",
  "bytes",
- "cellar-storage",
+ "cellar-blob",
  "futures",
  "http-body-util",
  "hyper",

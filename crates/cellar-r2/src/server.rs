@@ -20,7 +20,7 @@ use hyper_util::rt::TokioIo;
 use tokio::net::UnixListener;
 use tokio::sync::mpsc;
 
-use crate::backend::{Backend, BodyIn, ListParams, ObjectMeta, WriteCond};
+use cellar_blob::{Backend, BackendError, BodyIn, BodyOut, ListParams, ObjectMeta, WriteCond};
 use crate::logic::{conditional_passes, parse_content_range, range_header, validate_key};
 use crate::protocol::*;
 
@@ -57,8 +57,8 @@ impl From<R2Error> for Failure {
     }
 }
 
-impl From<crate::backend::BackendError> for Failure {
-    fn from(e: crate::backend::BackendError) -> Self {
+impl From<BackendError> for Failure {
+    fn from(e: BackendError) -> Self {
         Failure(e.into(), None)
     }
 }
@@ -172,7 +172,7 @@ async fn get<B: Backend>(backend: &B, bucket: &str, r: GetRequest) -> HResult {
                 let meta_json = serde_json::to_vec(&object_response(&res.meta, resp_range)).map_err(|_| R2Error::internal())?;
                 return Ok(meta_then_body(meta_json, body_len, res.body));
             }
-            Err(crate::backend::BackendError::PreconditionFailed) if pinned => continue,
+            Err(BackendError::PreconditionFailed) if pinned => continue,
             Err(e) => return Err(e.into()),
         }
     }
@@ -333,7 +333,7 @@ fn json_response<T: serde::Serialize>(v: &T) -> Response<OutBody> {
     r
 }
 
-fn meta_then_body(meta: Vec<u8>, body_len: u64, body: crate::backend::BodyOut) -> Response<OutBody> {
+fn meta_then_body(meta: Vec<u8>, body_len: u64, body: BodyOut) -> Response<OutBody> {
     let meta_len = meta.len();
     let stream = futures::stream::once(async move { Ok(Bytes::from(meta)) }).chain(body).map_ok(Frame::data);
     let mut r = Response::new(StreamBody::new(stream).boxed_unsync());

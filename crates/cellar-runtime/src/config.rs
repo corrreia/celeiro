@@ -17,36 +17,58 @@ pub struct LocalWorker<'a> {
 
 /// Header carrying the bucket name to cellar's R2 service.
 pub const R2_BUCKET_HEADER: &str = "cellar-r2-bucket";
+/// Header carrying the namespace name to cellar's KV service.
+pub const KV_NAMESPACE_HEADER: &str = "cellar-kv-namespace";
+
+/// Sockets of cellar's binding services.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct BindingSockets<'a> {
+    pub r2: Option<&'a Path>,
+    pub kv: Option<&'a Path>,
+}
 
 fn r2_service(bucket: &str) -> String {
     format!("cellar-r2:{bucket}")
 }
 
-/// `r2_socket` is cellar's R2 service; required if any worker binds a bucket.
-pub fn render(workers: &[LocalWorker<'_>], r2_socket: Option<&Path>) -> Result<String> {
+fn kv_service(ns: &str) -> String {
+    format!("cellar-kv:{ns}")
+}
+
+/// One external service per bucket/namespace, all on the binding type's
+/// socket; workerd injects the name as a header, so a worker can only reach
+/// what it is bound to.
+fn render_binding_services(out: &mut String, names: Vec<&str>, socket: Option<&Path>, kind: &str, header: &str, service: fn(&str) -> String) -> Result<()> {
+    let mut names = names;
+    names.sort_unstable();
+    names.dedup();
+    if names.is_empty() {
+        return Ok(());
+    }
+    let Some(sock) = socket.and_then(|p| p.to_str()) else { bail!("{kind} bindings need the {kind} service socket") };
+    for n in names {
+        cellar_storage::validate_bucket_name(n)?;
+        writeln!(
+            out,
+            "    (name = {}, external = (address = {}, http = (injectRequestHeaders = [(name = {}, value = {})]))),",
+            q(&service(n)),
+            q(&format!("unix:{sock}")),
+            q(header),
+            q(n)
+        )?;
+    }
+    Ok(())
+}
+
+pub fn render(workers: &[LocalWorker<'_>], sockets_for: BindingSockets<'_>) -> Result<String> {
     let mut services = String::new();
     let mut sockets = String::new();
     let mut defs = String::new();
 
-    // One external service per bucket, all on the same socket; workerd injects
-    // the bucket header, so a worker can only reach buckets it is bound to.
-    let mut buckets: Vec<&str> = workers.iter().flat_map(|w| w.manifest.r2_buckets.iter().map(|b| b.bucket.as_str())).collect();
-    buckets.sort_unstable();
-    buckets.dedup();
-    if !buckets.is_empty() {
-        let Some(sock) = r2_socket.and_then(|p| p.to_str()) else { bail!("R2 bindings need the R2 service socket") };
-        for b in &buckets {
-            cellar_storage::validate_bucket_name(b)?;
-            writeln!(
-                services,
-                "    (name = {}, external = (address = {}, http = (injectRequestHeaders = [(name = {}, value = {})]))),",
-                q(&r2_service(b)),
-                q(&format!("unix:{sock}")),
-                q(R2_BUCKET_HEADER),
-                q(b)
-            )?;
-        }
-    }
+    let buckets = workers.iter().flat_map(|w| w.manifest.r2_buckets.iter().map(|b| b.bucket.as_str())).collect();
+    render_binding_services(&mut services, buckets, sockets_for.r2, "R2", R2_BUCKET_HEADER, r2_service)?;
+    let namespaces = workers.iter().flat_map(|w| w.manifest.kv_namespaces.iter().map(|b| b.namespace.as_str())).collect();
+    render_binding_services(&mut services, namespaces, sockets_for.kv, "KV", KV_NAMESPACE_HEADER, kv_service)?;
 
     for (i, w) in workers.iter().enumerate() {
         let m = w.manifest;
@@ -71,6 +93,10 @@ pub fn render(workers: &[LocalWorker<'_>], r2_socket: Option<&Path>) -> Result<S
         for b in &m.r2_buckets {
             cellar_storage::validate_binding_name(&b.binding)?;
             bindings.push(format!("(name = {}, r2Bucket = {})", q(&b.binding), q(&r2_service(&b.bucket))));
+        }
+        for b in &m.kv_namespaces {
+            cellar_storage::validate_binding_name(&b.binding)?;
+            bindings.push(format!("(name = {}, kvNamespace = {})", q(&b.binding), q(&kv_service(&b.namespace))));
         }
         write!(
             defs,
@@ -129,6 +155,7 @@ mod tests {
             compatibility_date: "2026-12-01".into(),
             compatibility_flags: vec!["nodejs_compat".into()],
             r2_buckets: vec![],
+            kv_namespaces: vec![],
         }
     }
 
@@ -141,7 +168,7 @@ mod tests {
                 LocalWorker { manifest: &a, module_path: "workers/a/worker.js".into(), socket: &sa },
                 LocalWorker { manifest: &b, module_path: "workers/b/worker.js".into(), socket: &sb },
             ],
-            None,
+            BindingSockets::default(),
         )
         .unwrap();
         assert!(out.contains(r#"(name = "a", worker = .w0),"#));
@@ -155,13 +182,13 @@ mod tests {
         let mut m = manifest("a");
         m.compatibility_date = "tomorrow".into();
         let s = PathBuf::from("/s");
-        assert!(render(&[LocalWorker { manifest: &m, module_path: "x".into(), socket: &s }], None).is_err());
+        assert!(render(&[LocalWorker { manifest: &m, module_path: "x".into(), socket: &s }], BindingSockets::default()).is_err());
         let mut m = manifest("a");
         m.compatibility_flags = vec!["x\"]".into()];
-        assert!(render(&[LocalWorker { manifest: &m, module_path: "x".into(), socket: &s }], None).is_err());
+        assert!(render(&[LocalWorker { manifest: &m, module_path: "x".into(), socket: &s }], BindingSockets::default()).is_err());
         let mut m = manifest("a");
         m.r2_buckets = vec![cellar_storage::R2BucketBinding { binding: "B".into(), bucket: "photos".into() }];
-        assert!(render(&[LocalWorker { manifest: &m, module_path: "x".into(), socket: &s }], None).is_err(), "r2 needs a socket");
+        assert!(render(&[LocalWorker { manifest: &m, module_path: "x".into(), socket: &s }], BindingSockets::default()).is_err(), "r2 needs a socket");
     }
 
     #[test]
@@ -177,12 +204,25 @@ mod tests {
                 LocalWorker { manifest: &a, module_path: "a.js".into(), socket: &s },
                 LocalWorker { manifest: &b, module_path: "b.js".into(), socket: &s },
             ],
-            Some(&r2),
+            BindingSockets { r2: Some(&r2), kv: None },
         )
         .unwrap();
         assert_eq!(out.matches("external = ").count(), 1, "one service per bucket:\n{out}");
         assert!(out.contains(r#"injectRequestHeaders = [(name = "cellar-r2-bucket", value = "photos")]"#));
         assert!(out.contains(r#"bindings = [(name = "PHOTOS", r2Bucket = "cellar-r2:photos")]"#));
+    }
+
+    #[test]
+    fn renders_kv_bindings() {
+        let mut a = manifest("a");
+        a.kv_namespaces = vec![cellar_storage::KvNamespaceBinding { binding: "CACHE".into(), namespace: "sessions".into() }];
+        let s = PathBuf::from("/d/s/0.sock");
+        let kv = PathBuf::from("/d/kv.sock");
+        let w = [LocalWorker { manifest: &a, module_path: "a.js".into(), socket: &s }];
+        assert!(render(&w, BindingSockets::default()).is_err(), "kv needs a socket");
+        let out = render(&w, BindingSockets { r2: None, kv: Some(&kv) }).unwrap();
+        assert!(out.contains(r#"address = "unix:/d/kv.sock", http = (injectRequestHeaders = [(name = "cellar-kv-namespace", value = "sessions")])"#), "{out}");
+        assert!(out.contains(r#"bindings = [(name = "CACHE", kvNamespace = "cellar-kv:sessions")]"#));
     }
 
     #[test]
