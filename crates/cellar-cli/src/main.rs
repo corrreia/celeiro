@@ -1,13 +1,14 @@
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use cellar_router::{RouteTable, SharedRoutes, Stats};
-use cellar_runtime::{DEFAULT_COMPATIBILITY_DATE, RuntimeConfig};
+use cellar_runtime::{ClusterConfig, DEFAULT_COMPATIBILITY_DATE, RuntimeConfig};
 use cellar_storage::{
-    KvNamespaceBinding, R2BucketBinding, S3Args, Store, SysAccess, WorkerManifest,
+    CondPut, D1Binding, DurableObjectBinding, KvNamespaceBinding, QueueBinding, QueueConsumer,
+    R2BucketBinding, S3Args, Store, SysAccess, WorkerManifest, validate_cron,
     validate_worker_name,
 };
 use clap::{Parser, Subcommand};
@@ -46,6 +47,8 @@ enum Cmd {
         /// How often this node publishes its health and counters to S3, in seconds.
         #[arg(long, env = "CELLAR_HEARTBEAT_INTERVAL", default_value_t = 10)]
         heartbeat_interval: u64,
+        #[command(flatten)]
+        cluster: ClusterArgs,
     },
     /// Upload a worker (single ES module) and make it live on every node.
     Deploy {
@@ -68,6 +71,24 @@ enum Cmd {
         /// KV namespace binding as BINDING=namespace (repeatable).
         #[arg(long = "kv", value_parser = KvNamespaceBinding::parse)]
         kv_namespaces: Vec<KvNamespaceBinding>,
+        /// Durable Object namespace as BINDING=Class, or BINDING=Class@worker
+        /// for a class another worker exports (repeatable).
+        #[arg(long = "do", value_parser = DurableObjectBinding::parse)]
+        durable_objects: Vec<DurableObjectBinding>,
+        /// D1 database binding as BINDING=database (repeatable).
+        #[arg(long = "d1", value_parser = D1Binding::parse)]
+        d1_databases: Vec<D1Binding>,
+        /// Queue producer binding as BINDING=queue (repeatable).
+        #[arg(long = "queue", value_parser = QueueBinding::parse)]
+        queues: Vec<QueueBinding>,
+        /// Consume a queue with this worker's queue() handler:
+        /// queue[,max_batch_size=N,max_batch_timeout=S,max_retries=N,retry_delay=S,
+        /// max_concurrency=N,dead_letter_queue=name] (repeatable).
+        #[arg(long = "consume", value_parser = QueueConsumer::parse)]
+        queue_consumers: Vec<QueueConsumer>,
+        /// Cron expression for this worker's scheduled() handler, in UTC (repeatable).
+        #[arg(long = "cron")]
+        crons: Vec<String>,
         /// Give the worker cellar's own API as `env.SYS` (read or admin).
         #[arg(long, value_enum)]
         sys: Option<SysAccess>,
@@ -90,6 +111,101 @@ enum Cmd {
     },
 }
 
+/// How nodes find each other in workerd's cluster.
+#[derive(Debug, Clone, clap::Args)]
+struct ClusterArgs {
+    /// Address peers reach this node at. Defaults to the address this node
+    /// reaches S3 from.
+    #[arg(long, env = "CELLAR_CLUSTER_ADVERTISE")]
+    cluster_advertise: Option<IpAddr>,
+    /// First of the two cluster ports (generations alternate between them).
+    /// Peers must reach both; traffic is unencrypted, so keep it private.
+    #[arg(long, env = "CELLAR_CLUSTER_PORT", default_value_t = 7400)]
+    cluster_port: u16,
+    /// Secret shared by all nodes, at least 32 bytes. When unset it is
+    /// generated once and kept in the bucket at `cluster/key`: whoever can
+    /// write the bucket can already run code on every node.
+    #[arg(long, env = "CELLAR_CLUSTER_KEY", hide_env_values = true)]
+    cluster_key: Option<String>,
+    /// Seconds a stopping workerd gets to hand its Durable Objects to peers.
+    #[arg(long, env = "CELLAR_CLUSTER_STOP_TIMEOUT", default_value_t = 8)]
+    cluster_stop_timeout: u64,
+}
+
+async fn cluster_config(s3: &S3Args, args: &ClusterArgs, store: &Store) -> Result<ClusterConfig> {
+    let key = match &args.cluster_key {
+        Some(k) => k.clone(),
+        None => {
+            let mut raw = [0u8; 32];
+            std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut raw)?;
+            let fresh: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+            // First node wins; everyone else reads what it wrote.
+            if let CondPut::Written { .. } =
+                store.put_if_absent("cluster/key", fresh.clone().into()).await?
+            {
+                tracing::info!("generated the cluster key at cluster/key");
+            }
+            let stored = store.get("cluster/key").await?.context("cluster/key vanished")?;
+            String::from_utf8(stored.to_vec())?.trim().to_string()
+        }
+    };
+    anyhow::ensure!(key.len() >= 32, "the cluster key must be at least 32 bytes");
+
+    let advertise_ip = match args.cluster_advertise {
+        Some(ip) => ip,
+        None => local_ip_towards(s3.endpoint.as_deref()).await.context(
+            "could not work out this node's address; set CELLAR_CLUSTER_ADVERTISE",
+        )?,
+    };
+    let prefix = s3.prefix.trim_matches('/');
+    let bucket_url = if prefix.is_empty() {
+        format!("s3://{}/workerd", s3.bucket)
+    } else {
+        format!("s3://{}/{prefix}/workerd", s3.bucket)
+    };
+    let mut env = vec![
+        ("AWS_REGION".to_string(), s3.region.clone()),
+        ("AWS_ACCESS_KEY_ID".to_string(), s3.access_key_id.clone()),
+        ("AWS_SECRET_ACCESS_KEY".to_string(), s3.secret_access_key.clone()),
+        ("WORKERD_CLUSTER_KEY".to_string(), key),
+    ];
+    if let Some(e) = &s3.endpoint {
+        env.push(("AWS_ENDPOINT_URL".into(), e.clone()));
+    }
+    Ok(ClusterConfig {
+        bucket_url,
+        env,
+        bind_ip: IpAddr::from([0, 0, 0, 0]),
+        advertise_ip,
+        port: args.cluster_port,
+        stop_timeout: Duration::from_secs(args.cluster_stop_timeout.max(1)),
+    })
+}
+
+/// The local address the kernel picks to reach the S3 endpoint (no packet is sent).
+async fn local_ip_towards(endpoint: Option<&str>) -> Result<IpAddr> {
+    let target = match endpoint {
+        Some(e) => {
+            let rest = e.split_once("://").map_or(e, |(_, r)| r);
+            let host = rest.split('/').next().unwrap_or(rest);
+            let default_port = if e.starts_with("https") { 443 } else { 80 };
+            let with_port = if host.rsplit_once(':').is_some_and(|(_, p)| p.parse::<u16>().is_ok()) {
+                host.to_string()
+            } else {
+                format!("{host}:{default_port}")
+            };
+            tokio::net::lookup_host(with_port)
+                .await?
+                .next()
+                .context("S3 endpoint did not resolve")?
+        }
+        None => SocketAddr::from(([1, 1, 1, 1], 443)),
+    };
+    let sock = std::net::UdpSocket::bind(("0.0.0.0", 0))?;
+    sock.connect(target)?;
+    Ok(sock.local_addr()?.ip())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -107,6 +223,7 @@ async fn main() -> Result<()> {
             poll_interval,
             node_name,
             heartbeat_interval,
+            cluster,
         } => {
             let node_name = node_name
                 .or_else(|| {
@@ -129,31 +246,30 @@ async fn main() -> Result<()> {
                 Arc::new(arc_swap::ArcSwap::from_pointee(RouteTable::default()));
             let data_dir = std::path::absolute(&data_dir)?;
             tokio::fs::create_dir_all(&data_dir).await?;
-            let r2_socket = data_dir.join("r2.sock");
-            let r2 = Arc::new(cellar_blob::S3Backend::new(&s3, "r2"));
-            let kv_socket = data_dir.join("kv.sock");
-            let kv = Arc::new(cellar_blob::S3Backend::new(&s3, "kv"));
+            let cluster = cluster_config(&s3, &cluster, &store).await?;
+            tracing::info!(advertise = %cluster.advertise_ip, port = cluster.port, bucket = %cluster.bucket_url, "joining workerd cluster");
             let sys_read_socket = data_dir.join("sys-read.sock");
             let sys_admin_socket = data_dir.join("sys-admin.sock");
             let cfg = RuntimeConfig {
                 workerd_bin,
                 data_dir,
                 poll_interval: Duration::from_secs(poll_interval.max(1)),
-                drain_grace: Duration::from_secs(10),
-                r2_socket: Some(r2_socket.clone()),
-                kv_socket: Some(kv_socket.clone()),
+                cluster,
                 sys_read_socket: Some(sys_read_socket.clone()),
                 sys_admin_socket: Some(sys_admin_socket.clone()),
             };
+            // The runtime outlives the signal: it stops workerd gracefully,
+            // handing Durable Objects to peers, and only then returns.
+            let shutdown = async {
+                shutdown_signal().await;
+                tracing::info!("shutting down");
+            };
             tokio::select! {
-                r = cellar_runtime::run(cfg, store.clone(), routes.clone(), stats.clone()) => r,
+                r = cellar_runtime::run(cfg, store.clone(), routes.clone(), stats.clone(), shutdown) => r,
                 r = cellar_router::serve(listen, routes, node_name.clone(), stats.clone()) => r,
                 r = cellar_sys::serve(&sys_read_socket, store.clone(), false) => r,
                 r = cellar_sys::serve(&sys_admin_socket, store.clone(), true) => r,
                 r = cellar_sys::heartbeat(store, stats, node_name, Duration::from_secs(heartbeat_interval.max(1))) => r,
-                r = cellar_r2::serve(&r2_socket, r2) => r,
-                r = cellar_kv::serve(&kv_socket, kv) => r,
-                _ = shutdown_signal() => { tracing::info!("shutting down"); Ok(()) }
             }
         }
         Cmd::Deploy {
@@ -165,9 +281,17 @@ async fn main() -> Result<()> {
             compatibility_flags,
             r2_buckets,
             kv_namespaces,
+            durable_objects,
+            d1_databases,
+            queues,
+            queue_consumers,
+            crons,
             sys,
         } => {
             validate_worker_name(&name)?;
+            for c in &crons {
+                validate_cron(c)?;
+            }
             let code = tokio::fs::read(&script)
                 .await
                 .with_context(|| format!("reading {}", script.display()))?;
@@ -185,6 +309,11 @@ async fn main() -> Result<()> {
                 compatibility_flags,
                 r2_buckets,
                 kv_namespaces,
+                durable_objects,
+                d1_databases,
+                queues,
+                queue_consumers,
+                crons,
                 sys,
             };
             Store::connect(&s3)?
@@ -213,6 +342,18 @@ async fn main() -> Result<()> {
                             .iter()
                             .map(|b| format!("{}→kv:{}", b.binding, b.namespace)),
                     )
+                    .chain(w.durable_objects.iter().map(|b| {
+                        format!("{}→do:{}", b.binding, b.class)
+                            + &b.worker.as_ref().map(|w| format!("@{w}")).unwrap_or_default()
+                    }))
+                    .chain(
+                        w.d1_databases
+                            .iter()
+                            .map(|b| format!("{}→d1:{}", b.binding, b.database)),
+                    )
+                    .chain(w.queues.iter().map(|b| format!("{}→queue:{}", b.binding, b.queue)))
+                    .chain(w.queue_consumers.iter().map(|c| format!("consumes:{}", c.queue)))
+                    .chain(w.crons.iter().map(|c| format!("cron:'{c}'")))
                     .chain(w.sys.map(|a| format!("SYS→{}", a.as_str())))
                     .collect();
                 println!(

@@ -3,10 +3,18 @@
 //! Every node runs the same loop: poll S3, and when the set of workers
 //! changes, build a new "generation" (code + config on disk, fresh workerd
 //! process), wait until it is ready, swap the router over to it, then stop
-//! the previous one after a grace period. No node coordinates with another.
+//! the previous one. No node coordinates with another directly.
+//!
+//! Each workerd process is an instance of workerd's own cluster: it keeps
+//! Durable Objects (and so KV, D1, Queues and Cron, which workerd builds on
+//! them) in the bucket under `workerd/`, and forwards requests for an object
+//! to the instance leading it. A retiring generation gets SIGTERM, so it
+//! hands its objects to its peers (the new generation among them) first.
 
 mod config;
 
+use std::future::Future;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,13 +24,11 @@ use std::sync::atomic::Ordering;
 
 use cellar_router::{RouteTable, SharedRoutes, Stats};
 use cellar_storage::{Store, WorkerManifest};
-use tokio::net::UnixStream;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpStream, UnixStream};
 use tokio::process::{Child, Command};
 
-pub use config::{
-    BindingSockets, KV_NAMESPACE_HEADER, LocalWorker, R2_BUCKET_HEADER, SYS_MODULE_FILE,
-    SYS_MODULE_SOURCE, render,
-};
+pub use config::{DO_STORAGE, LocalWorker, RenderPaths, SYS_MODULE_FILE, SYS_MODULE_SOURCE, render};
 
 /// workerd release cellar is tested against; workerd rejects compatibility
 /// dates newer than its own build.
@@ -36,27 +42,42 @@ pub struct RuntimeConfig {
     pub workerd_bin: PathBuf,
     pub data_dir: PathBuf,
     pub poll_interval: Duration,
-    pub drain_grace: Duration,
-    /// cellar's R2 service socket, used for `r2Bucket` bindings.
-    pub r2_socket: Option<PathBuf>,
-    /// cellar's KV service socket, used for `kvNamespace` bindings.
-    pub kv_socket: Option<PathBuf>,
+    pub cluster: ClusterConfig,
     /// cellar's SYS API sockets (read-only and admin), used for `sys` grants.
     pub sys_read_socket: Option<PathBuf>,
     pub sys_admin_socket: Option<PathBuf>,
+}
+
+/// How each generation joins workerd's cluster.
+#[derive(Debug, Clone)]
+pub struct ClusterConfig {
+    /// `s3://bucket/prefix`: where workerd keeps its state.
+    pub bucket_url: String,
+    /// Environment for workerd: bucket endpoint and credentials, cluster key.
+    pub env: Vec<(String, String)>,
+    pub bind_ip: IpAddr,
+    /// The address peers reach this node at.
+    pub advertise_ip: IpAddr,
+    /// Generations alternate between this port and the next one.
+    pub port: u16,
+    /// How long a retiring generation gets to hand off its Durable Objects.
+    pub stop_timeout: Duration,
 }
 
 struct Generation {
     fingerprint: String,
     child: Child,
     dir: PathBuf,
+    port: u16,
 }
 
+/// Runs until `shutdown` resolves, then stops workerd gracefully.
 pub async fn run(
     mut cfg: RuntimeConfig,
     store: Store,
     routes: SharedRoutes,
     stats: Arc<Stats>,
+    shutdown: impl Future<Output = ()>,
 ) -> Result<()> {
     // workerd is spawned inside each generation dir, so a relative path like
     // ./bin/workerd must be resolved now. Bare names still go through $PATH.
@@ -72,11 +93,26 @@ pub async fn run(
     let mut current: Option<Generation> = None;
     let mut failed_fingerprint: Option<String> = None;
     let mut counter: u64 = 0;
+    let mut retiring: Vec<tokio::task::JoinHandle<()>> = Vec::new();
     let mut tick = tokio::time::interval(cfg.poll_interval);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    tokio::pin!(shutdown);
 
     loop {
-        tick.tick().await;
+        tokio::select! {
+            _ = tick.tick() => {}
+            _ = &mut shutdown => {
+                tracing::info!("stopping workerd, handing off Durable Objects");
+                if let Some(old) = current.take() {
+                    retiring.push(retire(old, cfg.cluster.stop_timeout));
+                }
+                for r in retiring {
+                    let _ = r.await;
+                }
+                return Ok(());
+            }
+        }
+        retiring.retain(|r| !r.is_finished());
 
         let crashed = match current.as_mut().map(|g| g.child.try_wait()) {
             Some(Ok(Some(status))) => {
@@ -108,14 +144,23 @@ pub async fn run(
             routes.store(Arc::new(RouteTable::default()));
             stats.workers_loaded.store(0, Ordering::Relaxed);
             if let Some(old) = current.take() {
-                retire(old, Duration::ZERO);
+                retiring.push(retire(old, cfg.cluster.stop_timeout));
             }
             continue;
         }
 
+        // Two cluster ports: one for the live generation, one for the next.
+        // A generation still handing off holds the other, so wait for it.
+        for r in retiring.drain(..) {
+            let _ = r.await;
+        }
+        let port = match &current {
+            Some(g) if g.port == cfg.cluster.port => cfg.cluster.port + 1,
+            _ => cfg.cluster.port,
+        };
         counter += 1;
         let dir = gen_root.join(counter.to_string());
-        match start_generation(&cfg, &store, &workers, &dir).await {
+        match start_generation(&cfg, &store, &workers, &dir, port).await {
             Ok((child, table)) => {
                 tracing::info!(
                     generation = counter,
@@ -133,9 +178,10 @@ pub async fn run(
                     fingerprint: fp,
                     child,
                     dir,
+                    port,
                 };
                 if let Some(old) = current.replace(new) {
-                    retire(old, cfg.drain_grace);
+                    retiring.push(retire(old, cfg.cluster.stop_timeout));
                 }
             }
             Err(e) => {
@@ -149,31 +195,7 @@ pub async fn run(
 }
 
 fn fingerprint(workers: &[WorkerManifest]) -> String {
-    workers
-        .iter()
-        .map(|w| {
-            let r2: Vec<String> = w
-                .r2_buckets
-                .iter()
-                .map(|b| format!("{}={}", b.binding, b.bucket))
-                .collect();
-            let kv: Vec<String> = w
-                .kv_namespaces
-                .iter()
-                .map(|b| format!("{}={}", b.binding, b.namespace))
-                .collect();
-            let sys = w.sys.map(|a| a.as_str()).unwrap_or("-");
-            format!(
-                "{}@{}:{}:{}:{}:{sys}",
-                w.name,
-                w.version,
-                w.hosts.join(","),
-                r2.join(","),
-                kv.join(",")
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(";")
+    serde_json::to_string(workers).unwrap_or_default()
 }
 
 async fn start_generation(
@@ -181,6 +203,7 @@ async fn start_generation(
     store: &Store,
     workers: &[WorkerManifest],
     dir: &Path,
+    port: u16,
 ) -> Result<(Child, RouteTable)> {
     let sock_dir = dir.join("s");
     tokio::fs::create_dir_all(&sock_dir).await?;
@@ -216,17 +239,33 @@ async fn start_generation(
         tokio::fs::write(dir.join(SYS_MODULE_FILE), SYS_MODULE_SOURCE).await?;
     }
     let config_path = dir.join("config.capnp");
-    let binding_sockets = BindingSockets {
-        r2: cfg.r2_socket.as_deref(),
-        kv: cfg.kv_socket.as_deref(),
+    let paths = RenderPaths {
         sys_read: cfg.sys_read_socket.as_deref(),
         sys_admin: cfg.sys_admin_socket.as_deref(),
     };
-    tokio::fs::write(&config_path, render(&locals, binding_sockets)?).await?;
+    tokio::fs::write(&config_path, render(&locals, paths)?).await?;
+    // This instance's own copy of the Durable Objects it leads; the bucket's
+    // copy is the real one, so every generation starts empty.
+    let do_dir = dir.join("do");
+    tokio::fs::create_dir_all(&do_dir).await?;
 
+    let c = &cfg.cluster;
     let mut cmd = Command::new(&cfg.workerd_bin);
     cmd.arg("serve")
+        .arg("--experimental")
         .arg(&config_path)
+        .arg("--cluster-addr")
+        .arg(SocketAddr::new(c.bind_ip, port).to_string())
+        .arg("--cluster-advertise")
+        .arg(SocketAddr::new(c.advertise_ip, port).to_string())
+        .arg("--directory-path")
+        .arg(format!("{DO_STORAGE}={}", do_dir.display()))
+        .env("WORKERD_CLUSTER_BUCKET", &c.bucket_url)
+        .env(
+            "WORKERD_CLUSTER_STOP_TIMEOUT_MS",
+            c.stop_timeout.as_millis().to_string(),
+        )
+        .envs(c.env.iter().map(|(k, v)| (k, v)))
         .current_dir(dir)
         .kill_on_drop(true);
     // If cellar dies hard (SIGKILL, panic=abort), take workerd down with it.
@@ -243,7 +282,21 @@ async fn start_generation(
         .spawn()
         .with_context(|| format!("spawning {}", cfg.workerd_bin.display()))?;
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let ready = SocketAddr::new(IpAddr::from([127, 0, 0, 1]), port);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            bail!("workerd exited during startup ({status}); see its output above");
+        }
+        if cluster_ready(ready).await {
+            break;
+        }
+        if tokio::time::Instant::now() > deadline {
+            let _ = child.kill().await;
+            bail!("workerd did not join the cluster in time");
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     for (_, socket) in &sockets {
         loop {
             if let Some(status) = child.try_wait()? {
@@ -273,11 +326,36 @@ async fn start_generation(
     Ok((child, table))
 }
 
-/// Let in-flight requests finish on the old process, then stop it.
-fn retire(mut old: Generation, grace: Duration) {
+/// `GET /ready` on the cluster port: 200 once the instance holds its lease.
+async fn cluster_ready(addr: SocketAddr) -> bool {
+    let probe = async {
+        let mut s = TcpStream::connect(addr).await?;
+        s.write_all(b"GET /ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await?;
+        let mut buf = [0u8; 12];
+        s.read_exact(&mut buf).await?;
+        Ok::<_, std::io::Error>(buf.ends_with(b" 200"))
+    };
+    matches!(
+        tokio::time::timeout(Duration::from_secs(2), probe).await,
+        Ok(Ok(true))
+    )
+}
+
+/// SIGTERM: workerd finishes its requests and hands its Durable Objects to
+/// peers, then exits. Killed if it overruns.
+fn retire(mut old: Generation, stop_timeout: Duration) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        tokio::time::sleep(grace).await;
-        let _ = old.child.kill().await;
+        if let Some(pid) = old.child.id() {
+            unsafe {
+                libc::kill(pid as i32, libc::SIGTERM);
+            }
+        }
+        let limit = stop_timeout + Duration::from_secs(4);
+        if tokio::time::timeout(limit, old.child.wait()).await.is_err() {
+            tracing::warn!(dir = %old.dir.display(), "workerd did not stop in time; killing it");
+            let _ = old.child.kill().await;
+        }
         let _ = tokio::fs::remove_dir_all(&old.dir).await;
-    });
+    })
 }

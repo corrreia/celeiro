@@ -30,6 +30,19 @@ pub struct WorkerManifest {
     pub r2_buckets: Vec<R2BucketBinding>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kv_namespaces: Vec<KvNamespaceBinding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub durable_objects: Vec<DurableObjectBinding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub d1_databases: Vec<D1Binding>,
+    /// Queues this worker sends to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queues: Vec<QueueBinding>,
+    /// Queues whose batches this worker's `queue()` handler receives.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queue_consumers: Vec<QueueConsumer>,
+    /// Cron expressions that call this worker's `scheduled()` handler.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub crons: Vec<String>,
     /// Access to cellar's own API as `env.SYS`. Only granted by whoever holds
     /// the S3 credentials (the CLI); deploys made through SYS keep a worker's
     /// existing grant and can never add one.
@@ -126,6 +139,182 @@ impl R2BucketBinding {
     }
 }
 
+fn split_binding<'a>(s: &'a str, what: &str) -> Result<(&'a str, &'a str)> {
+    s.split_once('=')
+        .with_context(|| format!("expected BINDING={what}, got {s:?}"))
+}
+
+/// `env.<binding>` is the Durable Object namespace of `class`, exported by
+/// `worker` (this worker when unset). Each class gets one namespace,
+/// `<worker>-<class>`, shared by every worker bound to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DurableObjectBinding {
+    pub binding: String,
+    pub class: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<String>,
+}
+
+impl DurableObjectBinding {
+    /// Parses `BINDING=Class` or `BINDING=Class@worker`.
+    pub fn parse(s: &str) -> Result<Self> {
+        let (binding, target) = split_binding(s, "Class[@worker]")?;
+        let (class, worker) = match target.split_once('@') {
+            Some((c, w)) => (c, Some(w.to_string())),
+            None => (target, None),
+        };
+        let b = Self {
+            binding: binding.into(),
+            class: class.into(),
+            worker,
+        };
+        b.validate()?;
+        Ok(b)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        validate_binding_name(&self.binding)?;
+        validate_binding_name(&self.class)
+            .map_err(|_| anyhow::anyhow!("invalid class name {:?}", self.class))?;
+        if let Some(w) = &self.worker {
+            validate_worker_name(w)?;
+        }
+        Ok(())
+    }
+
+    /// The worker exporting the class, given the worker holding the binding.
+    pub fn owner<'a>(&'a self, holder: &'a str) -> &'a str {
+        self.worker.as_deref().unwrap_or(holder)
+    }
+}
+
+/// `env.<binding>` is the D1 database `<database>`, shared by name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct D1Binding {
+    pub binding: String,
+    pub database: String,
+}
+
+impl D1Binding {
+    pub fn parse(s: &str) -> Result<Self> {
+        let (binding, database) = split_binding(s, "database")?;
+        let b = Self {
+            binding: binding.into(),
+            database: database.into(),
+        };
+        b.validate()?;
+        Ok(b)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        validate_binding_name(&self.binding)?;
+        validate_resource_name("database", &self.database)
+    }
+}
+
+/// `env.<binding>` sends to the queue `<queue>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueBinding {
+    pub binding: String,
+    pub queue: String,
+}
+
+impl QueueBinding {
+    pub fn parse(s: &str) -> Result<Self> {
+        let (binding, queue) = split_binding(s, "queue")?;
+        let b = Self {
+            binding: binding.into(),
+            queue: queue.into(),
+        };
+        b.validate()?;
+        Ok(b)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        validate_binding_name(&self.binding)?;
+        validate_resource_name("queue", &self.queue)
+    }
+}
+
+/// This worker consumes `<queue>`; unset settings take Cloudflare's defaults.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueConsumer {
+    pub queue: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_batch_size: Option<u32>,
+    /// Seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_batch_timeout: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_retries: Option<u32>,
+    /// Seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_delay: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_concurrency: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dead_letter_queue: Option<String>,
+}
+
+impl QueueConsumer {
+    /// Parses `queue[,max_batch_size=N,max_batch_timeout=S,max_retries=N,
+    /// retry_delay=S,max_concurrency=N,dead_letter_queue=name]`.
+    pub fn parse(s: &str) -> Result<Self> {
+        let mut parts = s.split(',');
+        let mut c = QueueConsumer {
+            queue: parts.next().unwrap_or_default().to_string(),
+            ..Default::default()
+        };
+        for kv in parts {
+            let (k, v) = kv
+                .split_once('=')
+                .with_context(|| format!("expected setting=value, got {kv:?}"))?;
+            let n = || {
+                v.parse::<u32>()
+                    .with_context(|| format!("{k} must be a whole number, got {v:?}"))
+            };
+            match k {
+                "max_batch_size" => c.max_batch_size = Some(n()?),
+                "max_batch_timeout" => c.max_batch_timeout = Some(n()?),
+                "max_retries" => c.max_retries = Some(n()?),
+                "retry_delay" => c.retry_delay = Some(n()?),
+                "max_concurrency" => c.max_concurrency = Some(n()?),
+                "dead_letter_queue" => c.dead_letter_queue = Some(v.to_string()),
+                _ => bail!("unknown queue consumer setting {k:?}"),
+            }
+        }
+        c.validate()?;
+        Ok(c)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        validate_resource_name("queue", &self.queue)?;
+        if let Some(d) = &self.dead_letter_queue {
+            validate_resource_name("queue", d)?;
+        }
+        Ok(())
+    }
+}
+
+/// Cron expressions in Cloudflare's dialect; workerd's cron Worker checks the
+/// grammar, this only keeps them to the characters it uses.
+pub fn validate_cron(expr: &str) -> Result<()> {
+    let ok = !expr.trim().is_empty()
+        && expr.len() <= 100
+        && expr
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b" */,-#?".contains(&b));
+    if !ok {
+        bail!("invalid cron expression {expr:?}");
+    }
+    Ok(())
+}
+
+fn validate_resource_name(kind: &str, name: &str) -> Result<()> {
+    validate_bucket_name(name)
+        .map_err(|_| anyhow::anyhow!("invalid {kind} name {name:?}: use 3-63 chars of a-z, 0-9 and '-'"))
+}
+
 /// Bindings become JS property names on `env`.
 pub fn validate_binding_name(name: &str) -> Result<()> {
     let mut chars = name.chars();
@@ -194,12 +383,28 @@ fn validate_bindings(m: &WorkerManifest) -> Result<()> {
         .r2_buckets
         .iter()
         .map(|b| (&b.binding, b.validate()))
-        .chain(m.kv_namespaces.iter().map(|b| (&b.binding, b.validate())));
+        .chain(m.kv_namespaces.iter().map(|b| (&b.binding, b.validate())))
+        .chain(m.durable_objects.iter().map(|b| (&b.binding, b.validate())))
+        .chain(m.d1_databases.iter().map(|b| (&b.binding, b.validate())))
+        .chain(m.queues.iter().map(|b| (&b.binding, b.validate())));
     for (name, valid) in names {
         valid?;
         if !seen.insert(name) {
             bail!("binding {name} is defined twice");
         }
+        if name == "SYS" {
+            bail!("binding name SYS is reserved");
+        }
+    }
+    let mut consumed = std::collections::HashSet::new();
+    for c in &m.queue_consumers {
+        c.validate()?;
+        if !consumed.insert(&c.queue) {
+            bail!("queue {} is consumed twice", c.queue);
+        }
+    }
+    for c in &m.crons {
+        validate_cron(c)?;
     }
     Ok(())
 }
@@ -404,6 +609,17 @@ mod tests {
             assert!(KvNamespaceBinding::parse(bad).is_err(), "{bad}");
         }
         assert!(KvNamespaceBinding::parse("CACHE=sessions").is_ok());
+        let d = DurableObjectBinding::parse("ROOMS=ChatRoom@chat").unwrap();
+        assert_eq!((d.class.as_str(), d.owner("x")), ("ChatRoom", "chat"));
+        assert_eq!(DurableObjectBinding::parse("C=Counter").unwrap().owner("me"), "me");
+        assert!(DurableObjectBinding::parse("C=1x").is_err());
+        assert!(D1Binding::parse("DB=main-db").is_ok());
+        assert!(QueueBinding::parse("JOBS=Jobs").is_err());
+        let c = QueueConsumer::parse("jobs,max_batch_size=5,dead_letter_queue=jobs-dlq").unwrap();
+        assert_eq!((c.max_batch_size, c.dead_letter_queue.as_deref()), (Some(5), Some("jobs-dlq")));
+        assert!(QueueConsumer::parse("jobs,nope=1").is_err());
+        assert!(validate_cron("*/5 * * * *").is_ok());
+        assert!(validate_cron("\"; rm").is_err());
         assert_eq!(
             uuid_v7_ms("01a250ec-7ce0-7182-b2f2-6acac8a393fd"),
             Some(0x01a250ec7ce0)

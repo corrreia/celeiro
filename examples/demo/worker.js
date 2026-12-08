@@ -1,7 +1,30 @@
-// cellar demo: one page showing which node served you, a guestbook in KV
-// and file uploads in R2. Deploy with
+// cellar demo: one page using every binding. A Durable Object counts visits,
+// D1 holds the guestbook, R2 the uploads, a queue checksums each upload into
+// D1, and a cron job leaves a note in KV. Deploy with
 //   cellar deploy examples/demo/worker.js --name demo --host demo.cellar.example.com --host <node-ip> ... \
-//     --kv KV=demo --r2 FILES=demo-files
+//     --do VISITS=Visits --d1 DB=demo --r2 FILES=demo-files --kv KV=demo \
+//     --queue UPLOADS=demo-uploads --consume demo-uploads --cron "* * * * *"
+
+import { DurableObject } from "cloudflare:workers";
+
+/** One object counts every visit: strongly consistent, wherever it runs. */
+export class Visits extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS hits (node TEXT PRIMARY KEY, count INTEGER, last INTEGER)");
+  }
+  hit(node) {
+    this.ctx.storage.sql.exec(
+      "INSERT INTO hits VALUES (?, 1, ?) ON CONFLICT(node) DO UPDATE SET count = count + 1, last = excluded.last",
+      node, Date.now());
+    return this.ctx.storage.sql.exec("SELECT node, count, last FROM hits ORDER BY node").toArray();
+  }
+}
+
+const SCHEMA = [
+  "CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, text TEXT NOT NULL, node TEXT, at INTEGER)",
+  "CREATE TABLE IF NOT EXISTS checksums (key TEXT PRIMARY KEY, sha256 TEXT, size INTEGER, at INTEGER)",
+];
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const fmtSize = (n) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);
@@ -13,19 +36,19 @@ const ago = (ms) => {
 async function page(req, env) {
   const node = req.headers.get("cf-cellar-node") ?? "unknown";
   const t0 = Date.now();
-  const visits = Number((await env.KV.get("visits")) ?? 0) + 1;
-  await env.KV.put("visits", String(visits));
-  const nodeHits = Number((await env.KV.get(`hits/${node}`)) ?? 0) + 1;
-  await env.KV.put(`hits/${node}`, String(nodeHits), { metadata: { last: Date.now() } });
-
-  const [msgs, hits, files] = await Promise.all([
-    env.KV.list({ prefix: "msg/" }),
-    env.KV.list({ prefix: "hits/" }),
+  await env.DB.batch(SCHEMA.map((q) => env.DB.prepare(q)));
+  const [hits, msgs, sums, files, cron] = await Promise.all([
+    env.VISITS.getByName("all").hit(node),
+    env.DB.prepare("SELECT text, node, at FROM messages ORDER BY id DESC LIMIT 20").all(),
+    env.DB.prepare("SELECT key, sha256 FROM checksums").all(),
     env.FILES.list({ include: ["httpMetadata", "customMetadata"] }),
+    env.KV.get("cron", "json"),
   ]);
-  const messages = msgs.keys.slice(-20).reverse();
   const storageMs = Date.now() - t0;
+  const visits = hits.reduce((n, h) => n + h.count, 0);
+  const sha = Object.fromEntries(sums.results.map((r) => [r.key, r.sha256]));
   const host = new URL(req.url).host;
+  const messages = msgs.results;
 
   return new Response(
     `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -39,42 +62,39 @@ h1{font-size:22px;margin:0}h2{font-size:15px;margin:0 0 12px;color:var(--dim);fo
 .node{font-size:34px;font-weight:700;color:var(--acc)}
 .grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}form input{min-width:0}@media(max-width:700px){.grid{grid-template-columns:1fr}}
 .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px}
-.stats{display:flex;gap:28px}.stat b{display:block;font-size:24px}.stat span{color:var(--dim);font-size:13px}
+.stats{display:flex;gap:28px;flex-wrap:wrap}.stat b{display:block;font-size:24px}.stat span{color:var(--dim);font-size:13px}
 ul{list-style:none;padding:0;margin:0}li{padding:8px 0;border-top:1px solid var(--line)}li:first-child{border-top:0}
-.meta{color:var(--dim);font-size:12px}a{color:var(--acc)}
+.meta{color:var(--dim);font-size:12px}a{color:var(--acc)}code{font-size:12px;color:var(--dim)}
 input,button{font:inherit;color:var(--fg);background:#0f1115;border:1px solid var(--line);border-radius:6px;padding:8px 10px}
 button{background:var(--acc);border-color:var(--acc);color:#111;font-weight:600;cursor:pointer}
 form{display:flex;gap:8px;margin-top:12px}form input[type=text]{flex:1}
-.bar{height:8px;background:var(--acc);border-radius:4px}
 .nodes a{margin-right:12px}
 </style></head><body><main>
 <div class="hero"><div><h1>cellar</h1><div class="meta">self-hosted Workers on workerd + S3 · this page is a Worker</div></div>
 <div style="text-align:right"><div class="meta">served by</div><div class="node">${esc(node)}</div></div></div>
 
 <div class="card" style="margin-bottom:16px"><div class="stats">
-<div class="stat"><b>${visits}</b><span>total visits (KV)</span></div>
+<div class="stat"><b>${visits}</b><span>visits (Durable Object)</span></div>
 <div class="stat"><b>${files.objects.length}</b><span>files (R2)</span></div>
-<div class="stat"><b>${messages.length}</b><span>messages (KV)</span></div>
+<div class="stat"><b>${messages.length}</b><span>messages (D1)</span></div>
+<div class="stat"><b>${cron ? ago(cron.at) : "not yet"}</b><span>last cron run (KV)</span></div>
 <div class="stat"><b>${storageMs} ms</b><span>storage time for this page</span></div>
 </div></div>
 
 <div class="grid">
-<div class="card"><h2>Guestbook · KV</h2>
+<div class="card"><h2>Guestbook · D1</h2>
 <form method="post" action="/msg"><input type="text" name="text" maxlength="200" placeholder="Say hi…" required><button>Post</button></form>
-<ul style="margin-top:12px">${messages.map((m) => `<li>${esc(m.metadata?.text ?? "")}<div class="meta">via ${esc(m.metadata?.node ?? "?")} · ${ago(m.metadata?.at ?? 0)}</div></li>`).join("") || '<li class="meta">No messages yet.</li>'}</ul></div>
+<ul style="margin-top:12px">${messages.map((m) => `<li>${esc(m.text)}<div class="meta">via ${esc(m.node ?? "?")} · ${ago(m.at)}</div></li>`).join("") || '<li class="meta">No messages yet.</li>'}</ul></div>
 
-<div class="card"><h2>Files · R2</h2>
+<div class="card"><h2>Files · R2 + Queue</h2>
 <form method="post" action="/upload" enctype="multipart/form-data"><input type="file" name="file" required><button>Upload</button></form>
-<ul style="margin-top:12px">${files.objects.map((o) => `<li><a href="/files/${encodeURIComponent(o.key)}">${esc(o.key)}</a><div class="meta">${fmtSize(o.size)} · ${esc(o.httpMetadata?.contentType ?? "")} · via ${esc(o.customMetadata?.node ?? "?")} · ${ago(o.uploaded.getTime())}</div></li>`).join("") || '<li class="meta">No files yet.</li>'}</ul></div>
+<ul style="margin-top:12px">${files.objects.map((o) => `<li><a href="/files/${encodeURIComponent(o.key)}">${esc(o.key)}</a><div class="meta">${fmtSize(o.size)} · via ${esc(o.customMetadata?.node ?? "?")} · ${ago(o.uploaded.getTime())}</div><code>${sha[o.key] ? "sha256 " + esc(sha[o.key].slice(0, 16)) + "… (queue consumer)" : "checksum queued…"}</code></li>`).join("") || '<li class="meta">No files yet.</li>'}</ul></div>
 
-<div class="card"><h2>Requests per node</h2>
-<ul>${hits.keys.map((k) => {
-      const n = k.name.slice(5);
-      return `<li>${esc(n)}${n === node ? " ← you" : ""}<div class="meta">last ${ago(k.metadata?.last ?? 0)}</div></li>`;
-    }).join("")}</ul></div>
+<div class="card"><h2>Visits per node · Durable Object</h2>
+<ul>${hits.map((h) => `<li>${esc(h.node)}${h.node === node ? " ← you" : ""} · <b>${h.count}</b><div class="meta">last ${ago(h.last)}</div></li>`).join("")}</ul></div>
 
 <div class="card"><h2>Try another node</h2>
-<p class="meta">Every node is identical and serves the same data from S3. Same page, different machine:</p>
+<p class="meta">Every node is identical. The Durable Object runs on one of them; the others forward to it. Same page, different machine:</p>
 <div class="nodes">${(env.NODES ?? []).map((ip) => `<a href="http://${ip}:8080/">${ip}</a>`).join("")}</div>
 <p class="meta" style="margin-top:14px">You're on <b>${esc(host)}</b>. JSON: <a href="/api/status">/api/status</a></p></div>
 </div></main></body></html>`,
@@ -92,18 +112,20 @@ export default {
     if (req.method === "POST" && url.pathname === "/msg") {
       const text = String((await req.formData()).get("text") ?? "").slice(0, 200).trim();
       if (text) {
-        const at = Date.now();
-        await env.KV.put(`msg/${String(at).padStart(15, "0")}-${crypto.randomUUID().slice(0, 8)}`, text, { metadata: { text, node, at } });
+        await env.DB.batch(SCHEMA.map((q) => env.DB.prepare(q)));
+        await env.DB.prepare("INSERT INTO messages (text, node, at) VALUES (?, ?, ?)").bind(text, node, Date.now()).run();
       }
       return Response.redirect(new URL("/", url), 303);
     }
     if (req.method === "POST" && url.pathname === "/upload") {
       const file = (await req.formData()).get("file");
       if (file && typeof file === "object" && file.size > 0) {
-        await env.FILES.put(file.name.replace(/[/\\]/g, "_").slice(0, 200), file, {
+        const key = file.name.replace(/[/\\]/g, "_").slice(0, 200);
+        await env.FILES.put(key, file, {
           httpMetadata: { contentType: file.type || "application/octet-stream" },
           customMetadata: { node },
         });
+        await env.UPLOADS.send({ key });
       }
       return Response.redirect(new URL("/", url), 303);
     }
@@ -115,8 +137,26 @@ export default {
       return new Response(obj.body, { headers });
     }
     if (url.pathname === "/api/status") {
-      return Response.json({ node, visits: Number(await env.KV.get("visits")), files: (await env.FILES.list()).objects.length });
+      const hits = await env.VISITS.getByName("all").hit(node);
+      return Response.json({ node, visits: hits.reduce((n, h) => n + h.count, 0), files: (await env.FILES.list()).objects.length, cron: await env.KV.get("cron", "json") });
     }
     return page(req, env);
+  },
+
+  // Each upload's checksum, computed off the request path.
+  async queue(batch, env) {
+    await env.DB.batch(SCHEMA.map((q) => env.DB.prepare(q)));
+    for (const msg of batch.messages) {
+      const obj = await env.FILES.get(msg.body.key);
+      if (!obj) { msg.ack(); continue; }
+      const digest = await crypto.subtle.digest("SHA-256", await obj.arrayBuffer());
+      const hex = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+      await env.DB.prepare("INSERT OR REPLACE INTO checksums VALUES (?, ?, ?, ?)").bind(msg.body.key, hex, obj.size, Date.now()).run();
+      msg.ack();
+    }
+  },
+
+  async scheduled(event, env) {
+    await env.KV.put("cron", JSON.stringify({ at: event.scheduledTime, cron: event.cron }));
   },
 };

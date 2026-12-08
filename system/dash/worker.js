@@ -177,6 +177,11 @@ function render() {
     const chips = [
       ...(w.r2_buckets ?? []).map((b) => \`<span class="chip">\${esc(b.binding)} → R2 \${esc(b.bucket)}</span>\`),
       ...(w.kv_namespaces ?? []).map((b) => \`<span class="chip">\${esc(b.binding)} → KV \${esc(b.namespace)}</span>\`),
+      ...(w.durable_objects ?? []).map((b) => \`<span class="chip">\${esc(b.binding)} → DO \${esc(b.class)}\${b.worker ? "@" + esc(b.worker) : ""}</span>\`),
+      ...(w.d1_databases ?? []).map((b) => \`<span class="chip">\${esc(b.binding)} → D1 \${esc(b.database)}</span>\`),
+      ...(w.queues ?? []).map((b) => \`<span class="chip">\${esc(b.binding)} → Queue \${esc(b.queue)}</span>\`),
+      ...(w.queue_consumers ?? []).map((c) => \`<span class="chip">consumes \${esc(c.queue)}</span>\`),
+      ...(w.crons ?? []).map((c) => \`<span class="chip">cron \${esc(c)}</span>\`),
       ...(w.sys ? [\`<span class="chip sys">SYS \${esc(w.sys)}</span>\`] : []),
     ].join("");
     const hosts = w.hosts.map((h) => /^[0-9.]+$/.test(h) ? \`<span class="meta">\${esc(h)}</span>\` : \`<a href="http://\${esc(h)}\${port}/" target="_blank">\${esc(h)}</a>\`).join("<br>");

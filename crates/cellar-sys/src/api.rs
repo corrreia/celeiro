@@ -17,7 +17,7 @@ use std::path::Path;
 use anyhow::Result;
 use bytes::Bytes;
 use cellar_storage::{
-    KvNamespaceBinding, R2BucketBinding, Store, WorkerManifest, validate_worker_name,
+    D1Binding, DurableObjectBinding, KvNamespaceBinding, QueueBinding, QueueConsumer, R2BucketBinding, Store, WorkerManifest, validate_worker_name,
 };
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
@@ -145,6 +145,16 @@ struct DeploySpec {
     r2_buckets: Vec<R2BucketBinding>,
     #[serde(default)]
     kv_namespaces: Vec<KvNamespaceBinding>,
+    #[serde(default)]
+    durable_objects: Vec<DurableObjectBinding>,
+    #[serde(default)]
+    d1_databases: Vec<D1Binding>,
+    #[serde(default)]
+    queues: Vec<QueueBinding>,
+    #[serde(default)]
+    queue_consumers: Vec<QueueConsumer>,
+    #[serde(default)]
+    crons: Vec<String>,
 }
 
 fn default_module() -> String {
@@ -226,6 +236,11 @@ async fn handle(req: Request<Incoming>, store: &Store, admin: bool) -> ApiResult
                 compatibility_flags: spec.compatibility_flags,
                 r2_buckets: spec.r2_buckets,
                 kv_namespaces: spec.kv_namespaces,
+                durable_objects: spec.durable_objects,
+                d1_databases: spec.d1_databases,
+                queues: spec.queues,
+                queue_consumers: spec.queue_consumers,
+                crons: spec.crons,
                 sys,
             };
             store

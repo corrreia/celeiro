@@ -6,8 +6,9 @@ mod workers;
 
 pub use conformance::{CheckResult, run_conformance};
 pub use workers::{
-    KvNamespaceBinding, R2BucketBinding, SysAccess, WorkerManifest, WorkerVersion,
-    validate_binding_name, validate_bucket_name, validate_worker_name,
+    D1Binding, DurableObjectBinding, KvNamespaceBinding, QueueBinding, QueueConsumer,
+    R2BucketBinding, SysAccess, WorkerManifest, WorkerVersion,
+    validate_binding_name, validate_bucket_name, validate_cron, validate_worker_name,
 };
 
 use std::sync::Arc;
