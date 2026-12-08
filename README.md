@@ -133,8 +133,32 @@ conditional writes end to end.
 |---|---|
 | `cellar serve` | run a node: router on `:8080` + workerd, polls S3 for deploys |
 | `cellar deploy <script> --name N --host H... [bindings]` | upload a single ES module worker |
-| `cellar list` / `cellar delete <name>` | manage workers |
+| `cellar list [--label k=v]` / `cellar delete <name>` | manage workers |
 | `cellar s3-check` | conformance check of the S3 backend |
+
+## Names, hosts and labels
+
+Cellar has one flat namespace, like a single Cloudflare account: worker
+names, hostnames, and the names of KV namespaces, D1 databases, R2 buckets
+and queues are global. Two workers binding KV `main` share its data. A
+platform serving several users on top of cellar owns the naming: it deploys
+each user's worker and resources under generated names (`w-7f3k9q2m`,
+`kv-9d1x…`, as Cloudflare does with ids), refuses `Class@worker` bindings to
+other users' workers, and never hands out `SYS`. Cellar gives it three
+guarantees:
+
+- **Hostnames have one owner.** A deploy or rollback claims each host in
+  `hosts/<host>` with an atomic create-if-absent and fails (SYS: 409) if
+  another worker has it. Deleting a worker, or deploying without a host,
+  frees it. Hosts are lowercase names or IPs, without a port.
+- **`--new` only creates** (SYS: `"create": true`). It fails if the name is
+  live *or was ever used*: a deleted worker's name keeps its versions and its
+  Durable Objects, so reusing it would hand one user another's state. Of
+  concurrent creates of one name, exactly one wins.
+- **Labels** (`--label owner=42`; `--label owner=` removes one; SYS:
+  `"labels": {"owner": "42", "tier": null}`) are kept across deploys and
+  rollbacks, shown by `cellar list` and the dashboard, and filter
+  `cellar list --label k=v` and `GET /workers?label=k=v`.
 
 ## Bindings
 

@@ -434,6 +434,7 @@ mod tests {
             queue_consumers: vec![],
             crons: vec![],
             sys: None,
+            labels: Default::default(),
         }
     }
 

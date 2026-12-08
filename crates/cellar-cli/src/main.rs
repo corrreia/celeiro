@@ -8,7 +8,7 @@ use cellar_router::{RouteTable, SharedRoutes, Stats};
 use cellar_runtime::{ClusterConfig, DEFAULT_COMPATIBILITY_DATE, RuntimeConfig};
 use cellar_storage::{
     CondPut, D1Binding, DurableObjectBinding, KvNamespaceBinding, QueueBinding, QueueConsumer,
-    R2BucketBinding, S3Args, S3Target, Store, SysAccess, WorkerManifest, validate_cron,
+    R2BucketBinding, S3Args, S3Target, Store, DeployMode, parse_label, SysAccess, WorkerManifest, validate_cron,
     validate_worker_name,
 };
 use clap::{Parser, Subcommand};
@@ -92,11 +92,21 @@ enum Cmd {
         /// Give the worker cellar's own API as `env.SYS` (read or admin).
         #[arg(long, value_enum)]
         sys: Option<SysAccess>,
+        /// Set a label as key=value; key= removes it. Labels the worker
+        /// already has are kept (repeatable).
+        #[arg(long = "label", value_parser = parse_label)]
+        labels: Vec<(String, String)>,
+        /// Only create: fail if a worker of this name exists or ever existed.
+        #[arg(long)]
+        new: bool,
     },
     /// List deployed workers.
     List {
         #[command(flatten)]
         s3: S3Args,
+        /// Only workers with this label, as key=value (repeatable: all must match).
+        #[arg(long = "label", value_parser = parse_label)]
+        labels: Vec<(String, String)>,
     },
     /// Remove a worker from every node.
     Delete {
@@ -288,6 +298,8 @@ async fn main() -> Result<()> {
             queue_consumers,
             crons,
             sys,
+            labels,
+            new,
         } => {
             validate_worker_name(&name)?;
             for c in &crons {
@@ -301,10 +313,22 @@ async fn main() -> Result<()> {
                 .and_then(|n| n.to_str())
                 .context("script path has no file name")?
                 .to_string();
+            let store = Store::connect(&s3.resolve().await?)?;
+            let mut all_labels = match new {
+                true => Default::default(),
+                false => store.get_worker(&name).await?.map(|m| m.labels).unwrap_or_default(),
+            };
+            for (k, v) in labels {
+                if v.is_empty() {
+                    all_labels.remove(&k);
+                } else {
+                    all_labels.insert(k, v);
+                }
+            }
             let manifest = WorkerManifest {
                 name,
                 version: uuid::Uuid::now_v7().to_string(),
-                hosts,
+                hosts: hosts.iter().map(|h| h.to_ascii_lowercase()).collect(),
                 main_module,
                 compatibility_date,
                 compatibility_flags,
@@ -316,10 +340,10 @@ async fn main() -> Result<()> {
                 queue_consumers,
                 crons,
                 sys,
+                labels: all_labels,
             };
-            Store::connect(&s3.resolve().await?)?
-                .deploy_worker(&manifest, code.into())
-                .await?;
+            let mode = if new { DeployMode::Create } else { DeployMode::Upsert };
+            store.deploy_worker(&manifest, code.into(), mode).await?;
             println!(
                 "deployed {} version {} → {}",
                 manifest.name,
@@ -328,8 +352,9 @@ async fn main() -> Result<()> {
             );
             Ok(())
         }
-        Cmd::List { s3 } => {
-            let workers = Store::connect(&s3.resolve().await?)?.list_workers().await?;
+        Cmd::List { s3, labels } => {
+            let mut workers = Store::connect(&s3.resolve().await?)?.list_workers().await?;
+            workers.retain(|w| labels.iter().all(|(k, v)| w.labels.get(k) == Some(v)));
             if workers.is_empty() {
                 println!("no workers deployed");
             }
@@ -356,6 +381,7 @@ async fn main() -> Result<()> {
                     .chain(w.queue_consumers.iter().map(|c| format!("consumes:{}", c.queue)))
                     .chain(w.crons.iter().map(|c| format!("cron:'{c}'")))
                     .chain(w.sys.map(|a| format!("SYS→{}", a.as_str())))
+                    .chain(w.labels.iter().map(|(k, v)| format!("{k}={v}")))
                     .collect();
                 println!(
                     "{:<24} {}  {}  {}",

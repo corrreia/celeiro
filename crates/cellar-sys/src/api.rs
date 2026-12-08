@@ -11,12 +11,14 @@
 //!   GET    /nodes                            node heartbeats
 //!   DELETE /nodes/<node>                     forget a node          (admin)
 
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::path::Path;
 
 use anyhow::Result;
 use bytes::Bytes;
 use cellar_storage::{
+    Conflict, DeployMode,
     D1Binding, DurableObjectBinding, KvNamespaceBinding, QueueBinding, QueueConsumer, R2BucketBinding, Store, WorkerManifest, validate_worker_name,
 };
 use http_body_util::{BodyExt, Full, Limited};
@@ -77,6 +79,9 @@ impl ApiError {
 impl From<anyhow::Error> for ApiError {
     fn from(e: anyhow::Error) -> Self {
         let msg = format!("{e:#}");
+        if e.downcast_ref::<Conflict>().is_some() {
+            return Self(StatusCode::CONFLICT, msg);
+        }
         // Validation failures come back as anyhow errors from cellar-storage.
         let status = if msg.starts_with("invalid ")
             || msg.contains("defined twice")
@@ -112,6 +117,31 @@ fn ok(v: impl serde::Serialize) -> ApiResult {
 
 fn not_found(what: &str) -> ApiError {
     ApiError::new(StatusCode::NOT_FOUND, format!("{what} not found"))
+}
+
+/// Percent-decoding for query values (`+` is a space).
+fn query_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = b.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok());
+        match b[i] {
+            b'%' if hex.and_then(|h| u8::from_str_radix(h, 16).ok()).is_some() => {
+                out.push(u8::from_str_radix(hex.unwrap_or_default(), 16).unwrap_or_default());
+                i += 3;
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn decode(seg: &str) -> String {
@@ -155,6 +185,12 @@ struct DeploySpec {
     queue_consumers: Vec<QueueConsumer>,
     #[serde(default)]
     crons: Vec<String>,
+    /// Labels to set; null removes one. Others the worker has are kept.
+    #[serde(default)]
+    labels: BTreeMap<String, Option<String>>,
+    /// Only create: 409 if a worker of this name exists or ever existed.
+    #[serde(default)]
+    create: bool,
 }
 
 fn default_module() -> String {
@@ -169,6 +205,7 @@ struct Rollback {
 async fn handle(req: Request<Incoming>, store: &Store, admin: bool) -> ApiResult {
     let method = req.method().clone();
     let path = req.uri().path().to_string();
+    let query = req.uri().query().unwrap_or("").to_string();
     let segs: Vec<String> = path.trim_matches('/').split('/').map(decode).collect();
     let segs: Vec<&str> = segs.iter().map(String::as_str).collect();
     let write = !matches!(method, Method::GET | Method::HEAD);
@@ -182,7 +219,17 @@ async fn handle(req: Request<Incoming>, store: &Store, admin: bool) -> ApiResult
     match (&method, segs.as_slice()) {
         (&Method::GET, ["whoami"]) => ok(json!({ "access": if admin { "admin" } else { "read" } })),
 
-        (&Method::GET, ["workers"]) => ok(store.list_workers().await?),
+        (&Method::GET, ["workers"]) => {
+            // ?label=key=value, repeatable: only workers with all of them.
+            let wanted: Vec<(String, String)> = query
+                .split('&')
+                .filter_map(|p| p.strip_prefix("label="))
+                .filter_map(|l| query_decode(l).split_once('=').map(|(k, v)| (k.to_string(), v.to_string())))
+                .collect();
+            let mut workers = store.list_workers().await?;
+            workers.retain(|w| wanted.iter().all(|(k, v)| w.labels.get(k) == Some(v)));
+            ok(workers)
+        }
         (&Method::GET, ["workers", name]) => {
             validate_worker_name(name)?;
             ok(store
@@ -224,11 +271,22 @@ async fn handle(req: Request<Incoming>, store: &Store, admin: bool) -> ApiResult
                 ));
             }
             // A SYS deploy never grants SYS: it keeps whatever the CLI granted.
-            let sys = store.get_worker(&name).await?.and_then(|m| m.sys);
+            let current = store.get_worker(&name).await?;
+            if spec.create && current.is_some() {
+                return Err(ApiError::new(StatusCode::CONFLICT, format!("worker {name} exists")));
+            }
+            let sys = current.as_ref().and_then(|m| m.sys);
+            let mut labels = current.map(|m| m.labels).unwrap_or_default();
+            for (k, v) in spec.labels {
+                match v {
+                    Some(v) => labels.insert(k, v),
+                    None => labels.remove(&k),
+                };
+            }
             let manifest = WorkerManifest {
                 name,
                 version: uuid::Uuid::now_v7().to_string(),
-                hosts: spec.hosts,
+                hosts: spec.hosts.iter().map(|h| h.to_ascii_lowercase()).collect(),
                 main_module: spec.main_module,
                 compatibility_date: spec
                     .compatibility_date
@@ -242,9 +300,11 @@ async fn handle(req: Request<Incoming>, store: &Store, admin: bool) -> ApiResult
                 queue_consumers: spec.queue_consumers,
                 crons: spec.crons,
                 sys,
+                labels,
             };
+            let mode = if spec.create { DeployMode::Create } else { DeployMode::Upsert };
             store
-                .deploy_worker(&manifest, Bytes::from(spec.code))
+                .deploy_worker(&manifest, Bytes::from(spec.code), mode)
                 .await?;
             tracing::info!(worker = %manifest.name, version = %manifest.version, "deployed via SYS");
             ok(manifest)
@@ -258,8 +318,9 @@ async fn handle(req: Request<Incoming>, store: &Store, admin: bool) -> ApiResult
                 .version_manifest(&name, &version)
                 .await?
                 .ok_or_else(|| not_found("version"))?;
-            // Grants follow the worker, not the version.
-            target.sys = current.and_then(|m| m.sys);
+            // Grants and labels follow the worker, not the version.
+            target.sys = current.as_ref().and_then(|m| m.sys);
+            target.labels = current.map(|m| m.labels).unwrap_or_default();
             store.activate(&target).await?;
             tracing::info!(worker = %name, %version, "rolled back via SYS");
             ok(target)

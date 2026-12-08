@@ -74,6 +74,7 @@ td.n,th.n{text-align:right}
 .up{background:var(--ok)}.down{background:var(--bad)}
 .chip{display:inline-block;font-size:11px;padding:1px 7px;border-radius:10px;border:1px solid var(--line);color:var(--dim);margin:0 4px 2px 0;white-space:nowrap}
 .chip.sys{border-color:var(--acc);color:var(--acc)}
+.chip.label{border-style:dashed}
 a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
 code{font:12px ui-monospace,monospace;color:var(--dim)}
 button{font:inherit;font-size:12px;color:var(--fg);background:#0f1115;border:1px solid var(--line);border-radius:6px;padding:3px 10px;cursor:pointer}
@@ -182,6 +183,7 @@ function render() {
       ...(w.queues ?? []).map((b) => \`<span class="chip">\${esc(b.binding)} → Queue \${esc(b.queue)}</span>\`),
       ...(w.queue_consumers ?? []).map((c) => \`<span class="chip">consumes \${esc(c.queue)}</span>\`),
       ...(w.crons ?? []).map((c) => \`<span class="chip">cron \${esc(c)}</span>\`),
+      ...Object.entries(w.labels ?? {}).map(([k, v]) => \`<span class="chip label">\${esc(k)}=\${esc(v)}</span>\`),
       ...(w.sys ? [\`<span class="chip sys">SYS \${esc(w.sys)}</span>\`] : []),
     ].join("");
     const hosts = w.hosts.map((h) => /^[0-9.]+$/.test(h) ? \`<span class="meta">\${esc(h)}</span>\` : \`<a href="http://\${esc(h)}\${port}/" target="_blank">\${esc(h)}</a>\`).join("<br>");

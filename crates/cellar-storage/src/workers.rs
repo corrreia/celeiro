@@ -4,10 +4,13 @@
 //!   workers/<name>/manifest.json               current version pointer + config
 //!   workers/<name>/versions/<version>/<module> uploaded code
 //!   workers/<name>/versions/<version>/manifest.json  manifest as deployed (for rollback)
+//!   hosts/<host>                               which worker owns a hostname
 //!   nodes/<node>.json                          node heartbeat + stats
 //!
 //! Code is written before the manifest, so a node never sees a manifest
 //! pointing at missing code.
+
+use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, bail};
 use bytes::Bytes;
@@ -48,7 +51,46 @@ pub struct WorkerManifest {
     /// existing grant and can never add one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sys: Option<SysAccess>,
+    /// Free-form key/value pairs for whatever runs on top of cellar (an
+    /// owner, a project). Like `sys`, they follow the worker, not a version.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub labels: BTreeMap<String, String>,
 }
+
+/// What a deploy may do when the name is taken.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DeployMode {
+    /// Replace the live version, or create the worker.
+    #[default]
+    Upsert,
+    /// Only create: fail if the name is live or was ever used, since a
+    /// name keeps its Durable Objects and versions after a delete.
+    Create,
+}
+
+/// A deploy refused because something it needs belongs to another worker,
+/// or the name is taken. SYS answers 409 for it.
+#[derive(Debug)]
+pub struct Conflict(pub String);
+
+impl std::fmt::Display for Conflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Conflict {}
+
+/// Who holds `hosts/<host>`.
+#[derive(Debug, Serialize, Deserialize)]
+struct HostClaim {
+    worker: String,
+    claimed_ms: u64,
+}
+
+/// A claim whose worker never went live with the host (a deploy that failed
+/// half-way) may be taken over after this long.
+const STALE_CLAIM_MS: u64 = 5 * 60 * 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -365,6 +407,78 @@ pub fn validate_worker_name(name: &str) -> Result<()> {
     Ok(())
 }
 
+/// A hostname as the router matches it: lowercase, no port. DNS names, IPv4
+/// addresses and bracketed IPv6 addresses.
+pub fn validate_host(host: &str) -> Result<()> {
+    let ok = if let Some(inner) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        !inner.is_empty()
+            && inner.len() <= 45
+            && inner.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase() || matches!(b, b':' | b'.'))
+    } else {
+        !host.is_empty()
+            && host.len() <= 253
+            && host.split('.').all(|label| {
+                !label.is_empty()
+                    && label.len() <= 63
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+            })
+    };
+    if !ok {
+        bail!("invalid host {host:?}: use a lowercase hostname or IP address, without a port");
+    }
+    Ok(())
+}
+
+/// Labels: up to 32; keys like `owner` or `example.com/team`, values up to
+/// 256 printable characters.
+pub fn validate_labels(labels: &BTreeMap<String, String>) -> Result<()> {
+    if labels.len() > 32 {
+        bail!("invalid labels: at most 32");
+    }
+    for (k, v) in labels {
+        let key_ok = (1..=63).contains(&k.len())
+            && k.bytes().next().is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            && k.bytes().all(|b| {
+                b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.' | b'/')
+            });
+        if !key_ok {
+            bail!("invalid label key {k:?}: use 1-63 chars of a-z, 0-9, '-', '_', '.', '/'");
+        }
+        if v.len() > 256 || v.chars().any(char::is_control) {
+            bail!("invalid label value for {k}: at most 256 printable characters");
+        }
+    }
+    Ok(())
+}
+
+/// Parses `key=value`; an empty value (`key=`) means "remove the label".
+pub fn parse_label(s: &str) -> Result<(String, String)> {
+    let (k, v) = s
+        .split_once('=')
+        .with_context(|| format!("invalid label {s:?}: use key=value"))?;
+    Ok((k.to_string(), v.to_string()))
+}
+
+fn validate_hosts(m: &WorkerManifest) -> Result<()> {
+    let mut seen = std::collections::HashSet::new();
+    for h in &m.hosts {
+        validate_host(h)?;
+        if !seen.insert(h) {
+            bail!("invalid hosts: {h} is listed twice");
+        }
+    }
+    Ok(())
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 fn validate_module_name(name: &str) -> Result<()> {
     let ok = !name.is_empty()
         && name
@@ -375,6 +489,15 @@ fn validate_module_name(name: &str) -> Result<()> {
         bail!("invalid module name {name:?}");
     }
     Ok(())
+}
+
+/// Everything a deploy or rollback checks before writing.
+fn validate_manifest(m: &WorkerManifest) -> Result<()> {
+    validate_worker_name(&m.name)?;
+    validate_module_name(&m.main_module)?;
+    validate_bindings(m)?;
+    validate_hosts(m)?;
+    validate_labels(&m.labels)
 }
 
 fn validate_bindings(m: &WorkerManifest) -> Result<()> {
@@ -410,25 +533,140 @@ fn validate_bindings(m: &WorkerManifest) -> Result<()> {
 }
 
 impl Store {
-    pub async fn deploy_worker(&self, manifest: &WorkerManifest, code: Bytes) -> Result<()> {
-        validate_worker_name(&manifest.name)?;
-        validate_module_name(&manifest.main_module)?;
-        validate_bindings(manifest)?;
-        self.put(&manifest.module_key(), code).await?;
-        let json = serde_json::to_vec_pretty(manifest)?;
-        self.put(
-            &format!(
-                "workers/{}/versions/{}/manifest.json",
-                manifest.name, manifest.version
-            ),
-            json.clone().into(),
-        )
-        .await?;
-        self.put(
-            &format!("workers/{}/manifest.json", manifest.name),
-            json.into(),
-        )
-        .await
+    /// Stores the code and makes it the live version. Hostnames are claimed
+    /// first, so a deploy never takes a host another worker serves.
+    pub async fn deploy_worker(
+        &self,
+        manifest: &WorkerManifest,
+        code: Bytes,
+        mode: DeployMode,
+    ) -> Result<()> {
+        validate_manifest(manifest)?;
+        let name = &manifest.name;
+        if mode == DeployMode::Create && !self.list(&format!("workers/{name}/")).await?.is_empty() {
+            return Err(Conflict(format!(
+                "worker {name} exists or existed: a new worker needs a name never used before"
+            ))
+            .into());
+        }
+        let previous = self.get_worker(name).await?;
+        let claimed = self.claim_hosts(name, &manifest.hosts).await?;
+        let written = async {
+            self.put(&manifest.module_key(), code).await?;
+            let json = serde_json::to_vec_pretty(manifest)?;
+            self.put(
+                &format!("workers/{name}/versions/{}/manifest.json", manifest.version),
+                json.clone().into(),
+            )
+            .await?;
+            let key = format!("workers/{name}/manifest.json");
+            match mode {
+                DeployMode::Upsert => self.put(&key, json.into()).await,
+                DeployMode::Create => match self.put_if_absent(&key, json.into()).await? {
+                    crate::CondPut::Written { .. } => Ok(()),
+                    crate::CondPut::PreconditionFailed => {
+                        Err(Conflict(format!("worker {name} was created by another deploy")).into())
+                    }
+                },
+            }
+        }
+        .await;
+        if let Err(e) = written {
+            self.release_hosts(name, &claimed).await;
+            return Err(e);
+        }
+        if let Some(prev) = previous {
+            let dropped: Vec<String> = prev
+                .hosts
+                .into_iter()
+                .filter(|h| !manifest.hosts.contains(h))
+                .collect();
+            self.release_hosts(name, &dropped).await;
+        }
+        Ok(())
+    }
+
+    /// Takes `hosts/<host>` for `worker`, atomically. Returns the hosts newly
+    /// claimed, to release if the deploy then fails.
+    async fn claim_hosts(&self, worker: &str, hosts: &[String]) -> Result<Vec<String>> {
+        let mut newly = Vec::new();
+        let mut live: Option<Vec<WorkerManifest>> = None;
+        let result = async {
+            for host in hosts {
+                let key = format!("hosts/{host}");
+                let claim = serde_json::to_vec(&HostClaim {
+                    worker: worker.to_string(),
+                    claimed_ms: now_ms(),
+                })?;
+                // Workers deployed before claims existed hold hosts without
+                // one: check them before the first claim of a host.
+                if let Some((raw, etag)) = self.get_with_etag(&key).await? {
+                    let held: HostClaim = serde_json::from_slice(&raw)
+                        .with_context(|| format!("reading {key}"))?;
+                    if held.worker == worker {
+                        continue;
+                    }
+                    let owner_serves = self
+                        .get_worker(&held.worker)
+                        .await?
+                        .is_some_and(|m| m.hosts.contains(host));
+                    let stale = now_ms().saturating_sub(held.claimed_ms) > STALE_CLAIM_MS;
+                    if owner_serves || !stale {
+                        bail!(Conflict(format!("host {host} belongs to worker {}", held.worker)));
+                    }
+                    let etag = etag.context("store returned no etag")?;
+                    match self.put_if_match(&key, claim.into(), &etag).await? {
+                        crate::CondPut::Written { .. } => newly.push(host.clone()),
+                        crate::CondPut::PreconditionFailed => {
+                            bail!(Conflict(format!("host {host} was just claimed by another deploy")))
+                        }
+                    }
+                    continue;
+                }
+                if live.is_none() {
+                    live = Some(self.list_workers().await?);
+                }
+                if let Some(other) = live
+                    .iter()
+                    .flatten()
+                    .find(|m| m.name != worker && m.hosts.contains(host))
+                {
+                    bail!(Conflict(format!("host {host} belongs to worker {}", other.name)));
+                }
+                match self.put_if_absent(&key, claim.into()).await? {
+                    crate::CondPut::Written { .. } => newly.push(host.clone()),
+                    crate::CondPut::PreconditionFailed => {
+                        bail!(Conflict(format!("host {host} was just claimed by another deploy")))
+                    }
+                }
+            }
+            Ok(())
+        }
+        .await;
+        match result {
+            Ok(()) => Ok(newly),
+            Err(e) => {
+                self.release_hosts(worker, &newly).await;
+                Err(e)
+            }
+        }
+    }
+
+    /// Drops the claims `worker` holds on `hosts`. Best effort: a claim left
+    /// behind goes stale and can be taken over.
+    async fn release_hosts(&self, worker: &str, hosts: &[String]) {
+        for host in hosts {
+            let key = format!("hosts/{host}");
+            let held = match self.get(&key).await {
+                Ok(Some(raw)) => serde_json::from_slice::<HostClaim>(&raw).ok(),
+                _ => None,
+            };
+            if held.is_some_and(|c| c.worker == worker)
+                && let Err(e) = self.delete(&key).await
+            {
+                tracing::warn!(%host, error = %e, "could not release host claim");
+            }
+        }
     }
 
     pub async fn get_worker(&self, name: &str) -> Result<Option<WorkerManifest>> {
@@ -510,9 +748,7 @@ impl Store {
 
     /// Make an existing manifest live again (rollback/forward). Code is already stored.
     pub async fn activate(&self, manifest: &WorkerManifest) -> Result<()> {
-        validate_worker_name(&manifest.name)?;
-        validate_module_name(&manifest.main_module)?;
-        validate_bindings(manifest)?;
+        validate_manifest(manifest)?;
         if self.get(&manifest.module_key()).await?.is_none() {
             bail!(
                 "code for {} version {} is missing",
@@ -520,12 +756,20 @@ impl Store {
                 manifest.version
             );
         }
+        let name = &manifest.name;
+        let previous = self.get_worker(name).await?;
+        let claimed = self.claim_hosts(name, &manifest.hosts).await?;
         let json = serde_json::to_vec_pretty(manifest)?;
-        self.put(
-            &format!("workers/{}/manifest.json", manifest.name),
-            json.into(),
-        )
-        .await
+        if let Err(e) = self.put(&format!("workers/{name}/manifest.json"), json.into()).await {
+            self.release_hosts(name, &claimed).await;
+            return Err(e);
+        }
+        if let Some(prev) = previous {
+            let dropped: Vec<String> =
+                prev.hosts.into_iter().filter(|h| !manifest.hosts.contains(h)).collect();
+            self.release_hosts(name, &dropped).await;
+        }
+        Ok(())
     }
 
     pub async fn list_workers(&self) -> Result<Vec<WorkerManifest>> {
@@ -569,9 +813,17 @@ impl Store {
         })
     }
 
+    /// Takes the worker off every node and frees its hostnames. Its versions
+    /// and Durable Objects stay, so the name is never handed to a new worker
+    /// by a create-only deploy.
     pub async fn delete_worker(&self, name: &str) -> Result<()> {
         validate_worker_name(name)?;
-        self.delete(&format!("workers/{name}/manifest.json")).await
+        let previous = self.get_worker(name).await?;
+        self.delete(&format!("workers/{name}/manifest.json")).await?;
+        if let Some(prev) = previous {
+            self.release_hosts(name, &prev.hosts).await;
+        }
+        Ok(())
     }
 }
 
@@ -587,6 +839,26 @@ fn uuid_v7_ms(id: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hosts_and_labels() {
+        for ok in ["demo.cellar.example", "10.10.0.102", "a_b.localhost", "[::1]", "[fe80::1]"] {
+            assert!(validate_host(ok).is_ok(), "{ok}");
+        }
+        for bad in ["", "Demo.example", "a.example:8080", "a..b", "a/b", "[::1", "[]", "a b", &"x".repeat(64)] {
+            assert!(validate_host(bad).is_err(), "{bad}");
+        }
+        let labels = |pairs: &[(&str, &str)]| {
+            pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<BTreeMap<_, _>>()
+        };
+        assert!(validate_labels(&labels(&[("owner", "42"), ("example.com/team", "a b")])).is_ok());
+        for bad in [("Owner", "x"), ("-x", "x"), ("", "x"), ("k", "a\nb")] {
+            assert!(validate_labels(&labels(&[bad])).is_err(), "{bad:?}");
+        }
+        assert!(validate_labels(&(0..33).map(|i| (format!("k{i}"), String::new())).collect()).is_err());
+        assert_eq!(parse_label("owner=").unwrap(), ("owner".into(), String::new()));
+        assert!(parse_label("owner").is_err());
+    }
 
     #[test]
     fn names() {
