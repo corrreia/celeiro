@@ -88,8 +88,13 @@ pub async fn serve(
     routes: SharedRoutes,
     node: String,
     stats: Arc<Stats>,
+    mut ready: tokio::sync::watch::Receiver<bool>,
 ) -> Result<()> {
     let node = HeaderValue::from_str(&node).unwrap_or(HeaderValue::from_static("unknown"));
+    // Listen only once workerd serves: a refused connection sends clients to
+    // another node (browsers try the next address), a 404 would not.
+    tracing::info!("router waiting for the first generation");
+    let _ = ready.wait_for(|r| *r).await;
     let listener = TcpListener::bind(addr).await?;
     tracing::info!(%addr, "router listening");
     loop {

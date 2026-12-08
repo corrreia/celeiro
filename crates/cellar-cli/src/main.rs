@@ -275,9 +275,10 @@ async fn main() -> Result<()> {
                 shutdown_signal().await;
                 tracing::info!("shutting down");
             };
+            let (ready_tx, ready_rx) = tokio::sync::watch::channel(false);
             tokio::select! {
-                r = cellar_runtime::run(cfg, store.clone(), routes.clone(), stats.clone(), shutdown) => r,
-                r = cellar_router::serve(listen, routes, node_name.clone(), stats.clone()) => r,
+                r = cellar_runtime::run(cfg, store.clone(), routes.clone(), stats.clone(), ready_tx, shutdown) => r,
+                r = cellar_router::serve(listen, routes, node_name.clone(), stats.clone(), ready_rx) => r,
                 r = cellar_sys::serve(&sys_read_socket, store.clone(), false) => r,
                 r = cellar_sys::serve(&sys_admin_socket, store.clone(), true) => r,
                 r = cellar_sys::heartbeat(store, stats, node_name, Duration::from_secs(heartbeat_interval.max(1))) => r,

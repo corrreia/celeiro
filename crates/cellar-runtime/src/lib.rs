@@ -77,6 +77,7 @@ pub async fn run(
     store: Store,
     routes: SharedRoutes,
     stats: Arc<Stats>,
+    ready: tokio::sync::watch::Sender<bool>,
     shutdown: impl Future<Output = ()>,
 ) -> Result<()> {
     // workerd is spawned inside each generation dir, so a relative path like
@@ -132,6 +133,10 @@ pub async fn run(
         };
         let fp = fingerprint(&workers);
 
+        // Nothing to serve: the router may open.
+        if current.is_none() && workers.is_empty() {
+            ready.send_replace(true);
+        }
         let unchanged = current.as_ref().is_some_and(|g| g.fingerprint == fp)
             || (current.is_none() && workers.is_empty());
         if (unchanged && !crashed) || failed_fingerprint.as_deref() == Some(fp.as_str()) && !crashed
@@ -191,6 +196,9 @@ pub async fn run(
                 let _ = tokio::fs::remove_dir_all(&dir).await;
             }
         }
+        // The first attempt is decided either way: open the router, which
+        // until now refused connections so clients went to other nodes.
+        ready.send_replace(true);
     }
 }
 
