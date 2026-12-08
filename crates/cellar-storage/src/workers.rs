@@ -842,7 +842,7 @@ mod tests {
 
     #[test]
     fn hosts_and_labels() {
-        for ok in ["demo.cellar.example", "10.10.0.102", "a_b.localhost", "[::1]", "[fe80::1]"] {
+        for ok in ["demo.cellar.example", "192.0.2.10", "a_b.localhost", "[::1]", "[fe80::1]"] {
             assert!(validate_host(ok).is_ok(), "{ok}");
         }
         for bad in ["", "Demo.example", "a.example:8080", "a..b", "a/b", "[::1", "[]", "a b", &"x".repeat(64)] {

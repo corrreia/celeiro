@@ -4,6 +4,12 @@ Self-hosted Cloudflare Workers: a Rust platform around the real
 [workerd](https://github.com/cloudflare/workerd) runtime, with all state in an
 external S3-compatible store (RustFS, MinIO, R2, AWS, ...).
 
+> **Experimental.** Cellar relies on workerd's cluster mode, which workerd
+> itself marks experimental (`--experimental`), and pins one workerd release
+> for that reason. Traffic between nodes on the cluster ports is
+> unencrypted and authenticated only by the shared cluster key: keep those
+> ports on a private network. Not yet for production.
+
 - **Every node is identical.** Run one, or many behind any load balancer (or
   DNS round-robin). There is no coordinator.
 - **S3 is the source of truth.** A node's local disk is a disposable cache,
@@ -228,3 +234,10 @@ Blob Storage.
 Not yet: multi-module bundles, wrangler config, secrets and vars, WebSockets
 through the router, TLS, Workflows (workerd ships `/workerd/workflows.js`), Azure Entra ID
 (managed identity) auth.
+
+## License
+
+MIT, see [LICENSE](LICENSE). The Docker image also contains
+[workerd](https://github.com/cloudflare/workerd), which is Apache-2.0
+licensed; its license is included in the image at
+`/usr/share/doc/workerd/LICENSE`.

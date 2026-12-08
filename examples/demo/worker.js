@@ -109,8 +109,7 @@ form{display:flex;gap:8px;margin-top:12px}form input[type=text]{flex:1}
 <ul>${hits.map((h) => `<li>${esc(h.node)}${h.node === node ? " ← you" : ""} · <b>${h.count}</b><div class="meta">last ${ago(h.last)}</div></li>`).join("")}</ul></div>
 
 <div class="card"><h2>Try another node</h2>
-<p class="meta">Every node is identical. The Durable Object runs on one of them; the others forward to it. Same page, different machine:</p>
-<div class="nodes">${(env.NODES ?? []).map((ip) => `<a href="http://${ip}:8080/">${ip}</a>`).join("")}</div>
+<p class="meta">Every node is identical. The Durable Object runs on one of them; the others forward to it. Open this page through another node's address (deploy with <code>--host &lt;node-ip&gt;</code> for each) for the same page from a different machine.</p>
 <p class="meta" style="margin-top:14px">You're on <b>${esc(host)}</b>. JSON: <a href="/api/status">/api/status</a></p></div>
 </div></main></body></html>`,
     { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } },
@@ -118,8 +117,6 @@ form{display:flex;gap:8px;margin-top:12px}form input[type=text]{flex:1}
 }
 
 async function route(req, env) {
-  // Node list for the "try another node" links, from the deploy's hosts.
-  env = { ...env, NODES: ["10.10.0.102", "10.10.0.203", "10.10.0.185", "10.10.0.190"] };
   const url = new URL(req.url);
   const node = req.headers.get("cf-cellar-node") ?? "unknown";
 

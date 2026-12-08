@@ -16,6 +16,8 @@ FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/* \
  && useradd --system --home /var/lib/cellar --create-home cellar
 COPY --from=workerd /out/workerd /usr/local/bin/workerd
+COPY --from=workerd /out/workerd.LICENSE /usr/share/doc/workerd/LICENSE
+COPY LICENSE /usr/share/doc/cellar/LICENSE
 COPY --from=build /cellar /usr/local/bin/cellar
 USER cellar
 WORKDIR /var/lib/cellar

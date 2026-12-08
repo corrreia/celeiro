@@ -12,4 +12,6 @@ TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 curl -fsSL "https://registry.npmjs.org/@cloudflare/workerd-linux-${ARCH}/-/workerd-linux-${ARCH}-${VERSION}.tgz" | tar xz -C "$TMP"
 mkdir -p "$DEST"
 install -m 0755 "$TMP/package/bin/workerd" "$DEST/workerd"
+# workerd is Apache-2.0; its license travels with the binary.
+curl -fsSL "https://raw.githubusercontent.com/cloudflare/workerd/v${VERSION}/LICENSE" -o "$DEST/workerd.LICENSE"
 "$DEST/workerd" --version
