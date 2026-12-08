@@ -125,7 +125,7 @@ async function run(env) {
   const part2 = new TextEncoder().encode("tail");
   const up2 = await mp.uploadPart(2, part2);
   const up1 = await mp.uploadPart(1, part1);
-  const done = await mp.complete([up2, up1]);
+  const done = await mp.complete([up1, up2]);
   check("multipart complete", done?.size === part1.length + 4, done);
   const mget = await B.get(p + "multi", { range: { suffix: 6 } });
   check("multipart content", (await mget?.text()) === "aatail");

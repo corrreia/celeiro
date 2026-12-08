@@ -21,6 +21,21 @@ export class Visits extends DurableObject {
   }
 }
 
+/**
+ * A Durable Object call can fail once while the object moves between
+ * instances (a deploy, a node stopping); the error says so with
+ * `retryable`, and the stub's next call finds the object. Same on Cloudflare.
+ */
+async function hit(env, node) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await env.VISITS.getByName("all").hit(node);
+    } catch (e) {
+      if (!e.retryable || attempt >= 2) throw e;
+    }
+  }
+}
+
 const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, text TEXT NOT NULL, node TEXT, at INTEGER)",
   "CREATE TABLE IF NOT EXISTS checksums (key TEXT PRIMARY KEY, sha256 TEXT, size INTEGER, at INTEGER)",
@@ -38,7 +53,7 @@ async function page(req, env) {
   const t0 = Date.now();
   await env.DB.batch(SCHEMA.map((q) => env.DB.prepare(q)));
   const [hits, msgs, sums, files, cron] = await Promise.all([
-    env.VISITS.getByName("all").hit(node),
+    hit(env, node),
     env.DB.prepare("SELECT text, node, at FROM messages ORDER BY id DESC LIMIT 20").all(),
     env.DB.prepare("SELECT key, sha256 FROM checksums").all(),
     env.FILES.list({ include: ["httpMetadata", "customMetadata"] }),
@@ -102,45 +117,55 @@ form{display:flex;gap:8px;margin-top:12px}form input[type=text]{flex:1}
   );
 }
 
+async function route(req, env) {
+  // Node list for the "try another node" links, from the deploy's hosts.
+  env = { ...env, NODES: ["10.10.0.102", "10.10.0.203", "10.10.0.185", "10.10.0.190"] };
+  const url = new URL(req.url);
+  const node = req.headers.get("cf-cellar-node") ?? "unknown";
+
+  if (req.method === "POST" && url.pathname === "/msg") {
+    const text = String((await req.formData()).get("text") ?? "").slice(0, 200).trim();
+    if (text) {
+      await env.DB.batch(SCHEMA.map((q) => env.DB.prepare(q)));
+      await env.DB.prepare("INSERT INTO messages (text, node, at) VALUES (?, ?, ?)").bind(text, node, Date.now()).run();
+    }
+    return Response.redirect(new URL("/", url), 303);
+  }
+  if (req.method === "POST" && url.pathname === "/upload") {
+    const file = (await req.formData()).get("file");
+    if (file && typeof file === "object" && file.size > 0) {
+      const key = file.name.replace(/[/\\]/g, "_").slice(0, 200);
+      await env.FILES.put(key, file, {
+        httpMetadata: { contentType: file.type || "application/octet-stream" },
+        customMetadata: { node },
+      });
+      await env.UPLOADS.send({ key });
+    }
+    return Response.redirect(new URL("/", url), 303);
+  }
+  if (url.pathname.startsWith("/files/")) {
+    const obj = await env.FILES.get(decodeURIComponent(url.pathname.slice(7)), { range: req.headers });
+    if (!obj) return new Response("not found", { status: 404 });
+    const headers = new Headers({ etag: obj.httpEtag });
+    obj.writeHttpMetadata(headers);
+    return new Response(obj.body, { headers });
+  }
+  if (url.pathname === "/api/status") {
+    const hits = await hit(env, node);
+    return Response.json({ node, visits: hits.reduce((n, h) => n + h.count, 0), files: (await env.FILES.list()).objects.length, cron: await env.KV.get("cron", "json") });
+  }
+  return page(req, env);
+}
+
 export default {
   async fetch(req, env) {
-    // Node list for the "try another node" links, from the deploy's hosts.
-    env = { ...env, NODES: ["10.10.0.102", "10.10.0.203", "10.10.0.185", "10.10.0.190"] };
-    const url = new URL(req.url);
-    const node = req.headers.get("cf-cellar-node") ?? "unknown";
-
-    if (req.method === "POST" && url.pathname === "/msg") {
-      const text = String((await req.formData()).get("text") ?? "").slice(0, 200).trim();
-      if (text) {
-        await env.DB.batch(SCHEMA.map((q) => env.DB.prepare(q)));
-        await env.DB.prepare("INSERT INTO messages (text, node, at) VALUES (?, ?, ?)").bind(text, node, Date.now()).run();
-      }
-      return Response.redirect(new URL("/", url), 303);
+    try {
+      return await route(req, env);
+    } catch (e) {
+      // A Durable Object on a node that just died is unreachable until its
+      // lease runs out (about 20 s) and another node takes it over.
+      return Response.json({ error: String(e?.message ?? e), retryable: !!e?.retryable }, { status: 503, headers: { "retry-after": "5" } });
     }
-    if (req.method === "POST" && url.pathname === "/upload") {
-      const file = (await req.formData()).get("file");
-      if (file && typeof file === "object" && file.size > 0) {
-        const key = file.name.replace(/[/\\]/g, "_").slice(0, 200);
-        await env.FILES.put(key, file, {
-          httpMetadata: { contentType: file.type || "application/octet-stream" },
-          customMetadata: { node },
-        });
-        await env.UPLOADS.send({ key });
-      }
-      return Response.redirect(new URL("/", url), 303);
-    }
-    if (url.pathname.startsWith("/files/")) {
-      const obj = await env.FILES.get(decodeURIComponent(url.pathname.slice(7)), { range: req.headers });
-      if (!obj) return new Response("not found", { status: 404 });
-      const headers = new Headers({ etag: obj.httpEtag });
-      obj.writeHttpMetadata(headers);
-      return new Response(obj.body, { headers });
-    }
-    if (url.pathname === "/api/status") {
-      const hits = await env.VISITS.getByName("all").hit(node);
-      return Response.json({ node, visits: hits.reduce((n, h) => n + h.count, 0), files: (await env.FILES.list()).objects.length, cron: await env.KV.get("cron", "json") });
-    }
-    return page(req, env);
   },
 
   // Each upload's checksum, computed off the request path.

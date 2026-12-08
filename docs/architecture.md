@@ -1,28 +1,33 @@
 # How cellar is built
 
-cellar runs Cloudflare's **real, unmodified workerd** and adds what Cloudflare's
-own infrastructure normally provides around it: deploying, routing, storage
-backends, and a control plane. The rule is to **use workerd for everything it
-can do** and build only what it doesn't have.
+cellar runs Cloudflare's **real, unmodified workerd** and adds what workerd
+doesn't have: deploys with versions, reloading without downtime, routing
+by hostname, its own control API (SYS), and stats. The rule is to **use
+workerd for everything it can do**. Since workerd 1.20261203 that includes
+storage: workerd's *cluster mode* keeps Durable Objects in an S3 bucket and
+moves them between instances, and its bundled Workers build R2, KV, D1,
+Queues and Cron on top. So cellar ships no storage code of its own.
 
 ```
-            browser / curl
-                  │  HTTP (Host: demo.cellar.example.com)
-┌─────────────────▼───────────────────────────────────────────────────┐
-│ cellar node (Rust) ─ every node identical                            │
-│                                                                      │
-│  router ──► workerd ◄── runtime manager (writes config.capnp,        │
-│  (Host →     (Cloudflare's     starts / replaces / restarts workerd)  │
-│   worker)     binary)                                                │
-│               │ env.BUCKET / env.KV / env.SYS                        │
-│               ▼ (unix sockets, workerd's own internal protocols)      │
-│  R2 service · KV service · SYS service · heartbeat                    │
-└───────────────────────────────┬──────────────────────────────────────┘
-                                │ S3 API
-                    ┌───────────▼───────────┐
-                    │ S3 bucket (RustFS, AWS,│  all state lives here;
-                    │ MinIO, …)              │  nodes keep nothing
-                    └───────────────────────┘
+              browser / curl
+                    │ HTTP (Host: demo.cellar.example.com)
+┌───────────────────▼──────────────────────────────────────────────┐
+│ node (all identical)                                             │
+│                                                                  │
+│  cellar router ──► workerd ◄── cellar runtime (renders config,    │
+│  (Host → Worker)     │           swaps generations)              │
+│                      │ user Workers + bundled r2/kv/d1/queues/cron│
+│                      │                                           │
+│  cellar SYS ◄────────┤ env.SYS (unix socket)                     │
+│  cellar heartbeat    │                                           │
+└──────────┬───────────┼─────────────────────────┬─────────────────┘
+           │ workers/  │ workerd/ (leases,       │ :7400/7401
+           │ nodes/    │ objects, R2, KV blobs)  │ Durable Object requests
+           ▼           ▼                         ▼ to the node running them
+      ┌─────────────────────────┐          other nodes
+      │ S3 bucket (RustFS, AWS, │
+      │ MinIO, R2, …)           │
+      └─────────────────────────┘
 ```
 
 ## Who does what
@@ -31,30 +36,28 @@ can do** and build only what it doesn't have.
 
 | Responsibility | Details |
 |---|---|
-| Running Worker code | V8 isolates, event loop, CPU/memory limits |
-| Runtime APIs | `fetch`, `Request`/`Response`, streams, WebCrypto, `HTMLRewriter`, `WebSocket`, timers, Node.js compatibility (`nodejs_compat`) |
+| Running Worker code | V8 isolates, event loop, limits |
+| Runtime APIs | `fetch`, streams, WebCrypto, `HTMLRewriter`, WebSocket, timers, `nodejs_compat`, … |
 | Compatibility dates and flags | Behaviour per date is workerd's |
-| The R2 JS API (`env.BUCKET`) | `get`/`put`/`head`/`list`/`delete`, conditionals, ranges, multipart, checksums: all workerd |
-| The KV JS API (`env.KV`) | `get`/`put`/`list`/`getWithMetadata`/bulk get, types, validation: all workerd |
-| Binding plumbing | `r2Bucket`, `kvNamespace`, `service`, `wrapped` bindings; internal extension modules |
-| Serving HTTP to Workers | One listening unix socket per Worker |
+| Every binding's JS API | `env.FILES` (R2), `env.KV`, Durable Object stubs and `ctx.storage`, `env.DB` (D1), `env.JOBS.send()`, the `queue()` and `scheduled()` handlers |
+| **The storage behind them** | Bundled Workers `/workerd/r2.js`, `kv.js`, `d1.js`, `queues.js`, `cron.js` |
+| **Cluster** | Each Durable Object runs on one instance (its leader, claimed in the bucket); others forward to it; a stopping instance hands its objects to peers; a dead one's are taken over when its lease expires; alarms are adopted |
+| Object storage in the bucket | `bucket` services, an HTTP API over S3 (or GCS) with conditional writes |
 
 ### cellar (this repository)
 
 | Responsibility | Crate | Why workerd doesn't do it |
 |---|---|---|
-| Deploys, versions, rollback | `cellar-storage`, `cellar-cli` | workerd only reads a config file |
-| Turning S3 state into workerd config, zero-downtime reloads, crash restarts | `cellar-runtime` | workerd has no reload or admin API |
-| Public HTTP: Host → Worker, `cf-connecting-ip`, `cf-cellar-node` | `cellar-router` | workerd only knows its own sockets |
-| **Backend** of R2: workerd's internal R2 protocol, stored as plain S3 objects | `cellar-r2`, `cellar-blob` | on Cloudflare, R2's servers answer here |
-| **Backend** of KV: workerd's internal KV protocol, TTLs, key encoding | `cellar-kv`, `cellar-blob` | on Cloudflare, KV's servers answer here |
+| Deploys, versions, rollback | `cellar-storage`, `cellar-cli` | workerd's own deploys (`workerd deploy`) are read only at startup |
+| Turning manifests into one workerd config, identical on every node; zero-downtime reloads; crash restarts | `cellar-runtime` | workerd reads a config file once |
+| Public HTTP: Host → Worker, `cf-connecting-ip`, `cf-cellar-node` | `cellar-router` | workerd binds fixed sockets per config |
 | SYS: cellar's own API (server, the `env.SYS` JS wrapper, read/admin grants) | `cellar-sys`, `cellar-runtime/src/sys.js` | Cloudflare has no such binding |
-| Node heartbeats and request stats | `cellar-router`, `cellar-sys` | workerd has no metrics |
+| Node heartbeats and request stats | `cellar-router`, `cellar-sys` | workerd has no metrics of this kind |
+| Cluster settings: address, ports, key (generated into the bucket) | `cellar-cli` | — |
 | Packaging: Docker image, systemd unit | `Dockerfile`, `deploy/` | — |
 
-Note the line: for R2 and KV, **the API your code calls is workerd's**; cellar
-only answers the requests workerd makes behind it. SYS is the one binding where
-cellar also writes the JS API, because Cloudflare has no equivalent.
+SYS is the one binding where cellar writes the JS API, because Cloudflare has
+no equivalent. Everywhere else cellar only writes config.
 
 ### Ordinary Workers on top
 
@@ -64,58 +67,61 @@ Nothing about these is special except a `--sys` grant.
 |---|---|
 | `system/dash` | `env.SYS` (admin): dashboard, versions, rollback |
 | `system/metrics` | `env.SYS` (read): Prometheus text for the whole cluster |
-| `examples/demo` | `env.KV`, `env.FILES` (R2) |
+| `examples/demo` | a Durable Object, D1, R2, KV, a queue and a cron trigger |
 
-## Why doesn't workerd talk to S3 directly?
+## Generations and the cluster
 
-It can't. workerd's `r2Bucket` and `kvNamespace` bindings don't speak the S3
-API: they speak Cloudflare's **internal** protocols. For R2 that is JSON in a
-`cf-r2-request` header with metadata-prefixed bodies; for KV it is a small
-REST protocol with `CF-KV-Metadata` headers. workerd has no S3 client, no
-SigV4 request signing and no place for S3 credentials. On Cloudflare, those
-requests go to R2's and KV's own servers. In cellar, they go to cellar's
-services, which translate them to S3:
+Every node polls `workers/` every 2 s. When the set of workers changes it
+renders a new config, starts a new workerd process (a *generation*) next to the
+running one, waits until it holds its cluster lease (`GET /ready`) and has
+opened every Worker socket, points the router at it, and sends the old one
+SIGTERM. The old process finishes its requests and hands its Durable Objects
+to peers, the new generation among them, before it exits. The two generations
+use the two cluster ports in turn.
 
-```
-env.BUCKET.put("a.txt", …)
-  → workerd: PUT with cf-r2-request {"method":"put",…}   (unix socket)
-  → cellar-r2: validate, map metadata, conditional checks
-  → S3: PutObject r2/<bucket>/a.txt (If-Match / If-None-Match)
-```
+Because all nodes render the same config from the same manifests, they
+satisfy workerd's rule that cluster instances have identical configuration.
+For a few seconds after a deploy, nodes run different versions, which workerd
+allows as a rolling upgrade.
 
-The translation layer is also where the semantics S3 lacks get built: KV
-expiration and metadata, R2 conditional operations made atomic, keys that
-filesystem-backed stores reject. Keeping it outside workerd also means S3
-credentials never enter the process running user code, and a Worker can only
-reach the buckets and namespaces it is bound to.
+## Did workerd always talk to S3?
 
-A Worker *can* still call any S3 endpoint itself with `fetch()` and its own
-signing code. That is just an HTTP client, not the R2 binding.
+No. Before cluster mode, workerd's `r2Bucket` and `kvNamespace` bindings
+only spoke Cloudflare's internal protocols to some HTTP service, Durable
+Objects lived on one machine's disk, and there was no D1 or Queues backend.
+cellar used to implement the R2 and KV protocols itself, translating to S3.
+Since workerd 1.20261203 those protocols are answered by workerd's own bundled
+Workers, which store everything in the cluster's bucket, so cellar dropped
+its versions (about 2,500 lines). The S3 credentials are now given to
+workerd. User code still can't read them: no binding exposes the environment.
 
 ## Is "everything in the bucket" the same as Cloudflare?
 
-The idea is the same (machines that run Workers are disposable; state lives in
-storage services), but the storage underneath is simpler:
+The idea is the same: the machines running Workers are disposable, and state
+lives in storage they share. Cloudflare runs a separate system per product.
+Here, everything is one bucket, with Durable Objects as the building block,
+much as Cloudflare builds D1 and Queues on Durable Objects internally.
 
 | State | Cloudflare | cellar |
 |---|---|---|
-| Worker code and config | Internal global config store, pushed to every edge | `workers/` in the bucket, polled by every node |
-| R2 objects | R2 (object storage) | Plain S3 objects under `r2/<bucket>/`, readable with any S3 tool |
-| KV | Separate KV service with edge caching; eventually consistent (up to ~60 s) | Objects under `kv/<namespace>/`; strongly consistent (read-your-writes across nodes) but one S3 round trip per read, no edge cache |
+| Worker code and config | Internal config store, pushed to every location | `workers/` in the bucket, polled by every node |
+| R2 objects | R2 | Plain objects under `workerd/services/r2/<bucket>/`, readable with any S3 tool |
+| KV | Separate service, cached at each location, eventually consistent (~60 s) | A Durable Object per namespace (blobs in the bucket); each node caches reads for `cacheTtl`, so also eventually consistent (60 s by default) |
+| Durable Objects | Storage replicated within a region | SQLite on the leading node, shipped to the bucket; another node takes over on failure |
+| D1, Queues, Cron | Built on Durable Objects | Built on Durable Objects |
 | Node health and stats | Internal telemetry | `nodes/<node>.json` heartbeats |
-| Durable Objects, D1, Queues | Separate services (SQLite-based storage, queues) | Not built yet; planned on the same bucket |
 
-So it's one bucket for everything instead of a separate system per product.
-That's easier to run and back up, and KV is more consistent than Cloudflare's.
-The cost is latency: every storage call is an S3 request, so S3 speed limits
-storage-heavy Workers.
+Trade-offs: one bucket is easy to run and back up. A crashed node's Durable
+Objects are unreachable for up to about 20 s until its lease expires. Each KV
+namespace, D1 database and queue shard has one object's throughput. Storage
+speed is bounded by your S3.
 
-## What we deliberately don't use from workerd (yet)
+## Not used yet
 
-| workerd feature | Why not yet |
+| workerd feature | Notes |
 |---|---|
-| Durable Objects storage | workerd keeps it on local disk; it needs to live in S3 for identical nodes |
-| `scheduled` / `queue` handlers | workerd has the handlers but no cron scheduler or queue backend; cellar must drive them |
-| Cache API | Needs a cache service configured |
-| Tail Workers | Planned, for logs |
-| D1 / AI / Vectorize client APIs | workerd ships the client side; cellar would have to provide the backend, like R2/KV |
+| Workflows | `/workerd/workflows.js` ships; needs a `--workflow` binding |
+| Rate limiting, Secrets Store | `/workerd/ratelimit.js`, `/workerd/secrets-store.js` ship |
+| Cache API | `cache` services; in a cluster, shared across instances |
+| Tracing / logs | `WORKERD_OTEL=1` writes OTLP to the bucket, or to a collector |
+| Static assets | `assets` services |

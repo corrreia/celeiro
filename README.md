@@ -5,9 +5,12 @@ Self-hosted Cloudflare Workers: a Rust platform around the real
 external S3-compatible store (RustFS, MinIO, R2, AWS, ...).
 
 - **Every node is identical.** Run one, or many behind any load balancer (or
-  DNS round-robin). Nodes don't talk to a coordinator; they read S3.
+  DNS round-robin). There is no coordinator.
 - **S3 is the source of truth.** A node's local disk is a disposable cache,
   rebuilt from S3 on start.
+- **workerd does the storage.** R2, KV, Durable Objects, D1, Queues and Cron
+  are workerd's own (its cluster mode and bundled Workers), on the same bucket.
+  cellar adds deploys, hot reload, routing, its SYS API and stats.
 
 See [docs/architecture.md](docs/architecture.md) for what workerd does and what cellar adds.
 
@@ -40,6 +43,18 @@ deploy/install-node.sh debian@node1 my-s3.env   # repeat per node; all identical
 `my-s3.env` holds the `CELLAR_S3_*` variables. The unit (`deploy/cellar.service`)
 runs as user `cellar`, listens on `:8080`, and is restarted by systemd (workerd
 dies with it).
+
+Nodes also talk to each other on TCP **7400 and 7401** (workerd's cluster
+port; generations alternate between the two), to forward Durable Object
+requests to the node running the object. That traffic is authenticated but not
+encrypted: keep it on a private network. Optional settings:
+
+| variable | default | |
+|---|---|---|
+| `CELLAR_CLUSTER_ADVERTISE` | the address this node reaches S3 from | address peers use for this node |
+| `CELLAR_CLUSTER_PORT` | `7400` | first of the two cluster ports |
+| `CELLAR_CLUSTER_KEY` | generated into the bucket at `cluster/key` | shared secret, ≥32 bytes |
+| `CELLAR_CLUSTER_STOP_TIMEOUT` | `8` | seconds a stopping node gets to hand off its objects |
 
 ## SYS: cellar's own API, for system Workers
 
@@ -91,77 +106,73 @@ Metrics: point Prometheus/VictoriaMetrics at the `metrics` Worker
 | | |
 |---|---|
 | `cellar serve` | run a node: router on `:8080` + workerd, polls S3 for deploys |
-| `cellar deploy <script> --name N --host H...` | upload a single ES module worker |
+| `cellar deploy <script> --name N --host H... [bindings]` | upload a single ES module worker |
 | `cellar list` / `cellar delete <name>` | manage workers |
 | `cellar s3-check` | conformance check of the S3 backend |
+
+## Bindings
+
+```sh
+cellar deploy worker.js --name app --host app.example.com \
+  --r2 FILES=photos \                 # R2 bucket
+  --kv CACHE=sessions \               # KV namespace
+  --do ROOMS=ChatRoom \               # Durable Object class exported by this worker
+  --do USERS=User@accounts \          # ...or by another worker
+  --d1 DB=main \                      # D1 database
+  --queue JOBS=jobs \                 # send to a queue
+  --consume jobs,max_batch_size=10 \  # receive it in queue()
+  --cron "*/5 * * * *"                # scheduled(), UTC, Cloudflare's dialect
+```
+
+Each is the real Cloudflare API, served by workerd's bundled Workers
+(`/workerd/r2.js`, `kv.js`, `d1.js`, `queues.js`, `cron.js`) in its cluster
+mode, which keeps everything under `workerd/` in the bucket. R2 buckets, KV
+namespaces, D1 databases and queues are shared by name across workers.
+
+- **Durable Objects** run on one node at a time; other nodes forward to it.
+  A node that stops (deploy, restart, `systemctl stop`) hands its objects to
+  peers first, so nothing is lost or interrupted. A node that *crashes* leaves
+  its objects unreachable until its 20 s lease expires; calls fail fast with a
+  `retryable` error meanwhile. During a handoff a JS RPC call may fail once
+  with `retryable` set, as on Cloudflare: retry it (see `examples/demo`).
+- **KV** keeps a per-node cache of reads for `cacheTtl` (default 60 s), like
+  Cloudflare: a write is seen at once on the node that made it, elsewhere
+  within the TTL. Each namespace is one Durable Object, so its writes go
+  through one node.
+- **R2** objects are plain objects at `workerd/services/r2/<bucket>/<key>`,
+  readable with any S3 tool. On an S3 store, `complete()` needs its parts in
+  ascending order.
+- **D1** databases are Durable Objects with SQLite: one transaction per call;
+  `BEGIN`/`SAVEPOINT`/`ATTACH` are refused, as on D1.
+- **Queues** are sharded Durable Objects; delivery is at least once, with
+  retries, delays and dead letter queues.
+- **Cron** schedules are Durable Objects whose alarms fire once per
+  occurrence however many nodes run.
+
+Conformance suites: `examples/r2-test` and `examples/kv-test` (see headers).
 
 ## Layout
 
 | crate | role |
 |---|---|
 | `cellar-cli` | the `cellar` binary |
-| `cellar-router` | public HTTP ingress: Host → workerd unix socket |
-| `cellar-runtime` | renders workerd capnp config, runs/swaps workerd generations |
+| `cellar-router` | public HTTP ingress: Host → workerd unix socket; request stats |
+| `cellar-runtime` | renders workerd's config, runs/swaps workerd generations in its cluster |
 | `cellar-storage` | S3 access, worker manifests, conformance checks |
-| `cellar-blob` | object storage behind bindings (`Backend` trait; S3 impl) |
-| `cellar-r2` | R2 bucket bindings: speaks workerd's R2 protocol |
-| `cellar-kv` | KV namespace bindings: speaks workerd's KV protocol |
+| `cellar-sys` | the SYS API and node heartbeats |
 
-S3 layout: `workers/<name>/manifest.json` (pointer) and
-`workers/<name>/versions/<version>/<module>` (code). Code is written before the
-manifest, so a node never sees a manifest pointing at missing code.
-
-## R2 bindings
-
-```sh
-cellar deploy worker.js --name app --host app.example.com --r2 BUCKET=photos
-```
-
-`env.BUCKET` is a full `R2Bucket`: get/head/put/delete/list, ranges,
-conditionals (`onlyIf`), http/custom metadata, multipart uploads. Buckets are
-shared by name across workers. Each R2 object is a plain S3 object at
-`<prefix>r2/<bucket>/<key>`, so data is readable and writable with any S3 tool:
-
-- HTTP metadata (content-type, cache-control, ...) uses native S3 headers.
-- Custom metadata and `cacheExpiry` are packed into the `r2meta` user-metadata
-  value (AWS caps user metadata at 2 KB; R2 allows 8 KB).
-- `version` is the etag; checksums other than MD5 aren't verified or stored.
-- Conditional puts are atomic: the condition is evaluated against a HEAD and
-  the write is pinned to that state with `If-Match` / `If-None-Match: *`.
-- Filesystem-backed stores (RustFS, MinIO) reject keys with `.`/`..` segments
-  or `//`; those fail as "invalid object name". AWS and R2 accept them.
-
-Test suite: deploy `examples/r2-test/worker.js` (see the header) and GET it.
-
-## KV bindings
-
-```sh
-cellar deploy worker.js --name app --host app.example.com --kv CACHE=sessions
-```
-
-`env.CACHE` is a full `KVNamespace`: get (text/json/arrayBuffer/stream,
-single and bulk), getWithMetadata, put (metadata, `expiration`,
-`expirationTtl`), delete, list (prefix, limit, cursor). Same limits as
-Cloudflare (512-byte keys, 1 KiB metadata, 25 MiB values, TTL ≥ 60s).
-
-- Stored at `<prefix>kv/<namespace>/<encoded key>`. Keys are base32hex
-  encoded (order- and prefix-preserving) and split into ≤200-char segments,
-  because KV keys are often URLs and filesystem-backed stores reject `//`,
-  `..` and long path segments. The value is the object body.
-- Unlike Cloudflare KV, reads are strongly consistent (S3 is).
-- Expired keys disappear from get/list immediately and are deleted from S3
-  when next read or listed; untouched expired keys stay in S3 until then.
-- `list` costs one HEAD per returned key (metadata isn't in S3 listings).
-- `cacheTtl` is validated and ignored.
-
-Test suite: `examples/kv-test/worker.js` (see the header).
+Bucket layout: `workers/<name>/manifest.json` (pointer),
+`workers/<name>/versions/<version>/` (code and manifest), `nodes/<node>.json`
+(heartbeats), `cluster/key`, and `workerd/` (workerd's own state: leases,
+Durable Objects, R2 objects, KV blobs). Code is written before the manifest,
+so a node never sees a manifest pointing at missing code.
 
 ## Status
 
-Works: deploy / redeploy / delete with zero-downtime reload, multiple nodes,
-workerd crash restart, clean shutdown, R2 and KV bindings.
+Works: deploy / redeploy / rollback / delete with zero-downtime reload,
+multiple nodes, workerd crash restart, R2, KV, Durable Objects, D1, Queues,
+Cron, SYS, metrics and dashboard Workers.
 
-Not yet: D1, Durable Objects, Queues, multi-module bundles, wrangler
-config, secrets, WebSockets, TLS, node discovery and S3 leases, Azure Blob
-backend (feasible: native conditional writes via object_store's Azure support
-for cluster state; R2 and KV data need a second `cellar-blob` `Backend` impl).
+Not yet: multi-module bundles, wrangler config, secrets and vars, WebSockets
+through the router, TLS, Workflows (workerd ships `/workerd/workflows.js`),
+Azure Blob (workerd's cluster speaks S3 and GCS only).
