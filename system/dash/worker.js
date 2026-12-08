@@ -1,9 +1,9 @@
-// cellar dashboard: a plain Worker with an admin SYS grant. The page polls
+// celeiro dashboard: a plain Worker with an admin SYS grant. The page polls
 // /api/state and works out rates from the difference between polls, so the
 // dashboard itself keeps no state.
 //
-//   cellar deploy system/dash/worker.js --name dash \
-//     --host dash.cellar.example.com --sys admin
+//   celeiro deploy system/dash/worker.js --name dash \
+//     --host dash.celeiro.example.com --sys admin
 //
 // No login yet: anyone who can reach the host can roll back or delete
 // workers. Keep it on a trusted network.
@@ -25,7 +25,7 @@ async function api(req, env, url) {
     }
     // Writes need a custom header: browsers won't send one cross-site
     // without a CORS preflight, which this worker never approves.
-    if (req.method !== "GET" && req.headers.get("x-cellar-dash") !== "1") return json({ error: "missing x-cellar-dash header" }, 403);
+    if (req.method !== "GET" && req.headers.get("x-celeiro-dash") !== "1") return json({ error: "missing x-celeiro-dash header" }, 403);
     if (req.method === "POST" && parts[2] === "rollback") {
       const { version } = await req.json();
       return json(await env.SYS.workers.rollback(name, version));
@@ -33,7 +33,7 @@ async function api(req, env, url) {
     if (req.method === "DELETE" && !parts[2]) return json(await env.SYS.workers.delete(name));
   }
   if (req.method === "DELETE" && parts[0] === "nodes" && parts[1]) {
-    if (req.headers.get("x-cellar-dash") !== "1") return json({ error: "missing x-cellar-dash header" }, 403);
+    if (req.headers.get("x-celeiro-dash") !== "1") return json({ error: "missing x-celeiro-dash header" }, 403);
     return json(await env.SYS.nodes.forget(parts[1]));
   }
   return json({ error: "not found" }, 404);
@@ -54,7 +54,7 @@ export default {
 };
 
 const PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>cellar dashboard</title>
+<title>celeiro dashboard</title>
 <style>
 :root{--bg:#0f1115;--card:#171a21;--line:#262b36;--fg:#e6e8ee;--dim:#8b93a5;--acc:#f6821f;--ok:#3fb950;--bad:#f85149;--warn:#d29922}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif}
@@ -84,7 +84,7 @@ button:hover{border-color:var(--acc)}button.danger:hover{border-color:var(--bad)
 .err{color:var(--bad)}.warn{color:var(--warn)}
 #toast{position:fixed;bottom:20px;right:20px;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 14px;display:none}
 </style></head><body><main>
-<header><h1><span>cellar</span> dashboard</h1><div class="meta" id="status">loading…</div></header>
+<header><h1><span>celeiro</span> dashboard</h1><div class="meta" id="status">loading…</div></header>
 <div class="tiles">
   <div class="tile"><b id="t-nodes">–</b><span>nodes up</span></div>
   <div class="tile"><b id="t-workers">–</b><span>workers</span></div>
@@ -163,7 +163,7 @@ function render() {
 
   $("nodes").innerHTML = cur.nodes.sort((a, b) => a.node.localeCompare(b.node)).map((n) => \`<tr>
     <td><span class="dot \${n.stale ? "down" : "up"}"></span>\${esc(n.node)}</td>
-    <td><code>\${esc(n.cellar_version)}</code></td>
+    <td><code>\${esc(n.celeiro_version)}</code></td>
     <td class="n">\${n.stale ? "–" : dur(cur.now - n.started_ms)}</td>
     <td class="n">\${n.generation}</td><td class="n">\${n.workers_loaded}</td>
     <td class="n">\${!n.stale && secs ? fmt(rate(perNode[n.node] ?? 0)) : "–"}</td>
@@ -210,7 +210,7 @@ async function loadVersions(name) {
   render();
 }
 async function act(method, path, body) {
-  const r = await fetch(path, { method, headers: { "content-type": "application/json", "x-cellar-dash": "1" }, body: body && JSON.stringify(body) });
+  const r = await fetch(path, { method, headers: { "content-type": "application/json", "x-celeiro-dash": "1" }, body: body && JSON.stringify(body) });
   const data = await r.json();
   if (!r.ok) throw new Error(data.error ?? r.status);
   return data;

@@ -8,11 +8,11 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
-cellar-storage = { path = "crates/cellar-storage" }
-cellar-runtime = { path = "crates/cellar-runtime" }
-cellar-router = { path = "crates/cellar-router" }
-cellar-sys = { path = "crates/cellar-sys" }
-cellar-azure = { path = "crates/cellar-azure" }
+celeiro-storage = { path = "crates/celeiro-storage" }
+celeiro-runtime = { path = "crates/celeiro-runtime" }
+celeiro-router = { path = "crates/celeiro-router" }
+celeiro-sys = { path = "crates/celeiro-sys" }
+celeiro-azure = { path = "crates/celeiro-azure" }
 
 anyhow = "1"
 arc-swap = "1"

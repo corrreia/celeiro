@@ -1,5 +1,5 @@
-// End-to-end conformance test for cellar's R2 binding. Deploy with
-//   cellar deploy examples/r2-test/worker.js --name r2-test --host r2-test.localhost \
+// End-to-end conformance test for celeiro's R2 binding. Deploy with
+//   celeiro deploy examples/r2-test/worker.js --name r2-test --host r2-test.localhost \
 //     --r2 BUCKET=r2-test --r2 OTHER=r2-test-other
 // and GET / — it returns a JSON report and status 200 only if every check passed.
 
@@ -20,7 +20,7 @@ async function run(env) {
   // put / get / head with metadata
   const put = await B.put(p + "hello.txt", "hello world", {
     httpMetadata: { contentType: "text/plain", cacheControl: "max-age=60" },
-    customMetadata: { "Owner-Name": "cellar", emoji: "✓" },
+    customMetadata: { "Owner-Name": "celeiro", emoji: "✓" },
   });
   check("put returns object", put && put.key === p + "hello.txt" && put.size === 11, put);
   check("put etag is md5", put && /^[0-9a-f]{32}$/.test(put.etag), put?.etag);
@@ -31,7 +31,7 @@ async function run(env) {
   check("get httpEtag quoted", got?.httpEtag === `"${put?.etag}"`, got?.httpEtag);
   check("get contentType", got?.httpMetadata?.contentType === "text/plain", got?.httpMetadata);
   check("get cacheControl", got?.httpMetadata?.cacheControl === "max-age=60", got?.httpMetadata);
-  check("get customMetadata", got?.customMetadata?.["Owner-Name"] === "cellar" && got?.customMetadata?.emoji === "✓", got?.customMetadata);
+  check("get customMetadata", got?.customMetadata?.["Owner-Name"] === "celeiro" && got?.customMetadata?.emoji === "✓", got?.customMetadata);
   check("get uploaded is recent", got && Math.abs(Date.now() - got.uploaded.getTime()) < 120_000, got?.uploaded);
   const h = new Headers();
   got?.writeHttpMetadata(h);

@@ -1,9 +1,9 @@
-// cellar metrics: a plain Worker that turns every node's heartbeat (via
+// celeiro metrics: a plain Worker that turns every node's heartbeat (via
 // env.SYS) into Prometheus text. Scrape any node — the answer is the same,
 // since it is built from S3, not from the node that serves it.
 //
-//   cellar deploy system/metrics/worker.js --name metrics \
-//     --host metrics.cellar.example.com --sys read
+//   celeiro deploy system/metrics/worker.js --name metrics \
+//     --host metrics.celeiro.example.com --sys read
 
 const BUCKETS_MS = [5, 10, 25, 50, 100, 250, 500, 1000, 2500, 10000];
 const CODE_CLASSES = ["1xx", "2xx", "3xx", "4xx", "5xx"];
@@ -39,32 +39,32 @@ async function render(env) {
   const now = Date.now();
 
   for (const w of workers) {
-    m.add("cellar_worker_info", "gauge", "Deployed workers and their live version.", { worker: w.name, version: w.version }, 1);
+    m.add("celeiro_worker_info", "gauge", "Deployed workers and their live version.", { worker: w.name, version: w.version }, 1);
   }
 
   for (const n of nodes) {
     if (n.age_ms > FORGET_AFTER_MS) continue;
     const node = { node: n.node };
-    m.add("cellar_node_up", "gauge", "1 if the node's heartbeat is fresh.", node, n.stale ? 0 : 1);
-    m.add("cellar_node_heartbeat_age_seconds", "gauge", "Seconds since the node's last heartbeat.", node, n.age_ms / 1000);
+    m.add("celeiro_node_up", "gauge", "1 if the node's heartbeat is fresh.", node, n.stale ? 0 : 1);
+    m.add("celeiro_node_heartbeat_age_seconds", "gauge", "Seconds since the node's last heartbeat.", node, n.age_ms / 1000);
     // A stale node's counters would be frozen, not real: leave them out so
     // they go stale in Prometheus too.
     if (n.stale) continue;
-    m.add("cellar_node_info", "gauge", "Node build information.", { ...node, version: n.cellar_version }, 1);
-    m.add("cellar_node_start_time_seconds", "gauge", "When the node process started.", node, n.started_ms / 1000);
-    m.add("cellar_node_generation", "gauge", "Current workerd generation on the node.", node, n.generation);
-    m.add("cellar_node_workers_loaded", "gauge", "Workers loaded in the node's workerd.", node, n.workers_loaded);
-    m.add("cellar_workerd_restarts_total", "counter", "workerd crashes the node recovered from.", node, n.workerd_restarts);
-    m.add("cellar_generation_failures_total", "counter", "Generations that failed to start.", node, n.generation_failures);
-    m.add("cellar_unrouted_requests_total", "counter", "Requests for a host no worker claims.", node, n.unrouted_requests);
+    m.add("celeiro_node_info", "gauge", "Node build information.", { ...node, version: n.celeiro_version }, 1);
+    m.add("celeiro_node_start_time_seconds", "gauge", "When the node process started.", node, n.started_ms / 1000);
+    m.add("celeiro_node_generation", "gauge", "Current workerd generation on the node.", node, n.generation);
+    m.add("celeiro_node_workers_loaded", "gauge", "Workers loaded in the node's workerd.", node, n.workers_loaded);
+    m.add("celeiro_workerd_restarts_total", "counter", "workerd crashes the node recovered from.", node, n.workerd_restarts);
+    m.add("celeiro_generation_failures_total", "counter", "Generations that failed to start.", node, n.generation_failures);
+    m.add("celeiro_unrouted_requests_total", "counter", "Requests for a host no worker claims.", node, n.unrouted_requests);
 
     for (const [worker, s] of Object.entries(n.workers ?? {})) {
       const l = { ...node, worker };
       s.status.forEach((count, i) => {
-        m.add("cellar_requests_total", "counter", "Requests by worker and response class.", { ...l, code: CODE_CLASSES[i] }, count);
+        m.add("celeiro_requests_total", "counter", "Requests by worker and response class.", { ...l, code: CODE_CLASSES[i] }, count);
       });
-      m.add("cellar_upstream_errors_total", "counter", "Requests the router could not deliver to workerd.", l, s.upstream_errors);
-      const h = "cellar_request_duration_seconds";
+      m.add("celeiro_upstream_errors_total", "counter", "Requests the router could not deliver to workerd.", l, s.upstream_errors);
+      const h = "celeiro_request_duration_seconds";
       const help = "Time to response headers, router to workerd and back.";
       s.latency_buckets.forEach((count, i) => {
         const le = i < BUCKETS_MS.length ? String(BUCKETS_MS[i] / 1000) : "+Inf";
@@ -74,7 +74,7 @@ async function render(env) {
       m.addRaw(h, "histogram", help, `${h}_count${labels(l)} ${s.requests}`);
     }
   }
-  m.add("cellar_metrics_render_seconds", "gauge", "Time this worker took to build the exposition.", {}, (Date.now() - now) / 1000);
+  m.add("celeiro_metrics_render_seconds", "gauge", "Time this worker took to build the exposition.", {}, (Date.now() - now) / 1000);
   return m.toString();
 }
 
@@ -85,9 +85,9 @@ export default {
       try {
         return new Response(await render(env), { headers: { "content-type": "text/plain; version=0.0.4; charset=utf-8" } });
       } catch (e) {
-        return new Response(`# cellar metrics failed: ${e.message}\n`, { status: 500 });
+        return new Response(`# celeiro metrics failed: ${e.message}\n`, { status: 500 });
       }
     }
-    return new Response("cellar metrics — scrape /metrics\n", { headers: { "content-type": "text/plain" } });
+    return new Response("celeiro metrics — scrape /metrics\n", { headers: { "content-type": "text/plain" } });
   },
 };

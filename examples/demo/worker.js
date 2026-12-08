@@ -1,7 +1,7 @@
-// cellar demo: one page using every binding. A Durable Object counts visits,
+// celeiro demo: one page using every binding. A Durable Object counts visits,
 // D1 holds the guestbook, R2 the uploads, a queue checksums each upload into
 // D1, and a cron job leaves a note in KV. Deploy with
-//   cellar deploy examples/demo/worker.js --name demo --host demo.cellar.example.com --host <node-ip> ... \
+//   celeiro deploy examples/demo/worker.js --name demo --host demo.celeiro.example.com --host <node-ip> ... \
 //     --do VISITS=Visits --d1 DB=demo --r2 FILES=demo-files --kv KV=demo \
 //     --queue UPLOADS=demo-uploads --consume demo-uploads --cron "* * * * *"
 
@@ -49,7 +49,7 @@ const ago = (ms) => {
 };
 
 async function page(req, env) {
-  const node = req.headers.get("cf-cellar-node") ?? "unknown";
+  const node = req.headers.get("cf-celeiro-node") ?? "unknown";
   const t0 = Date.now();
   await env.DB.batch(SCHEMA.map((q) => env.DB.prepare(q)));
   const [hits, msgs, sums, files, cron] = await Promise.all([
@@ -67,7 +67,7 @@ async function page(req, env) {
 
   return new Response(
     `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>cellar · ${esc(node)}</title>
+<title>celeiro · ${esc(node)}</title>
 <style>
 :root{--bg:#0f1115;--card:#171a21;--line:#262b36;--fg:#e6e8ee;--dim:#8b93a5;--acc:#f6821f}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif}
@@ -85,7 +85,7 @@ button{background:var(--acc);border-color:var(--acc);color:#111;font-weight:600;
 form{display:flex;gap:8px;margin-top:12px}form input[type=text]{flex:1}
 .nodes a{margin-right:12px}
 </style></head><body><main>
-<div class="hero"><div><h1>cellar</h1><div class="meta">self-hosted Workers on workerd + S3 · this page is a Worker</div></div>
+<div class="hero"><div><h1>celeiro</h1><div class="meta">self-hosted Workers on workerd + S3 · this page is a Worker</div></div>
 <div style="text-align:right"><div class="meta">served by</div><div class="node">${esc(node)}</div></div></div>
 
 <div class="card" style="margin-bottom:16px"><div class="stats">
@@ -118,7 +118,7 @@ form{display:flex;gap:8px;margin-top:12px}form input[type=text]{flex:1}
 
 async function route(req, env) {
   const url = new URL(req.url);
-  const node = req.headers.get("cf-cellar-node") ?? "unknown";
+  const node = req.headers.get("cf-celeiro-node") ?? "unknown";
 
   if (req.method === "POST" && url.pathname === "/msg") {
     const text = String((await req.formData()).get("text") ?? "").slice(0, 200).trim();

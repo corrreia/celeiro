@@ -1,0 +1,27 @@
+[Unit]
+Description=celeiro node (router + workerd + bindings)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=celeiro
+Group=celeiro
+EnvironmentFile=/etc/celeiro/env
+Environment=CELEIRO_DATA_DIR=/var/lib/celeiro
+Environment=CELEIRO_WORKERD_BIN=/usr/local/bin/workerd
+ExecStart=/usr/local/bin/celeiro serve
+Restart=always
+RestartSec=500ms
+StateDirectory=celeiro
+# SIGTERM: celeiro stops workerd and exits cleanly.
+KillMode=mixed
+TimeoutStopSec=20
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/celeiro
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

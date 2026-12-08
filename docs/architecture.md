@@ -1,25 +1,25 @@
-# How cellar is built
+# How celeiro is built
 
-cellar runs Cloudflare's **real, unmodified workerd** and adds what workerd
+celeiro runs Cloudflare's **real, unmodified workerd** and adds what workerd
 doesn't have: deploys with versions, reloading without downtime, routing
 by hostname, its own control API (SYS), and stats. The rule is to **use
 workerd for everything it can do**. Since workerd 1.20261203 that includes
 storage: workerd's *cluster mode* keeps Durable Objects in an S3 bucket and
 moves them between instances, and its bundled Workers build R2, KV, D1,
-Queues and Cron on top. So cellar ships no storage code of its own.
+Queues and Cron on top. So celeiro ships no storage code of its own.
 
 ```
               browser / curl
-                    │ HTTP (Host: demo.cellar.example.com)
+                    │ HTTP (Host: demo.celeiro.example.com)
 ┌───────────────────▼──────────────────────────────────────────────┐
 │ node (all identical)                                             │
 │                                                                  │
-│  cellar router ──► workerd ◄── cellar runtime (renders config,    │
+│  celeiro router ──► workerd ◄── celeiro runtime (renders config,    │
 │  (Host → Worker)     │           swaps generations)              │
 │                      │ user Workers + bundled r2/kv/d1/queues/cron│
 │                      │                                           │
-│  cellar SYS ◄────────┤ env.SYS (unix socket)                     │
-│  cellar heartbeat    │                                           │
+│  celeiro SYS ◄────────┤ env.SYS (unix socket)                     │
+│  celeiro heartbeat    │                                           │
 └──────────┬───────────┼─────────────────────────┬─────────────────┘
            │ workers/  │ workerd/ (leases,       │ :7400/7401
            │ nodes/    │ objects, R2, KV blobs)  │ Durable Object requests
@@ -44,21 +44,21 @@ Queues and Cron on top. So cellar ships no storage code of its own.
 | **Cluster** | Each Durable Object runs on one instance (its leader, claimed in the bucket); others forward to it; a stopping instance hands its objects to peers; a dead one's are taken over when its lease expires; alarms are adopted |
 | Object storage in the bucket | `bucket` services, an HTTP API over S3 (or GCS) with conditional writes |
 
-### cellar (this repository)
+### celeiro (this repository)
 
 | Responsibility | Crate | Why workerd doesn't do it |
 |---|---|---|
-| Deploys, versions, rollback | `cellar-storage`, `cellar-cli` | workerd's own deploys (`workerd deploy`) are read only at startup |
-| Turning manifests into one workerd config, identical on every node; zero-downtime reloads; crash restarts | `cellar-runtime` | workerd reads a config file once |
-| Public HTTP: Host → Worker, `cf-connecting-ip`, `cf-cellar-node` | `cellar-router` | workerd binds fixed sockets per config |
-| SYS: cellar's own API (server, the `env.SYS` JS wrapper, read/admin grants) | `cellar-sys`, `cellar-runtime/src/sys.js` | Cloudflare has no such binding |
-| Node heartbeats and request stats | `cellar-router`, `cellar-sys` | workerd has no metrics of this kind |
-| Cluster settings: address, ports, key (generated into the bucket) | `cellar-cli` | — |
-| Azure Blob Storage: an S3 endpoint on loopback answered with Azure's native, atomic calls | `cellar-azure` | workerd's cluster speaks S3 and GCS only |
+| Deploys, versions, rollback | `celeiro-storage`, `celeiro-cli` | workerd's own deploys (`workerd deploy`) are read only at startup |
+| Turning manifests into one workerd config, identical on every node; zero-downtime reloads; crash restarts | `celeiro-runtime` | workerd reads a config file once |
+| Public HTTP: Host → Worker, `cf-connecting-ip`, `cf-celeiro-node` | `celeiro-router` | workerd binds fixed sockets per config |
+| SYS: celeiro's own API (server, the `env.SYS` JS wrapper, read/admin grants) | `celeiro-sys`, `celeiro-runtime/src/sys.js` | Cloudflare has no such binding |
+| Node heartbeats and request stats | `celeiro-router`, `celeiro-sys` | workerd has no metrics of this kind |
+| Cluster settings: address, ports, key (generated into the bucket) | `celeiro-cli` | — |
+| Azure Blob Storage: an S3 endpoint on loopback answered with Azure's native, atomic calls | `celeiro-azure` | workerd's cluster speaks S3 and GCS only |
 | Packaging: Docker image, systemd unit | `Dockerfile`, `deploy/` | — |
 
-SYS is the one binding where cellar writes the JS API, because Cloudflare has
-no equivalent. Everywhere else cellar only writes config.
+SYS is the one binding where celeiro writes the JS API, because Cloudflare has
+no equivalent. Everywhere else celeiro only writes config.
 
 ### Ordinary Workers on top
 
@@ -90,9 +90,9 @@ allows as a rolling upgrade.
 No. Before cluster mode, workerd's `r2Bucket` and `kvNamespace` bindings
 only spoke Cloudflare's internal protocols to some HTTP service, Durable
 Objects lived on one machine's disk, and there was no D1 or Queues backend.
-cellar used to implement the R2 and KV protocols itself, translating to S3.
+celeiro used to implement the R2 and KV protocols itself, translating to S3.
 Since workerd 1.20261203 those protocols are answered by workerd's own bundled
-Workers, which store everything in the cluster's bucket, so cellar dropped
+Workers, which store everything in the cluster's bucket, so celeiro dropped
 its versions (about 2,500 lines). The S3 credentials are now given to
 workerd. User code still can't read them: no binding exposes the environment.
 
@@ -103,7 +103,7 @@ lives in storage they share. Cloudflare runs a separate system per product.
 Here, everything is one bucket, with Durable Objects as the building block,
 much as Cloudflare builds D1 and Queues on Durable Objects internally.
 
-| State | Cloudflare | cellar |
+| State | Cloudflare | celeiro |
 |---|---|---|
 | Worker code and config | Internal config store, pushed to every location | `workers/` in the bucket, polled by every node |
 | R2 objects | R2 | Plain objects under `workerd/services/r2/<bucket>/`, readable with any S3 tool |

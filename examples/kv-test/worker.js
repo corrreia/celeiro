@@ -1,5 +1,5 @@
-// End-to-end conformance test for cellar's KV binding. Deploy with
-//   cellar deploy examples/kv-test/worker.js --name kv-test --host kv-test.localhost \
+// End-to-end conformance test for celeiro's KV binding. Deploy with
+//   celeiro deploy examples/kv-test/worker.js --name kv-test --host kv-test.localhost \
 //     --kv KV=kv-test --kv OTHER=kv-test-other
 // GET /             runs the suite (200 only if every check passed)
 // GET /expiry/set   writes a key with a 60s TTL
@@ -54,7 +54,7 @@ async function run(env) {
   check("delete missing is ok", true);
 
   // metadata
-  await KV.put(p + "meta", "v", { metadata: { owner: "cellar", n: 42, nested: { ok: true }, emoji: "✓" } });
+  await KV.put(p + "meta", "v", { metadata: { owner: "celeiro", n: 42, nested: { ok: true }, emoji: "✓" } });
   const wm = await KV.getWithMetadata(p + "meta");
   check("getWithMetadata value", wm.value === "v", wm);
   check("getWithMetadata metadata", wm.metadata?.n === 42 && wm.metadata?.nested?.ok === true && wm.metadata?.emoji === "✓", wm.metadata);

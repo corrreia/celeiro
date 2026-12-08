@@ -186,7 +186,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "cellar-azure"
+name = "celeiro-azure"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -208,15 +208,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "cellar-cli"
+name = "celeiro-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "arc-swap",
- "cellar-router",
- "cellar-runtime",
- "cellar-storage",
- "cellar-sys",
+ "celeiro-router",
+ "celeiro-runtime",
+ "celeiro-storage",
+ "celeiro-sys",
  "clap",
  "tokio",
  "tracing",
@@ -225,7 +225,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "cellar-router"
+name = "celeiro-router"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -240,12 +240,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "cellar-runtime"
+name = "celeiro-runtime"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "cellar-router",
- "cellar-storage",
+ "celeiro-router",
+ "celeiro-storage",
  "libc",
  "serde_json",
  "tempfile",
@@ -254,12 +254,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "cellar-storage"
+name = "celeiro-storage"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytes",
- "cellar-azure",
+ "celeiro-azure",
  "clap",
  "futures",
  "object_store",
@@ -270,13 +270,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "cellar-sys"
+name = "celeiro-sys"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytes",
- "cellar-router",
- "cellar-storage",
+ "celeiro-router",
+ "celeiro-storage",
  "http-body-util",
  "hyper",
  "hyper-util",

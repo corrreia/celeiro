@@ -1,0 +1,22 @@
+[package]
+name = "celeiro-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "celeiro"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+arc-swap.workspace = true
+celeiro-router.workspace = true
+celeiro-runtime.workspace = true
+celeiro-storage.workspace = true
+celeiro-sys.workspace = true
+clap.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true

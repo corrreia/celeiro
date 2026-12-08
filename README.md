@@ -1,10 +1,10 @@
-# cellar
+# celeiro
 
 Self-hosted Cloudflare Workers: a Rust platform around the real
 [workerd](https://github.com/cloudflare/workerd) runtime, with all state in an
 external S3-compatible store (RustFS, MinIO, R2, AWS, ...).
 
-> **Experimental.** Cellar relies on workerd's cluster mode, which workerd
+> **Experimental.** Celeiro relies on workerd's cluster mode, which workerd
 > itself marks experimental (`--experimental`), and pins one workerd release
 > for that reason. Traffic between nodes on the cluster ports is
 > unencrypted and authenticated only by the shared cluster key: keep those
@@ -16,9 +16,9 @@ external S3-compatible store (RustFS, MinIO, R2, AWS, ...).
   rebuilt from S3 on start.
 - **workerd does the storage.** R2, KV, Durable Objects, D1, Queues and Cron
   are workerd's own (its cluster mode and bundled Workers), on the same bucket.
-  cellar adds deploys, hot reload, routing, its SYS API and stats.
+  celeiro adds deploys, hot reload, routing, its SYS API and stats.
 
-See [docs/architecture.md](docs/architecture.md) for what workerd does and what cellar adds.
+See [docs/architecture.md](docs/architecture.md) for what workerd does and what celeiro adds.
 
 ## Quick start
 
@@ -28,7 +28,7 @@ cp .env.example .env                  # point at your S3 (bucket must exist)
 set -a; . ./.env; set +a
 
 cargo run -- s3-check                 # verify the backend (incl. conditional writes)
-CELLAR_WORKERD_BIN=./bin/workerd cargo run -- serve
+CELEIRO_WORKERD_BIN=./bin/workerd cargo run -- serve
 
 cargo run -- deploy examples/hello/worker.js --name hello --host hello.localhost
 curl -H 'Host: hello.localhost' localhost:8080
@@ -40,14 +40,14 @@ Or with Docker: `docker compose up --build` (reads `.env`).
 
 ```sh
 # binaries built for Debian trixie glibc, taken from the Docker image
-docker build -t cellar:dev . && cid=$(docker create cellar:dev)
-mkdir -p dist && docker cp $cid:/usr/local/bin/cellar dist/ && docker cp $cid:/usr/local/bin/workerd dist/ && docker rm $cid
+docker build -t celeiro:dev . && cid=$(docker create celeiro:dev)
+mkdir -p dist && docker cp $cid:/usr/local/bin/celeiro dist/ && docker cp $cid:/usr/local/bin/workerd dist/ && docker rm $cid
 
 deploy/install-node.sh debian@node1 my-s3.env   # repeat per node; all identical
 ```
 
-`my-s3.env` holds the `CELLAR_S3_*` variables. The unit (`deploy/cellar.service`)
-runs as user `cellar`, listens on `:8080`, and is restarted by systemd (workerd
+`my-s3.env` holds the `CELEIRO_S3_*` variables. The unit (`deploy/celeiro.service`)
+runs as user `celeiro`, listens on `:8080`, and is restarted by systemd (workerd
 dies with it).
 
 Nodes also talk to each other on TCP **7400 and 7401** (workerd's cluster
@@ -57,19 +57,19 @@ encrypted: keep it on a private network. Optional settings:
 
 | variable | default | |
 |---|---|---|
-| `CELLAR_CLUSTER_ADVERTISE` | the address this node reaches S3 from | address peers use for this node |
-| `CELLAR_CLUSTER_PORT` | `7400` | first of the two cluster ports |
-| `CELLAR_CLUSTER_KEY` | generated into the bucket at `cluster/key` | shared secret, ≥32 bytes |
-| `CELLAR_CLUSTER_STOP_TIMEOUT` | `8` | seconds a stopping node gets to hand off its objects |
+| `CELEIRO_CLUSTER_ADVERTISE` | the address this node reaches S3 from | address peers use for this node |
+| `CELEIRO_CLUSTER_PORT` | `7400` | first of the two cluster ports |
+| `CELEIRO_CLUSTER_KEY` | generated into the bucket at `cluster/key` | shared secret, ≥32 bytes |
+| `CELEIRO_CLUSTER_STOP_TIMEOUT` | `8` | seconds a stopping node gets to hand off its objects |
 
-## SYS: cellar's own API, for system Workers
+## SYS: celeiro's own API, for system Workers
 
 The dashboard and metrics are ordinary Workers. What makes them special is a
 `sys` grant, which only the CLI (S3 credentials) can give:
 
 ```sh
-cellar deploy system/dash/worker.js    --name dash    --host dash.cellar.example.com    --sys admin
-cellar deploy system/metrics/worker.js --name metrics --host metrics.cellar.example.com --sys read
+celeiro deploy system/dash/worker.js    --name dash    --host dash.celeiro.example.com    --sys admin
+celeiro deploy system/metrics/worker.js --name metrics --host metrics.celeiro.example.com --sys read
 ```
 
 A granted Worker gets `env.SYS`, a native workerd wrapped binding:
@@ -89,9 +89,9 @@ const res = await env.SYS.fetch("/workers/demo/versions")
 ```
 
 Under the hood `env.SYS` is a workerd `wrapped` binding around a `service`
-binding to cellar's unix socket; every method is one plain HTTP/JSON request
+binding to celeiro's unix socket; every method is one plain HTTP/JSON request
 (`GET /workers`, `PUT /workers/<name>`, `POST /workers/<name>/rollback`,
-`GET /nodes`, … — see `crates/cellar-sys/src/api.rs`).
+`GET /nodes`, … — see `crates/celeiro-sys/src/api.rs`).
 
 - Workers without a grant have no `env.SYS`. A `read` grant is wired to a
   socket that refuses writes.
@@ -103,17 +103,17 @@ binding to cellar's unix socket; every method is one plain HTTP/JSON request
 - The dashboard has no login yet. Keep it on a trusted network.
 
 Metrics: point Prometheus/VictoriaMetrics at the `metrics` Worker
-(`deploy/victoriametrics-scrape.yml`). Series: `cellar_node_up`,
-`cellar_requests_total{node,worker,code}`, `cellar_request_duration_seconds`
-(histogram), `cellar_workerd_restarts_total`, `cellar_worker_info`, …
+(`deploy/victoriametrics-scrape.yml`). Series: `celeiro_node_up`,
+`celeiro_requests_total{node,worker,code}`, `celeiro_request_duration_seconds`
+(histogram), `celeiro_workerd_restarts_total`, `celeiro_worker_info`, …
 
 ## Azure Blob Storage
 
 workerd's cluster speaks S3 and Google Cloud Storage, not Azure. Set
-`CELLAR_AZURE_ACCOUNT`, `CELLAR_AZURE_CONTAINER` and `CELLAR_AZURE_KEY` (or
-`CELLAR_AZURE_SAS`) instead of the `CELLAR_S3_*` variables, and each cellar
-process runs a small S3 endpoint on loopback (`cellar-azure`) that answers
-with Azure's native calls; workerd and cellar both use it. Nothing about the
+`CELEIRO_AZURE_ACCOUNT`, `CELEIRO_AZURE_CONTAINER` and `CELEIRO_AZURE_KEY` (or
+`CELEIRO_AZURE_SAS`) instead of the `CELEIRO_S3_*` variables, and each celeiro
+process runs a small S3 endpoint on loopback (`celeiro-azure`) that answers
+with Azure's native calls; workerd and celeiro both use it. Nothing about the
 nodes changes: they stay identical and keep nothing.
 
 - Conditional writes, which leases and Durable Object leadership rest on, are
@@ -129,28 +129,28 @@ nodes changes: they stay identical and keep nothing.
   uploads to that key (Azure keeps one block list per blob); aborted uploads'
   blocks are collected by Azure within a week.
 
-Test locally with Azurite (`CELLAR_AZURE_ENDPOINT=http://127.0.0.1:10000/devstoreaccount1`,
-its well-known account `devstoreaccount1`); `cellar s3-check` verifies the
+Test locally with Azurite (`CELEIRO_AZURE_ENDPOINT=http://127.0.0.1:10000/devstoreaccount1`,
+its well-known account `devstoreaccount1`); `celeiro s3-check` verifies the
 conditional writes end to end.
 
 ## Commands
 
 | | |
 |---|---|
-| `cellar serve` | run a node: router on `:8080` + workerd, polls S3 for deploys |
-| `cellar deploy <script> --name N --host H... [bindings]` | upload a single ES module worker |
-| `cellar list [--label k=v]` / `cellar delete <name>` | manage workers |
-| `cellar s3-check` | conformance check of the S3 backend |
+| `celeiro serve` | run a node: router on `:8080` + workerd, polls S3 for deploys |
+| `celeiro deploy <script> --name N --host H... [bindings]` | upload a single ES module worker |
+| `celeiro list [--label k=v]` / `celeiro delete <name>` | manage workers |
+| `celeiro s3-check` | conformance check of the S3 backend |
 
 ## Names, hosts and labels
 
-Cellar has one flat namespace, like a single Cloudflare account: worker
+Celeiro has one flat namespace, like a single Cloudflare account: worker
 names, hostnames, and the names of KV namespaces, D1 databases, R2 buckets
 and queues are global. Two workers binding KV `main` share its data. A
-platform serving several users on top of cellar owns the naming: it deploys
+platform serving several users on top of celeiro owns the naming: it deploys
 each user's worker and resources under generated names (`w-7f3k9q2m`,
 `kv-9d1x…`, as Cloudflare does with ids), refuses `Class@worker` bindings to
-other users' workers, and never hands out `SYS`. Cellar gives it three
+other users' workers, and never hands out `SYS`. Celeiro gives it three
 guarantees:
 
 - **Hostnames have one owner.** A deploy or rollback claims each host in
@@ -163,13 +163,13 @@ guarantees:
   concurrent creates of one name, exactly one wins.
 - **Labels** (`--label owner=42`; `--label owner=` removes one; SYS:
   `"labels": {"owner": "42", "tier": null}`) are kept across deploys and
-  rollbacks, shown by `cellar list` and the dashboard, and filter
-  `cellar list --label k=v` and `GET /workers?label=k=v`.
+  rollbacks, shown by `celeiro list` and the dashboard, and filter
+  `celeiro list --label k=v` and `GET /workers?label=k=v`.
 
 ## Bindings
 
 ```sh
-cellar deploy worker.js --name app --host app.example.com \
+celeiro deploy worker.js --name app --host app.example.com \
   --r2 FILES=photos \                 # R2 bucket
   --kv CACHE=sessions \               # KV namespace
   --do ROOMS=ChatRoom \               # Durable Object class exported by this worker
@@ -211,12 +211,12 @@ Conformance suites: `examples/r2-test` and `examples/kv-test` (see headers).
 
 | crate | role |
 |---|---|
-| `cellar-cli` | the `cellar` binary |
-| `cellar-router` | public HTTP ingress: Host → workerd unix socket; request stats |
-| `cellar-runtime` | renders workerd's config, runs/swaps workerd generations in its cluster |
-| `cellar-storage` | S3 access, worker manifests, conformance checks |
-| `cellar-sys` | the SYS API and node heartbeats |
-| `cellar-azure` | S3 endpoint on loopback backed by Azure Blob Storage |
+| `celeiro-cli` | the `celeiro` binary |
+| `celeiro-router` | public HTTP ingress: Host → workerd unix socket; request stats |
+| `celeiro-runtime` | renders workerd's config, runs/swaps workerd generations in its cluster |
+| `celeiro-storage` | S3 access, worker manifests, conformance checks |
+| `celeiro-sys` | the SYS API and node heartbeats |
+| `celeiro-azure` | S3 endpoint on loopback backed by Azure Blob Storage |
 
 Bucket layout: `workers/<name>/manifest.json` (pointer),
 `workers/<name>/versions/<version>/` (code and manifest), `nodes/<node>.json`
