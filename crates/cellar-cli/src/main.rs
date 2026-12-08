@@ -8,7 +8,7 @@ use cellar_router::{RouteTable, SharedRoutes, Stats};
 use cellar_runtime::{ClusterConfig, DEFAULT_COMPATIBILITY_DATE, RuntimeConfig};
 use cellar_storage::{
     CondPut, D1Binding, DurableObjectBinding, KvNamespaceBinding, QueueBinding, QueueConsumer,
-    R2BucketBinding, S3Args, Store, SysAccess, WorkerManifest, validate_cron,
+    R2BucketBinding, S3Args, S3Target, Store, SysAccess, WorkerManifest, validate_cron,
     validate_worker_name,
 };
 use clap::{Parser, Subcommand};
@@ -132,7 +132,7 @@ struct ClusterArgs {
     cluster_stop_timeout: u64,
 }
 
-async fn cluster_config(s3: &S3Args, args: &ClusterArgs, store: &Store) -> Result<ClusterConfig> {
+async fn cluster_config(s3: &S3Target, args: &ClusterArgs, store: &Store) -> Result<ClusterConfig> {
     let key = match &args.cluster_key {
         Some(k) => k.clone(),
         None => {
@@ -153,7 +153,7 @@ async fn cluster_config(s3: &S3Args, args: &ClusterArgs, store: &Store) -> Resul
 
     let advertise_ip = match args.cluster_advertise {
         Some(ip) => ip,
-        None => local_ip_towards(s3.endpoint.as_deref()).await.context(
+        None => local_ip_towards(s3.upstream.as_deref()).await.context(
             "could not work out this node's address; set CELLAR_CLUSTER_ADVERTISE",
         )?,
     };
@@ -241,6 +241,7 @@ async fn main() -> Result<()> {
                 "invalid node name {node_name:?}: use letters, digits, '-', '_' and '.'"
             );
             let stats = Arc::new(Stats::default());
+            let s3 = s3.resolve().await?;
             let store = Store::connect(&s3)?;
             let routes: SharedRoutes =
                 Arc::new(arc_swap::ArcSwap::from_pointee(RouteTable::default()));
@@ -316,7 +317,7 @@ async fn main() -> Result<()> {
                 crons,
                 sys,
             };
-            Store::connect(&s3)?
+            Store::connect(&s3.resolve().await?)?
                 .deploy_worker(&manifest, code.into())
                 .await?;
             println!(
@@ -328,7 +329,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Cmd::List { s3 } => {
-            let workers = Store::connect(&s3)?.list_workers().await?;
+            let workers = Store::connect(&s3.resolve().await?)?.list_workers().await?;
             if workers.is_empty() {
                 println!("no workers deployed");
             }
@@ -367,12 +368,12 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Delete { s3, name } => {
-            Store::connect(&s3)?.delete_worker(&name).await?;
+            Store::connect(&s3.resolve().await?)?.delete_worker(&name).await?;
             println!("deleted {name}");
             Ok(())
         }
         Cmd::S3Check { s3 } => {
-            let results = cellar_storage::run_conformance(&Store::connect(&s3)?).await?;
+            let results = cellar_storage::run_conformance(&Store::connect(&s3.resolve().await?)?).await?;
             let mut failed = 0;
             for r in &results {
                 println!(

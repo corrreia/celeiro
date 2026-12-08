@@ -12,6 +12,7 @@ cellar-storage = { path = "crates/cellar-storage" }
 cellar-runtime = { path = "crates/cellar-runtime" }
 cellar-router = { path = "crates/cellar-router" }
 cellar-sys = { path = "crates/cellar-sys" }
+cellar-azure = { path = "crates/cellar-azure" }
 
 anyhow = "1"
 arc-swap = "1"

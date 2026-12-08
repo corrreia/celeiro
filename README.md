@@ -101,6 +101,32 @@ Metrics: point Prometheus/VictoriaMetrics at the `metrics` Worker
 `cellar_requests_total{node,worker,code}`, `cellar_request_duration_seconds`
 (histogram), `cellar_workerd_restarts_total`, `cellar_worker_info`, …
 
+## Azure Blob Storage
+
+workerd's cluster speaks S3 and Google Cloud Storage, not Azure. Set
+`CELLAR_AZURE_ACCOUNT`, `CELLAR_AZURE_CONTAINER` and `CELLAR_AZURE_KEY` (or
+`CELLAR_AZURE_SAS`) instead of the `CELLAR_S3_*` variables, and each cellar
+process runs a small S3 endpoint on loopback (`cellar-azure`) that answers
+with Azure's native calls; workerd and cellar both use it. Nothing about the
+nodes changes: they stay identical and keep nothing.
+
+- Conditional writes, which leases and Durable Object leadership rest on, are
+  Azure's own atomic `If-Match` / `If-None-Match: *` on Put Blob.
+- ETags are the content's MD5, as on S3 and R2; an `If-Match` on one is
+  checked against the blob and then pinned to its Azure ETag, so it stays
+  atomic. Multipart objects keep Azure's ETag.
+- Multipart uploads are block blobs (Put Block, Put Block List). The upload id
+  and block ids carry what the upload needs, so any node can add a part or
+  finish it.
+- Metadata names are hex-encoded, since Azure only takes C# identifiers.
+- Limits: a plain PUT or a finished upload to a key discards other unfinished
+  uploads to that key (Azure keeps one block list per blob); aborted uploads'
+  blocks are collected by Azure within a week.
+
+Test locally with Azurite (`CELLAR_AZURE_ENDPOINT=http://127.0.0.1:10000/devstoreaccount1`,
+its well-known account `devstoreaccount1`); `cellar s3-check` verifies the
+conditional writes end to end.
+
 ## Commands
 
 | | |
@@ -160,6 +186,7 @@ Conformance suites: `examples/r2-test` and `examples/kv-test` (see headers).
 | `cellar-runtime` | renders workerd's config, runs/swaps workerd generations in its cluster |
 | `cellar-storage` | S3 access, worker manifests, conformance checks |
 | `cellar-sys` | the SYS API and node heartbeats |
+| `cellar-azure` | S3 endpoint on loopback backed by Azure Blob Storage |
 
 Bucket layout: `workers/<name>/manifest.json` (pointer),
 `workers/<name>/versions/<version>/` (code and manifest), `nodes/<node>.json`
@@ -171,8 +198,9 @@ so a node never sees a manifest pointing at missing code.
 
 Works: deploy / redeploy / rollback / delete with zero-downtime reload,
 multiple nodes, workerd crash restart, R2, KV, Durable Objects, D1, Queues,
-Cron, SYS, metrics and dashboard Workers.
+Cron, SYS, metrics and dashboard Workers, on S3-compatible stores or Azure
+Blob Storage.
 
 Not yet: multi-module bundles, wrangler config, secrets and vars, WebSockets
-through the router, TLS, Workflows (workerd ships `/workerd/workflows.js`),
-Azure Blob (workerd's cluster speaks S3 and GCS only).
+through the router, TLS, Workflows (workerd ships `/workerd/workflows.js`), Azure Entra ID
+(managed identity) auth.

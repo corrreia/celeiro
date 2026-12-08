@@ -54,6 +54,7 @@ Queues and Cron on top. So cellar ships no storage code of its own.
 | SYS: cellar's own API (server, the `env.SYS` JS wrapper, read/admin grants) | `cellar-sys`, `cellar-runtime/src/sys.js` | Cloudflare has no such binding |
 | Node heartbeats and request stats | `cellar-router`, `cellar-sys` | workerd has no metrics of this kind |
 | Cluster settings: address, ports, key (generated into the bucket) | `cellar-cli` | — |
+| Azure Blob Storage: an S3 endpoint on loopback answered with Azure's native, atomic calls | `cellar-azure` | workerd's cluster speaks S3 and GCS only |
 | Packaging: Docker image, systemd unit | `Dockerfile`, `deploy/` | — |
 
 SYS is the one binding where cellar writes the JS API, because Cloudflare has

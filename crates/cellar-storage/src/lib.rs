@@ -20,14 +20,15 @@ use object_store::aws::{AmazonS3Builder, S3ConditionalPut};
 use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutPayload, UpdateVersion};
 
-/// Connection settings for the external S3-compatible store.
+/// Connection settings for the external store: S3-compatible, or Azure Blob
+/// through cellar's built-in S3 gateway (`CELLAR_AZURE_*`).
 #[derive(Debug, Clone, clap::Args)]
 pub struct S3Args {
     /// S3 endpoint URL, e.g. http://localhost:9000. Omit for AWS.
     #[arg(long = "s3-endpoint", env = "CELLAR_S3_ENDPOINT")]
     pub endpoint: Option<String>,
     #[arg(long = "s3-bucket", env = "CELLAR_S3_BUCKET")]
-    pub bucket: String,
+    pub bucket: Option<String>,
     #[arg(
         long = "s3-region",
         env = "CELLAR_S3_REGION",
@@ -35,16 +36,103 @@ pub struct S3Args {
     )]
     pub region: String,
     #[arg(long = "s3-access-key-id", env = "CELLAR_S3_ACCESS_KEY_ID")]
-    pub access_key_id: String,
+    pub access_key_id: Option<String>,
     #[arg(
         long = "s3-secret-access-key",
         env = "CELLAR_S3_SECRET_ACCESS_KEY",
         hide_env_values = true
     )]
-    pub secret_access_key: String,
+    pub secret_access_key: Option<String>,
     /// Key prefix inside the bucket, so several clusters can share one bucket.
     #[arg(long = "s3-prefix", env = "CELLAR_S3_PREFIX", default_value = "")]
     pub prefix: String,
+    #[command(flatten)]
+    pub azure: AzureArgs,
+}
+
+/// Azure Blob Storage instead of S3. Setting the account selects it.
+#[derive(Debug, Clone, clap::Args)]
+pub struct AzureArgs {
+    /// Storage account name.
+    #[arg(long, env = "CELLAR_AZURE_ACCOUNT")]
+    pub azure_account: Option<String>,
+    /// Container holding everything (must exist).
+    #[arg(long, env = "CELLAR_AZURE_CONTAINER")]
+    pub azure_container: Option<String>,
+    /// Blob endpoint; defaults to https://<account>.blob.core.windows.net.
+    #[arg(long, env = "CELLAR_AZURE_ENDPOINT")]
+    pub azure_endpoint: Option<String>,
+    /// Account key (base64).
+    #[arg(long, env = "CELLAR_AZURE_KEY", hide_env_values = true)]
+    pub azure_key: Option<String>,
+    /// SAS token, instead of a key. Needs read, add, create, write, delete
+    /// and list on the container.
+    #[arg(long, env = "CELLAR_AZURE_SAS", hide_env_values = true)]
+    pub azure_sas: Option<String>,
+}
+
+/// Where S3 requests go: the configured store, or the local Azure gateway.
+#[derive(Debug, Clone)]
+pub struct S3Target {
+    pub endpoint: Option<String>,
+    pub bucket: String,
+    pub region: String,
+    pub access_key_id: String,
+    pub secret_access_key: String,
+    pub prefix: String,
+    /// The storage service's own address (not the gateway's), to work out
+    /// which local address reaches it.
+    pub upstream: Option<String>,
+}
+
+impl S3Args {
+    /// Resolves the settings; for Azure, starts the S3 gateway in this process.
+    pub async fn resolve(&self) -> Result<S3Target> {
+        let az = &self.azure;
+        if let Some(account) = &az.azure_account {
+            let container = az
+                .azure_container
+                .clone()
+                .context("set CELLAR_AZURE_CONTAINER")?;
+            let cfg = cellar_azure::AzureConfig {
+                account: account.clone(),
+                container,
+                endpoint: az.azure_endpoint.clone(),
+                key: az.azure_key.clone(),
+                sas: az.azure_sas.clone(),
+            };
+            let upstream = Some(
+                cfg.endpoint
+                    .clone()
+                    .unwrap_or_else(|| format!("https://{account}.blob.core.windows.net")),
+            );
+            let gw = cellar_azure::start(cfg).await?;
+            return Ok(S3Target {
+                endpoint: Some(gw.endpoint),
+                bucket: gw.bucket,
+                region: "us-east-1".into(),
+                access_key_id: gw.key_id,
+                secret_access_key: gw.secret,
+                prefix: self.prefix.clone(),
+                upstream,
+            });
+        }
+        Ok(S3Target {
+            endpoint: self.endpoint.clone(),
+            bucket: self.bucket.clone().context("set CELLAR_S3_BUCKET (or CELLAR_AZURE_*)")?,
+            region: self.region.clone(),
+            access_key_id: self
+                .access_key_id
+                .clone()
+                .context("set CELLAR_S3_ACCESS_KEY_ID")?,
+            secret_access_key: self
+                .secret_access_key
+                .clone()
+                .context("set CELLAR_S3_SECRET_ACCESS_KEY")?,
+            prefix: self.prefix.clone(),
+            upstream: self.endpoint.clone(),
+        })
+    }
 }
 
 /// Outcome of a conditional write.
@@ -61,7 +149,7 @@ pub struct Store {
 }
 
 impl Store {
-    pub fn connect(args: &S3Args) -> Result<Self> {
+    pub fn connect(args: &S3Target) -> Result<Self> {
         let mut b = AmazonS3Builder::new()
             .with_bucket_name(&args.bucket)
             .with_region(&args.region)
