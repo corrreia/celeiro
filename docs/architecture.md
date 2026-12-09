@@ -128,3 +128,11 @@ speed is bounded by your S3.
 | Cache API | `cache` services; in a cluster, shared across instances |
 | Tracing / logs | `WORKERD_OTEL=1` writes OTLP to the bucket, or to a collector |
 | Static assets | `assets` services |
+
+## Bucket layout
+
+`workers/<name>/manifest.json` (pointer), `workers/<name>/versions/<version>/`
+(code and manifest), `hosts/<host>` (which worker owns a hostname),
+`nodes/<node>.json` (heartbeats), `cluster/key`, and `workerd/` (workerd's own
+state: leases, Durable Objects, R2 objects, KV blobs, alarms). Code is written
+before the manifest, so a node never sees a manifest pointing at missing code.
