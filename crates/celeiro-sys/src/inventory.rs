@@ -3,21 +3,41 @@
 //! Durable Object class. Objects are attributed with [`crate::ids`], the
 //! same derivation workerd uses, so nothing is asked of workerd.
 //!
-//! Listing is proportional to the number of objects in the bucket, so a
-//! result is reused for [`TTL`] by everyone on this node.
+//! Listing is proportional to the number of objects in the bucket (tens of
+//! thousands of keys take a minute or more on a slow store), and it competes
+//! with workerd's own listings of leases and alarms. So the cluster scans at
+//! most once per [`refresh`] (every minute while a scan is quick, less often
+//! as the bucket grows, so that scanning never takes more than about a tenth
+//! of the time): the node that finds the shared result stale
+//! claims the scan in the bucket, runs it in the background and stores the
+//! result at `cluster/inventory.json` for every node. Callers never wait for
+//! a scan; they get the last result, which says how old it is.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use celeiro_storage::{Store, WorkerManifest};
+use bytes::Bytes;
+use celeiro_storage::{CondPut, Store, WorkerManifest};
 use serde::Serialize;
 use tokio::sync::Mutex;
 
 use crate::heartbeat::now_ms;
 use crate::ids::{namespace_hash, object_id};
 
-pub const TTL: Duration = Duration::from_secs(60);
+/// How often the cluster lists the bucket, given how long the last listing
+/// took: ten times that, between one minute and fifteen.
+pub fn refresh(took_ms: u64) -> Duration {
+    Duration::from_millis(took_ms.saturating_mul(10))
+        .clamp(Duration::from_secs(60), Duration::from_secs(15 * 60))
+}
+/// How long a node reuses the shared result before reading it again.
+const LOCAL_TTL: Duration = Duration::from_secs(20);
+/// A claim older than this belongs to a node that died mid-scan.
+const CLAIM_STALE: Duration = Duration::from_secs(30 * 60);
+const SHARED: &str = "cluster/inventory.json";
+const CLAIM: &str = "cluster/inventory.scanning";
 /// workerd's bundled queue Worker spreads a queue over this many shards, `<queue>#<n>`.
 const QUEUE_SHARDS: u32 = 1024;
 const DO_PREFIX: &str = "workerd/v1/do/";
@@ -78,18 +98,80 @@ pub async fn get(store: &Store) -> Result<serde_json::Value> {
     static CACHE: Mutex<Option<(Instant, serde_json::Value)>> = Mutex::const_new(None);
     let mut cache = CACHE.lock().await;
     if let Some((at, v)) = cache.as_ref()
-        && at.elapsed() < TTL
+        && at.elapsed() < LOCAL_TTL
     {
         return Ok(v.clone());
     }
-    let started = Instant::now();
-    let workers = store.list_workers().await?;
-    let keys = store.list_sizes("").await?;
-    let mut inv = scan(&workers, &keys);
-    inv.took_ms = started.elapsed().as_millis() as u64;
-    let v = serde_json::to_value(&inv)?;
+    let shared = match store.get(SHARED).await? {
+        Some(b) => serde_json::from_slice::<serde_json::Value>(&b).ok(),
+        None => None,
+    };
+    let stale = shared.as_ref().is_none_or(|v| {
+        let age = now_ms().saturating_sub(v["scanned_ms"].as_u64().unwrap_or(0));
+        age > refresh(v["took_ms"].as_u64().unwrap_or(0)).as_millis() as u64
+    });
+    if stale {
+        claim_scan(store).await;
+    }
+    let Some(v) = shared else {
+        anyhow::bail!("the bucket has not been scanned yet; a scan is running");
+    };
     *cache = Some((Instant::now(), v.clone()));
     Ok(v)
+}
+
+/// Starts a scan in the background unless one runs, here or on another node.
+async fn claim_scan(store: &Store) {
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    if RUNNING.load(Ordering::Acquire) {
+        return;
+    }
+    let claim = Bytes::from(now_ms().to_string());
+    let claimed = match store.put_if_absent(CLAIM, claim.clone()).await {
+        Ok(CondPut::Written { .. }) => true,
+        Ok(CondPut::PreconditionFailed) => {
+            // Someone is scanning, or died while scanning.
+            let since = store
+                .get(CLAIM)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|b| std::str::from_utf8(&b).ok()?.parse::<u64>().ok());
+            let stale =
+                since.is_none_or(|t| now_ms().saturating_sub(t) > CLAIM_STALE.as_millis() as u64);
+            stale && store.put(CLAIM, claim).await.is_ok()
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "claiming the inventory scan failed");
+            false
+        }
+    };
+    if !claimed || RUNNING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let store = store.clone();
+    tokio::spawn(async move {
+        let result = async {
+            let started = Instant::now();
+            let workers = store.list_workers().await?;
+            let keys = store.list_sizes("").await?;
+            let mut inv = scan(&workers, &keys);
+            inv.took_ms = started.elapsed().as_millis() as u64;
+            store.put(SHARED, serde_json::to_vec(&inv)?.into()).await?;
+            tracing::info!(
+                keys = keys.len(),
+                took_ms = inv.took_ms,
+                "bucket inventory scanned"
+            );
+            anyhow::Ok(())
+        }
+        .await;
+        if let Err(e) = result {
+            tracing::warn!(error = %e, "inventory scan failed");
+        }
+        let _ = store.delete(CLAIM).await;
+        RUNNING.store(false, Ordering::Release);
+    });
 }
 
 /// What a Durable Object namespace holds, by object id.
@@ -251,7 +333,10 @@ pub fn scan(workers: &[WorkerManifest], keys: &[(String, u64)]) -> Inventory {
             "kv_blobs"
         } else if key.starts_with("workerd/") {
             "cluster"
-        } else if ["nodes/", "hosts/", "cluster/"].iter().any(|p| key.starts_with(p)) {
+        } else if ["nodes/", "hosts/", "cluster/"]
+            .iter()
+            .any(|p| key.starts_with(p))
+        {
             "celeiro"
         } else {
             // Not this cluster's: another prefix sharing the bucket, or stray files.
@@ -352,6 +437,13 @@ mod tests {
             .unwrap()
             .extend(json.as_object().unwrap().clone());
         serde_json::from_value(base).unwrap()
+    }
+
+    #[test]
+    fn scans_less_often_as_scans_get_slower() {
+        assert_eq!(refresh(2_000), Duration::from_secs(60));
+        assert_eq!(refresh(30_000), Duration::from_secs(300));
+        assert_eq!(refresh(400_000), Duration::from_secs(900));
     }
 
     #[test]
