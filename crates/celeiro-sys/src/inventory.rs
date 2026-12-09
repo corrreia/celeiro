@@ -34,8 +34,12 @@ pub fn refresh(took_ms: u64) -> Duration {
 }
 /// How long a node reuses the shared result before reading it again.
 const LOCAL_TTL: Duration = Duration::from_secs(20);
-/// A claim older than this belongs to a node that died mid-scan.
-const CLAIM_STALE: Duration = Duration::from_secs(30 * 60);
+/// A claim older than this belongs to a node that stopped mid-scan (a
+/// restart, a crash): three times the last scan, between two minutes and
+/// thirty.
+fn claim_stale(took_ms: u64) -> Duration {
+    Duration::from_millis(took_ms.saturating_mul(3)).clamp(Duration::from_secs(120), Duration::from_secs(30 * 60))
+}
 const SHARED: &str = "cluster/inventory.json";
 const CLAIM: &str = "cluster/inventory.scanning";
 /// workerd's bundled queue Worker spreads a queue over this many shards, `<queue>#<n>`.
@@ -111,7 +115,8 @@ pub async fn get(store: &Store) -> Result<serde_json::Value> {
         age > refresh(v["took_ms"].as_u64().unwrap_or(0)).as_millis() as u64
     });
     if stale {
-        claim_scan(store).await;
+        let took_ms = shared.as_ref().and_then(|v| v["took_ms"].as_u64()).unwrap_or(0);
+        claim_scan(store, claim_stale(took_ms)).await;
     }
     let Some(v) = shared else {
         anyhow::bail!("the bucket has not been scanned yet; a scan is running");
@@ -121,7 +126,7 @@ pub async fn get(store: &Store) -> Result<serde_json::Value> {
 }
 
 /// Starts a scan in the background unless one runs, here or on another node.
-async fn claim_scan(store: &Store) {
+async fn claim_scan(store: &Store, stale_after: Duration) {
     static RUNNING: AtomicBool = AtomicBool::new(false);
     if RUNNING.load(Ordering::Acquire) {
         return;
@@ -138,7 +143,7 @@ async fn claim_scan(store: &Store) {
                 .flatten()
                 .and_then(|b| std::str::from_utf8(&b).ok()?.parse::<u64>().ok());
             let stale =
-                since.is_none_or(|t| now_ms().saturating_sub(t) > CLAIM_STALE.as_millis() as u64);
+                since.is_none_or(|t| now_ms().saturating_sub(t) > stale_after.as_millis() as u64);
             stale && store.put(CLAIM, claim).await.is_ok()
         }
         Err(e) => {
@@ -444,6 +449,8 @@ mod tests {
         assert_eq!(refresh(2_000), Duration::from_secs(60));
         assert_eq!(refresh(30_000), Duration::from_secs(300));
         assert_eq!(refresh(400_000), Duration::from_secs(900));
+        assert_eq!(claim_stale(0), Duration::from_secs(120));
+        assert_eq!(claim_stale(89_000), Duration::from_secs(267));
     }
 
     #[test]
