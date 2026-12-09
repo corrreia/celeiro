@@ -13,9 +13,10 @@ ExecStart=/usr/local/bin/celeiro serve
 Restart=always
 RestartSec=500ms
 StateDirectory=celeiro
-# SIGTERM: celeiro stops workerd and exits cleanly.
+# SIGTERM: /healthz answers 503 for CELEIRO_DRAIN_SECONDS (5), then celeiro
+# stops workerd, which hands its Durable Objects over (up to 8 + 4 s).
 KillMode=mixed
-TimeoutStopSec=20
+TimeoutStopSec=30
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true

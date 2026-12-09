@@ -133,6 +133,9 @@ pub async fn run(
                 continue;
             }
         };
+        stats
+            .workers_deployed
+            .store(workers.len() as u64, Ordering::Relaxed);
         let fp = fingerprint(&workers);
 
         // Nothing to serve: the router may open.
@@ -150,6 +153,7 @@ pub async fn run(
             tracing::info!("no workers deployed");
             routes.store(Arc::new(RouteTable::default()));
             stats.workers_loaded.store(0, Ordering::Relaxed);
+            stats.live_port.store(0, Ordering::Relaxed);
             if let Some(old) = current.take() {
                 retiring.push(retire(old, cfg.cluster.stop_timeout));
             }
@@ -177,6 +181,7 @@ pub async fn run(
                 );
                 routes.store(Arc::new(table));
                 stats.generation.store(counter, Ordering::Relaxed);
+                stats.live_port.store(u64::from(port), Ordering::Relaxed);
                 stats
                     .workers_loaded
                     .store(workers.len() as u64, Ordering::Relaxed);
@@ -338,7 +343,7 @@ async fn start_generation(
 }
 
 /// `GET /ready` on the cluster port: 200 once the instance holds its lease.
-async fn cluster_ready(addr: SocketAddr) -> bool {
+pub async fn cluster_ready(addr: SocketAddr) -> bool {
     let probe = async {
         let mut s = TcpStream::connect(addr).await?;
         s.write_all(b"GET /ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")

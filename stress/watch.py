@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Print each node's state from the metrics Worker: watch.py URL [SECONDS].
+"""Print each node's state from /metrics: watch.py URL [SECONDS].
 
-URL is the metrics Worker, e.g. http://metrics.celeiro.example.com/metrics.
+URL is any node's ops port, e.g. http://ops.celeiro.example.com:8081/metrics.
 With SECONDS, repeats every SECONDS until stopped.
 """
 import collections

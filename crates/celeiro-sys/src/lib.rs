@@ -8,10 +8,10 @@
 mod api;
 mod heartbeat;
 pub mod ids;
-mod inventory;
+pub mod inventory;
 mod process;
 pub mod telemetry;
 
 pub use api::serve;
-pub use heartbeat::{NodeReport, heartbeat};
+pub use heartbeat::{NodeReport, heartbeat, node_key, now_ms};
 pub use telemetry::Telemetry;

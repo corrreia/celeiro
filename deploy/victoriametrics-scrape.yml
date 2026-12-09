@@ -1,9 +1,12 @@
 # Add under scrape_configs: in a Prometheus / VictoriaMetrics config.
-# One target for the whole cluster: the `metrics` Worker builds the answer
-# from every node's heartbeat in S3, so any node returns the same thing.
-# Series carry their own `node` and `worker` labels (keep them: honor_labels).
+# One target for the whole cluster: every node answers /metrics on its ops
+# port (CELEIRO_OPS_LISTEN, :8081) with the same text, built from every
+# node's heartbeat in the bucket. So scrape one address, a load balancer in
+# front of the ops ports, not each node: each series would come once per node.
+# Series carry their own `node` label (keep it: honor_labels).
   - job_name: celeiro
     scrape_interval: 15s
     honor_labels: true
+    metrics_path: /metrics
     static_configs:
-      - targets: ["metrics.celeiro.example.com:8080"]
+      - targets: ["ops.celeiro.example.com:8081"]

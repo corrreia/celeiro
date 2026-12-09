@@ -1,11 +1,10 @@
 # SYS: celeiro's own API, for system Workers
 
-The dashboard and metrics are ordinary Workers. What makes them special is a
+The dashboard is an ordinary Worker. What makes them special is a
 `sys` grant, which only the CLI (S3 credentials) can give:
 
 ```sh
-celeiro deploy system/dash/worker.js    --name dash    --host dash.celeiro.example.com    --sys admin
-celeiro deploy system/metrics/worker.js --name metrics --host metrics.celeiro.example.com --sys read
+celeiro deploy system/dash/worker.js --name dash --host dash.celeiro.example.com --sys admin
 ```
 
 A granted Worker gets `env.SYS`, a native workerd wrapped binding:
@@ -35,6 +34,6 @@ binding to celeiro's unix socket; every method is one plain HTTP/JSON request
 - Deploys made through SYS keep the target Worker's existing grant and can
   never add one, so an admin Worker can't mint new admin Workers.
 - Each node writes `nodes/<node>.json` (health + per-Worker request counts
-  and latency histogram) every 10 s. That's what `nodes.list()`, the metrics
-  Worker and the dashboard read: no node talks to another.
+  and latency histogram) every 10 s. That's what `nodes.list()`, `/metrics`
+  and the dashboard read: no node talks to another.
 - The dashboard has no login yet. Keep it on a trusted network.

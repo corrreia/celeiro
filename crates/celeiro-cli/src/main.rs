@@ -33,6 +33,14 @@ enum Cmd {
         s3: S3Args,
         #[arg(long, env = "CELEIRO_LISTEN", default_value = "0.0.0.0:8080")]
         listen: SocketAddr,
+        /// /healthz (this node) and /metrics (the whole cluster), for load
+        /// balancers and Prometheus. Keep it off the public internet.
+        #[arg(long, env = "CELEIRO_OPS_LISTEN", default_value = "0.0.0.0:8081")]
+        ops_listen: SocketAddr,
+        /// Seconds between a stop signal and the stop itself, while /healthz
+        /// answers 503 so load balancers stop sending requests. 0 to skip.
+        #[arg(long, env = "CELEIRO_DRAIN_SECONDS", default_value_t = 5)]
+        drain_seconds: u64,
         /// Local scratch space. Disposable: rebuilt from S3 on start.
         #[arg(long, env = "CELEIRO_DATA_DIR", default_value = ".celeiro")]
         data_dir: PathBuf,
@@ -48,7 +56,7 @@ enum Cmd {
         #[arg(long, env = "CELEIRO_HEARTBEAT_INTERVAL", default_value_t = 10)]
         heartbeat_interval: u64,
         /// Count invocations and binding calls (KV, R2, D1, queues, Durable
-        /// Objects) from workerd's traces, for the metrics worker.
+        /// Objects) from workerd's traces, for /metrics.
         #[arg(long, env = "CELEIRO_TELEMETRY", default_value_t = true, action = clap::ArgAction::Set)]
         telemetry: bool,
         #[command(flatten)]
@@ -239,6 +247,8 @@ async fn main() -> Result<()> {
         Cmd::Serve {
             s3,
             listen,
+            ops_listen,
+            drain_seconds,
             data_dir,
             workerd_bin,
             poll_interval,
@@ -286,14 +296,29 @@ async fn main() -> Result<()> {
             };
             // The runtime outlives the signal: it stops workerd gracefully,
             // handing Durable Objects to peers, and only then returns.
-            let shutdown = async {
-                shutdown_signal().await;
-                tracing::info!("shutting down");
+            let draining = Arc::new(celeiro_ops::Draining::default());
+            let shutdown = {
+                let (draining, stats) = (draining.clone(), stats.clone());
+                async move {
+                    shutdown_signal().await;
+                    draining.start();
+                    stats.set_health(celeiro_router::Health::Draining);
+                    if drain_seconds > 0 {
+                        tracing::info!(seconds = drain_seconds, "draining: /healthz answers 503");
+                        tokio::select! {
+                            _ = tokio::time::sleep(Duration::from_secs(drain_seconds)) => {}
+                            _ = shutdown_signal() => tracing::info!("second signal: not waiting"),
+                        }
+                    }
+                    tracing::info!("shutting down");
+                }
             };
             let (ready_tx, ready_rx) = tokio::sync::watch::channel(false);
             tokio::select! {
                 r = celeiro_runtime::run(cfg, store.clone(), routes.clone(), stats.clone(), ready_tx, shutdown) => r,
-                r = celeiro_router::serve(listen, routes, node_name.clone(), stats.clone(), ready_rx) => r,
+                r = celeiro_router::serve(listen, routes, node_name.clone(), stats.clone(), ready_rx.clone()) => r,
+                r = celeiro_ops::watch_health(stats.clone(), draining, ready_rx) => r,
+                r = celeiro_ops::serve(ops_listen, store.clone(), stats.clone(), node_name.clone()) => r,
                 r = celeiro_sys::serve(&sys_read_socket, store.clone(), false) => r,
                 r = celeiro_sys::serve(&sys_admin_socket, store.clone(), true) => r,
                 r = celeiro_sys::heartbeat(store, stats, collector.clone(), node_name, Duration::from_secs(heartbeat_interval.max(1))) => r,

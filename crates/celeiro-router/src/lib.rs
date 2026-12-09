@@ -3,7 +3,7 @@
 //! workerd socket serving it.
 
 pub mod stats;
-pub use stats::{LATENCY_BUCKETS_MS, Stats, WorkerStats};
+pub use stats::{Health, LATENCY_BUCKETS_MS, Stats, WorkerStats};
 
 use std::collections::HashMap;
 use std::net::SocketAddr;

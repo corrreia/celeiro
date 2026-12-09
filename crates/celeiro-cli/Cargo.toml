@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 arc-swap.workspace = true
+celeiro-ops.workspace = true
 celeiro-router.workspace = true
 celeiro-runtime.workspace = true
 celeiro-storage.workspace = true

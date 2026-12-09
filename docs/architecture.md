@@ -68,7 +68,6 @@ Nothing about these is special except a `--sys` grant.
 | Worker | Uses |
 |---|---|
 | `system/dash` | `env.SYS` (admin): dashboard, versions, rollback |
-| `system/metrics` | `env.SYS` (read): Prometheus text for the whole cluster |
 | `examples/demo` | a Durable Object, D1, R2, KV, a queue and a cron trigger |
 
 ## Generations and the cluster

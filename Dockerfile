@@ -24,6 +24,6 @@ WORKDIR /var/lib/celeiro
 ENV CELEIRO_LISTEN=0.0.0.0:8080 \
     CELEIRO_DATA_DIR=/var/lib/celeiro \
     CELEIRO_WORKERD_BIN=/usr/local/bin/workerd
-EXPOSE 8080
+EXPOSE 8080 8081
 ENTRYPOINT ["celeiro"]
 CMD ["serve"]

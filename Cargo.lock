@@ -213,6 +213,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "arc-swap",
+ "celeiro-ops",
  "celeiro-router",
  "celeiro-runtime",
  "celeiro-storage",
@@ -222,6 +223,25 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+]
+
+[[package]]
+name = "celeiro-ops"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "celeiro-router",
+ "celeiro-runtime",
+ "celeiro-storage",
+ "celeiro-sys",
+ "futures",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

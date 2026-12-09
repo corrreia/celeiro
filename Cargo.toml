@@ -13,6 +13,7 @@ celeiro-runtime = { path = "crates/celeiro-runtime" }
 celeiro-router = { path = "crates/celeiro-router" }
 celeiro-sys = { path = "crates/celeiro-sys" }
 celeiro-azure = { path = "crates/celeiro-azure" }
+celeiro-ops = { path = "crates/celeiro-ops" }
 
 anyhow = "1"
 arc-swap = "1"

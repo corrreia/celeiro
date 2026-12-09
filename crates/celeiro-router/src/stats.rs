@@ -51,6 +51,45 @@ pub struct Stats {
     pub workerd_restarts: AtomicU64,
     pub workers_loaded: AtomicU64,
     pub generation_failures: AtomicU64,
+    /// Workers in the bucket at the last poll, loaded or not.
+    pub workers_deployed: AtomicU64,
+    /// Cluster port of the live workerd; 0 while there is none.
+    pub live_port: AtomicU64,
+    /// This node's [`Health`], as a number.
+    pub health: AtomicU64,
+}
+
+/// Whether this node should get traffic, as `/healthz` and the heartbeat say it.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Health {
+    /// The first generation is not decided yet.
+    #[default]
+    Starting,
+    /// workerd serves and holds its cluster lease.
+    Ready,
+    /// Nothing is deployed, so there is nothing to serve, and nothing wrong.
+    Empty,
+    /// Workers are deployed but no workerd answers: it crashed, lost its
+    /// lease, or its generation failed to start.
+    Unavailable,
+    /// The node is stopping and asks to get no new traffic.
+    Draining,
+}
+
+impl Health {
+    const ALL: [Health; 5] = [
+        Health::Starting,
+        Health::Ready,
+        Health::Empty,
+        Health::Unavailable,
+        Health::Draining,
+    ];
+
+    /// Whether a load balancer should send this node requests.
+    pub fn serving(self) -> bool {
+        matches!(self, Health::Ready | Health::Empty)
+    }
 }
 
 impl Stats {
@@ -71,6 +110,18 @@ impl Stats {
 
     pub fn get(a: &AtomicU64) -> u64 {
         a.load(Ordering::Relaxed)
+    }
+
+    pub fn health(&self) -> Health {
+        Health::ALL
+            .get(Self::get(&self.health) as usize)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub fn set_health(&self, h: Health) {
+        let i = Health::ALL.iter().position(|x| *x == h).unwrap_or(0);
+        self.health.store(i as u64, Ordering::Relaxed);
     }
 }
 

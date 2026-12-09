@@ -1,8 +1,16 @@
 # Metrics
 
-Point Prometheus or VictoriaMetrics at the `metrics` Worker
-(`deploy/victoriametrics-scrape.yml`). Any node answers for the whole
-cluster. It describes the platform as a whole: how much is deployed, how
+Every node serves `/metrics` on its ops port (`CELEIRO_OPS_LISTEN`,
+`:8081`), next to `/healthz`. The answer is the whole cluster, the same on
+every node: it is built from every node's heartbeat in the bucket
+(`nodes/<node>.json`, every 10 s), the manifests and the bucket inventory,
+not from the node that answers. So point Prometheus or VictoriaMetrics at one
+address, a load balancer in front of the ops ports
+(`deploy/victoriametrics-scrape.yml`), not at every node: each series would
+come once per node. A node that stops writing heartbeats shows
+`celeiro_node_up 0`; its counters drop out. Renders are cached 5 s.
+
+It describes the platform as a whole: how much is deployed, how
 busy and how fast it is, and how much it stores. Per-node series carry
 `node`; sum it away for cluster totals. Other labels are small fixed sets
 (`op`, `handler`, `code`, `access`, `kind`), never a worker, database or
@@ -11,7 +19,7 @@ bucket, so the number of series doesn't grow with what you deploy.
 | Where it comes from | Series |
 |---|---|
 | Manifests | `celeiro_resources{kind}` (workers, D1 databases, KV namespaces, R2 buckets, queues, crons, Durable Object classes, Workflows, rate limits) |
-| Each node | `celeiro_node_up`, `celeiro_node_generation`, `celeiro_process_cpu_seconds_total{process=celeiro\|workerd}`, `celeiro_process_resident_memory_bytes`, `celeiro_machine_*` |
+| Each node | `celeiro_node_up`, `celeiro_node_serving`, `celeiro_node_health{state}` (what its `/healthz` says), `celeiro_node_generation`, `celeiro_process_cpu_seconds_total{process=celeiro\|workerd}`, `celeiro_process_resident_memory_bytes`, `celeiro_machine_*` |
 | The router | `celeiro_requests_total{code}`, `celeiro_request_duration_seconds`, all workers together |
 | workerd's traces | `celeiro_invocations_total{handler,system}`, `celeiro_kv_operations_total{op,access,cache}`, `celeiro_r2_operations_total{op,access}`, `celeiro_r2_bytes_total{direction}`, `celeiro_d1_calls_total{op}`, `celeiro_d1_queries_total{method}`, `celeiro_d1_rows_read_total`, `celeiro_d1_rows_written_total`, `celeiro_d1_size_bytes`, `celeiro_queue_sends_total`, `celeiro_queue_batches_total`, `celeiro_queue_messages_delivered_total`, `celeiro_cron_runs_total`, `celeiro_do_storage_operations_total{op,access,system}`, `celeiro_do_active_objects{system}`, `celeiro_subrequests_total`, each with `_errors_total` and a `_duration_seconds` histogram. `access` is `read` or `write` (`sql` for `ctx.storage.sql`) |
 | A listing of the bucket (every 60 s at most) | `celeiro_storage_bytes{area}`, `celeiro_resource_storage_bytes{kind}`, `celeiro_r2_objects`, `celeiro_do_objects`, `celeiro_workflow_instances`, `celeiro_queue_shards`, `celeiro_storage_orphaned_bytes` |
@@ -20,8 +28,8 @@ For figures per worker, database or bucket (per customer, say), write a
 metrics Worker of your own with `--sys read`: `env.SYS.nodes.list()` returns
 each node's heartbeat with its trace counts by worker, binding and Durable
 Object, `env.SYS.inventory()` the bucket's usage by database, bucket and
-class, and `env.SYS.workers.list()` the manifests. `system/metrics/worker.js`
-is a starting point.
+class, and `env.SYS.workers.list()` the manifests. The built-in renderer,
+`crates/celeiro-ops/src/metrics.rs`, shows what each field means.
 
 The trace counts use workerd's own OpenTelemetry export: celeiro sets
 `tracing.otlp` to a unix socket it serves and counts the spans (one per

@@ -14,7 +14,7 @@ async function api(req, env, url) {
   const parts = url.pathname.split("/").filter(Boolean).slice(1); // drop "api"
   if (req.method === "GET" && parts[0] === "state") {
     const [nodes, workers] = await Promise.all([env.SYS.nodes.list(), env.SYS.workers.list()]);
-    // Trace counters are for the metrics worker; the page polls often.
+    // Trace counters are for /metrics; the page polls often.
     for (const n of nodes) delete n.telemetry;
     return json({ now: Date.now(), nodes, workers });
   }

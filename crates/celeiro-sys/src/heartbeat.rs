@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use celeiro_router::{Stats, WorkerStats};
+use celeiro_router::{Health, Stats, WorkerStats};
 
 use crate::process::{ProcessReport, ProcessSampler};
 use crate::telemetry::{Telemetry, TelemetryReport};
@@ -20,6 +20,9 @@ pub struct NodeReport {
     /// Seconds between heartbeats, so readers can judge staleness.
     pub interval_s: u64,
     pub generation: u64,
+    /// Whether the node should get traffic (what its `/healthz` says).
+    #[serde(default)]
+    pub health: Health,
     pub workers_loaded: u64,
     pub workerd_restarts: u64,
     pub generation_failures: u64,
@@ -63,6 +66,7 @@ pub async fn heartbeat(
             updated_ms: now_ms(),
             interval_s: interval.as_secs(),
             generation: Stats::get(&stats.generation),
+            health: stats.health(),
             workers_loaded: Stats::get(&stats.workers_loaded),
             workerd_restarts: Stats::get(&stats.workerd_restarts),
             generation_failures: Stats::get(&stats.generation_failures),

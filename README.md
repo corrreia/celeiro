@@ -118,15 +118,25 @@ mkdir -p dist && docker cp $cid:/usr/local/bin/celeiro dist/ && docker cp $cid:/
 deploy/install-node.sh debian@node1 my-s3.env   # repeat per node; all identical
 ```
 
-`my-s3.env` holds the `CELEIRO_S3_*` variables. The unit
-(`deploy/celeiro.service`) runs as user `celeiro`, listens on `:8080`, and is
-restarted by systemd (workerd dies with it).
+`my-s3.env` holds the `CELEIRO_S3_*` variables (`.env.example` lists every
+variable). The unit (`deploy/celeiro.service`) runs as user `celeiro`,
+listens on `:8080` and `:8081`, and is restarted by systemd (workerd dies
+with it).
+
+Each node also has an ops port, `:8081`, for load balancers and Prometheus:
+
+- `GET /healthz`: 200 while this node should get requests, 503 while it
+  starts, while no workerd answers (crashed, lost its lease) and while it
+  stops. On a stop signal it answers 503 for `CELEIRO_DRAIN_SECONDS` (5)
+  before stopping, so the load balancer moves away first.
+- `GET /metrics`: the whole cluster, the same on every node
+  ([docs/metrics.md](docs/metrics.md)). Scrape one address, not every node.
 
 What a node needs:
 
 | | |
 |---|---|
-| Inbound | `:8080` from the load balancer; TCP 7400 and 7401 from the other nodes |
+| Inbound | `:8080` from the load balancer; `:8081` from the load balancer and Prometheus; TCP 7400 and 7401 from the other nodes |
 | Outbound | the store; the internet for Workers' `fetch()` (workerd refuses private addresses) |
 | Disk | fast and local; contents are disposable |
 
@@ -136,6 +146,8 @@ What a node needs:
 | `CELEIRO_CLUSTER_PORT` | `7400` | first of the two cluster ports |
 | `CELEIRO_CLUSTER_KEY` | generated into the bucket at `cluster/key` | shared secret, ≥32 bytes |
 | `CELEIRO_CLUSTER_STOP_TIMEOUT` | `8` | seconds a stopping node gets to hand off its objects |
+| `CELEIRO_OPS_LISTEN` | `0.0.0.0:8081` | `/healthz` and `/metrics` |
+| `CELEIRO_DRAIN_SECONDS` | `5` | seconds `/healthz` answers 503 before a stop |
 
 ## Bindings
 
@@ -184,7 +196,7 @@ Conformance suites: `examples/r2-test` and `examples/kv-test` (see headers).
 
 | | |
 |---|---|
-| `celeiro serve` | run a node: router on `:8080` + workerd, polls the bucket for deploys |
+| `celeiro serve` | run a node: router on `:8080`, ops on `:8081`, workerd; polls the bucket for deploys |
 | `celeiro deploy <script> --name N --host H... [bindings]` | upload a single ES module worker |
 | `celeiro list [--label k=v]` / `celeiro delete <name>` | manage workers |
 | `celeiro s3-check` | conformance check of the store |
@@ -192,8 +204,8 @@ Conformance suites: `examples/r2-test` and `examples/kv-test` (see headers).
 ## More
 
 - [Architecture](docs/architecture.md): what workerd does and what celeiro adds
-- [SYS](docs/sys.md): celeiro's API for system Workers (the dashboard, metrics)
-- [Metrics](docs/metrics.md): what the metrics Worker exports, and its costs
+- [SYS](docs/sys.md): celeiro's API for system Workers (the dashboard)
+- [Metrics](docs/metrics.md): what `/metrics` exports, and its costs
 - [Azure Blob Storage](docs/azure.md): running on Azure instead of S3
 - [Names, hosts and labels](docs/naming.md): for platforms serving several users
 - `stress/`: a load test with hundreds of apps using every binding
@@ -205,13 +217,15 @@ Conformance suites: `examples/r2-test` and `examples/kv-test` (see headers).
 | `celeiro-runtime` | renders workerd's config, runs/swaps workerd generations in its cluster |
 | `celeiro-storage` | S3 access, worker manifests, conformance checks |
 | `celeiro-sys` | the SYS API, node heartbeats, the trace collector and the bucket inventory |
+| `celeiro-ops` | the ops port: `/healthz` and `/metrics` |
 | `celeiro-azure` | S3 endpoint on loopback backed by Azure Blob Storage |
 
 ## Status
 
 Works: deploy / redeploy / rollback / delete with hot reload,
 multiple nodes, workerd crash restart, R2, KV, Durable Objects, D1, Queues,
-Cron, Workflows, rate limits, SYS, metrics and dashboard Workers, on
+Cron, Workflows, rate limits, SYS, a dashboard Worker, health checks and
+Prometheus metrics, on
 S3-compatible stores or Azure Blob Storage.
 
 Not yet: multi-module bundles, wrangler config, secrets and vars, WebSockets
