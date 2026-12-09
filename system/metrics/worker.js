@@ -1,5 +1,6 @@
 // celeiro metrics: a plain Worker that turns every node's heartbeat and the
-// bucket inventory (via env.SYS) into Prometheus text. Scrape any node: the
+// bucket inventory (via env.SYS) into Prometheus text, for the platform as a
+// whole: how busy, how fast and how big celeiro is. Scrape any node: the
 // answer is the same, since it is built from S3, not from the node that
 // serves it. Every per-node series carries `node`; sum it away for the
 // cluster.
@@ -7,15 +8,19 @@
 //   celeiro deploy system/metrics/worker.js --name metrics \
 //     --host metrics.celeiro.example.com --sys read
 //
+// Labels are `node` and small fixed sets (op, handler, code, access, ...),
+// never a worker, database, bucket or class: series stay few however much is
+// deployed. The heartbeats this reads (env.SYS.nodes.list()) keep the detail
+// per worker and binding, for a metrics Worker of your own.
+//
 // Families:
-//   cluster    celeiro_resources, celeiro_*_info (what is deployed)
+//   cluster    celeiro_resources, celeiro_resource_storage_bytes (what is deployed)
 //   nodes      celeiro_node_*, celeiro_process_*, celeiro_machine_*
 //   requests   celeiro_requests_total, celeiro_request_duration_seconds (the router)
-//   workerd    celeiro_invocations_total, celeiro_kv_operations_total,
-//              celeiro_r2_operations_total, celeiro_d1_*, celeiro_queue_*,
-//              celeiro_cron_*, celeiro_do_*, celeiro_subrequests_total
-//              (workerd's traces, counted by each node)
-//   storage    celeiro_storage_*, celeiro_*_storage_bytes (the bucket)
+//   workerd    celeiro_invocations_*, celeiro_kv_operations_*, celeiro_r2_*,
+//              celeiro_d1_*, celeiro_queue_*, celeiro_cron_runs_*, celeiro_do_*,
+//              celeiro_subrequests_* (workerd's traces, counted by each node)
+//   storage    celeiro_storage_* (the bucket)
 
 const BUCKETS_MS = [5, 10, 25, 50, 100, 250, 500, 1000, 2500, 10000];
 const CODE_CLASSES = ["1xx", "2xx", "3xx", "4xx", "5xx"];
@@ -53,74 +58,69 @@ class Exposition {
   }
 }
 
-/** Bindings of every worker, to name what traces only know by binding. */
-function catalog(workers) {
-  const names = new Set(workers.map((w) => w.name));
-  const by = (list, key) => Object.fromEntries((list ?? []).map((b) => [b.binding, b[key]]));
-  const sole = (list, key) => (list?.length === 1 ? list[0][key] : "");
-  const w = {};
-  for (const m of workers) {
-    w[m.name] = {
-      kv: by(m.kv_namespaces, "namespace"),
-      r2: by(m.r2_buckets, "bucket"),
-      // D1 and queue-send spans don't name the binding; a single one is unambiguous.
-      d1: sole(m.d1_databases, "database"),
-      queue: sole(m.queues, "queue"),
-    };
+/** Sums series that share labels once the detailed ones are dropped. */
+class Totals {
+  #series = new Map();
+  /** A trace series: count, errors, duration sum and buckets, extras. */
+  add(key, lbls, s) {
+    const id = key + labels(lbls);
+    let t = this.#series.get(id);
+    if (!t) this.#series.set(id, (t = { key, lbls, n: 0, err: 0, ms: 0, b: [], x: {} }));
+    t.n += s.n ?? 0;
+    t.err += s.err ?? 0;
+    t.ms += s.ms ?? 0;
+    (s.b ?? []).forEach((c, i) => (t.b[i] = (t.b[i] ?? 0) + c));
+    for (const [k, v] of Object.entries(s.x ?? {})) t.x[k] = (t.x[k] ?? 0) + v;
   }
-  return { names, w };
+  *of(key) {
+    for (const t of this.#series.values()) if (t.key === key) yield t;
+  }
 }
 
-function deployed(m, workers) {
-  const count = {};
+// Whether an operation reads or writes, for read and write latency.
+const KV_READS = new Set(["get", "getWithMetadata", "list"]);
+const R2_READS = new Set(["GetObject", "HeadObject", "ListObjects"]);
+const DO_READS = new Set(["get", "list", "getAlarm", "getDatabaseSize"]);
+const DO_WRITES = new Set(["put", "delete", "deleteAll", "setAlarm", "deleteAlarm", "transaction"]);
+const access = {
+  kv: (op) => (KV_READS.has(op) ? "read" : "write"),
+  r2: (op) => (R2_READS.has(op) ? "read" : "write"),
+  do: (op) => (DO_READS.has(op) ? "read" : DO_WRITES.has(op) ? "write" : op === "exec" ? "sql" : "other"),
+};
+
+function deployed(m, workers, inv) {
   const kinds = { worker: new Set(), d1: new Set(), kv: new Set(), r2: new Set(), queue: new Set(), cron: new Set(), do_class: new Set(), workflow: new Set(), ratelimit: new Set() };
   for (const w of workers) {
     kinds.worker.add(w.name);
-    m.add("celeiro_worker_info", "gauge", "Deployed workers and their live version.", { worker: w.name, version: w.version }, 1);
-    for (const b of w.d1_databases ?? []) {
-      kinds.d1.add(b.database);
-      m.add("celeiro_d1_database_info", "gauge", "D1 databases and the workers bound to them.", { database: b.database, worker: w.name, binding: b.binding }, 1);
-    }
-    for (const b of w.kv_namespaces ?? []) {
-      kinds.kv.add(b.namespace);
-      m.add("celeiro_kv_namespace_info", "gauge", "KV namespaces and the workers bound to them.", { namespace: b.namespace, worker: w.name, binding: b.binding }, 1);
-    }
-    for (const b of w.r2_buckets ?? []) {
-      kinds.r2.add(b.bucket);
-      m.add("celeiro_r2_bucket_info", "gauge", "R2 buckets and the workers bound to them.", { bucket: b.bucket, worker: w.name, binding: b.binding }, 1);
-    }
-    const queue = (q, role) => {
-      kinds.queue.add(q);
-      m.add("celeiro_queue_info", "gauge", "Queues and the workers producing to or consuming them.", { queue: q, worker: w.name, role }, 1);
-    };
-    for (const b of w.queues ?? []) queue(b.queue, "producer");
+    for (const b of w.d1_databases ?? []) kinds.d1.add(b.database);
+    for (const b of w.kv_namespaces ?? []) kinds.kv.add(b.namespace);
+    for (const b of w.r2_buckets ?? []) kinds.r2.add(b.bucket);
+    for (const b of w.queues ?? []) kinds.queue.add(b.queue);
     for (const c of w.queue_consumers ?? []) {
-      queue(c.queue, "consumer");
-      if (c.dead_letter_queue) queue(c.dead_letter_queue, "dead_letter");
+      kinds.queue.add(c.queue);
+      if (c.dead_letter_queue) kinds.queue.add(c.dead_letter_queue);
     }
-    for (const c of w.crons ?? []) {
-      kinds.cron.add(`${w.name} ${c}`);
-      m.add("celeiro_cron_info", "gauge", "Cron triggers.", { worker: w.name, cron: c }, 1);
-    }
-    for (const b of w.durable_objects ?? []) {
-      const owner = b.worker ?? w.name;
-      if (kinds.do_class.has(`${owner}.${b.class}`)) continue;
-      kinds.do_class.add(`${owner}.${b.class}`);
-      m.add("celeiro_do_class_info", "gauge", "Durable Object classes.", { worker: owner, class: b.class }, 1);
-    }
-    for (const f of w.workflows ?? []) {
-      kinds.workflow.add(f.name);
-      m.add("celeiro_workflow_info", "gauge", "Workflows and the worker running them.", { workflow: f.name, worker: w.name, class: f.class, binding: f.binding }, 1);
-    }
-    for (const r of w.ratelimits ?? []) {
-      kinds.ratelimit.add(r.namespace);
-      m.add("celeiro_ratelimit_info", "gauge", "Rate limits: calls allowed per key and period, counted on each node.", { namespace: r.namespace, worker: w.name, binding: r.binding, period: String(r.period) }, r.limit);
-    }
+    for (const c of w.crons ?? []) kinds.cron.add(`${w.name} ${c}`);
+    for (const b of w.durable_objects ?? []) kinds.do_class.add(`${b.worker ?? w.name}.${b.class}`);
+    for (const f of w.workflows ?? []) kinds.workflow.add(f.name);
+    for (const r of w.ratelimits ?? []) kinds.ratelimit.add(r.namespace);
   }
-  for (const [kind, set] of Object.entries(kinds)) count[kind] = set.size;
-  for (const [kind, n] of Object.entries(count)) {
-    m.add("celeiro_resources", "gauge", "Deployed workers, D1 databases, KV namespaces, R2 buckets, queues, cron triggers, Durable Object classes, Workflows and rate limit namespaces.", { kind }, n);
+  for (const [kind, set] of Object.entries(kinds)) {
+    m.add("celeiro_resources", "gauge", "Deployed workers, D1 databases, KV namespaces, R2 buckets, queues, cron triggers, Durable Object classes, Workflows and rate limit namespaces.", { kind }, set.size);
   }
+  if (inv.error) return;
+  // What each kind holds in the bucket, summed over its databases, buckets, classes...
+  const sum = (list, f) => (list ?? []).reduce((a, x) => a + (f(x) ?? 0), 0);
+  const held = {
+    d1: inv.d1, kv: inv.kv, queue: inv.queues, r2: inv.r2, do_class: inv.classes, workflow: inv.workflows,
+  };
+  for (const [kind, list] of Object.entries(held)) {
+    m.add("celeiro_resource_storage_bytes", "gauge", "Bucket bytes held by each kind of resource (D1 and KV snapshots and logs, queue backlogs, R2 objects, Durable Object and Workflow state).", { kind }, sum(list, (x) => x.bytes));
+  }
+  m.add("celeiro_r2_objects", "gauge", "Objects in all R2 buckets.", {}, sum(inv.r2, (x) => x.objects));
+  m.add("celeiro_do_objects", "gauge", "Durable Objects of user classes with storage in the bucket.", {}, sum(inv.classes, (x) => x.durable_objects));
+  m.add("celeiro_workflow_instances", "gauge", "Workflow instances with storage in the bucket (finished ones stay until their retention ends).", {}, sum(inv.workflows, (x) => x.durable_objects));
+  m.add("celeiro_queue_shards", "gauge", "Queue shards that hold state.", {}, sum(inv.queues, (x) => x.durable_objects));
 }
 
 function nodeHealth(m, n) {
@@ -152,15 +152,21 @@ function nodeHealth(m, n) {
   }
 }
 
+/** The router's counts for all workers together. */
 function routerStats(m, n) {
-  for (const [worker, s] of Object.entries(n.workers ?? {})) {
-    const l = { node: n.node, worker };
-    s.status.forEach((count, i) => {
-      m.add("celeiro_requests_total", "counter", "Requests by worker and response class.", { ...l, code: CODE_CLASSES[i] }, count);
-    });
-    m.add("celeiro_upstream_errors_total", "counter", "Requests the router could not deliver to workerd.", l, s.upstream_errors);
-    m.histogram("celeiro_request_duration_seconds", "Time to response headers, router to workerd and back.", l, s.latency_buckets, s.latency_sum_ms, s.requests);
+  const node = { node: n.node };
+  const codes = CODE_CLASSES.map(() => 0);
+  const all = { n: 0, ms: 0, b: [], upstream: 0 };
+  for (const s of Object.values(n.workers ?? {})) {
+    s.status.forEach((c, i) => (codes[i] += c));
+    all.n += s.requests;
+    all.ms += s.latency_sum_ms;
+    all.upstream += s.upstream_errors;
+    (s.latency_buckets ?? []).forEach((c, i) => (all.b[i] = (all.b[i] ?? 0) + c));
   }
+  codes.forEach((c, i) => m.add("celeiro_requests_total", "counter", "Requests to all workers, by response class.", { ...node, code: CODE_CLASSES[i] }, c));
+  m.add("celeiro_upstream_errors_total", "counter", "Requests the router could not deliver to workerd.", node, all.upstream);
+  m.histogram("celeiro_request_duration_seconds", "Time to response headers, router to workerd and back, all workers.", node, all.b, all.ms, all.n);
 }
 
 /** One trace family: a counter, an error counter, a duration histogram. */
@@ -171,77 +177,85 @@ function family(m, base, what, lbls, s) {
   m.histogram(`${base}_duration_seconds`, `Duration of ${what.toLowerCase()}.`, lbls, s.b, s.ms, s.n);
 }
 
-function traces(m, n, cat, d1ById) {
+function traces(m, n, userWorkers) {
   const t = n.telemetry;
   if (!t) return;
   const node = { node: n.node };
   m.add("celeiro_telemetry_enabled", "gauge", "1 if the node counts workerd's traces.", node, t.enabled ? 1 : 0);
   m.add("celeiro_telemetry_spans_total", "counter", "Spans workerd exported to the node.", node, t.spans);
   m.add("celeiro_telemetry_dropped_series_total", "counter", "Spans not counted because the node keeps too many series.", node, t.dropped_series);
-  const who = (service) => ({ worker: service, system: cat.names.has(service) ? "false" : "true" });
+  // Deployed workers, or celeiro's own services behind them (D1, KV, queues, Workflows...).
+  const system = (service) => (userWorkers.has(service) ? "false" : "true");
 
+  const sum = new Totals();
   for (const { f, l, ...s } of t.series) {
-    const w = cat.w[l.service] ?? {};
     switch (f) {
       case "invocation":
-        family(m, "celeiro_invocations", "Invocations by handler (fetch, jsrpc, queue, scheduled, alarm) and Durable Object class",
-          { ...node, ...who(l.service), handler: l.handler, class: l.class }, s);
+        sum.add("invocation", { handler: l.handler, system: system(l.service) }, s);
         break;
       case "cron":
-        if (cat.names.has(l.service)) family(m, "celeiro_cron_runs", "Cron trigger runs", { ...node, worker: l.service, cron: l.cron }, s);
+        if (userWorkers.has(l.service)) sum.add("cron", {}, s);
         break;
-      case "queue_batch": {
-        const lb = { ...node, worker: l.service, queue: l.queue };
-        family(m, "celeiro_queue_batches", "Queue batches delivered to consumers", lb, s);
-        m.add("celeiro_queue_messages_delivered_total", "counter", "Messages delivered to consumers, in batches.", lb, s.x?.messages ?? 0);
+      case "queue_batch":
+        sum.add("queue_batch", {}, s);
         break;
-      }
       case "queue_send":
-        family(m, "celeiro_queue_sends", "Queue sends by producers", { ...node, worker: l.service, queue: w.queue ?? "", op: l.op }, s);
+        sum.add("queue_send", {}, s);
         break;
       case "kv":
-        family(m, "celeiro_kv_operations", "KV operations", { ...node, worker: l.service, binding: l.binding, namespace: w.kv?.[l.binding] ?? "", op: l.op, cache: l.cache }, s);
+        sum.add("kv", { op: l.op, access: access.kv(l.op), cache: l.cache }, s);
         break;
-      case "r2": {
-        const lb = { ...node, worker: l.service, binding: l.binding, bucket: w.r2?.[l.binding] ?? "", op: l.op };
-        family(m, "celeiro_r2_operations", "R2 operations", lb, s);
-        // Only operations that move object bodies: uploads in, reads out.
-        const bytes = "celeiro_r2_bytes_total", help = "Object bytes uploaded (in) and downloaded (out).";
-        if (/Put|Upload/.test(l.op) || s.x?.bytes_in) m.add(bytes, "counter", help, { ...lb, direction: "in" }, s.x?.bytes_in ?? 0);
-        if (l.op === "GetObject" || s.x?.bytes_out) m.add(bytes, "counter", help, { ...lb, direction: "out" }, s.x?.bytes_out ?? 0);
+      case "r2":
+        sum.add("r2", { op: l.op, access: access.r2(l.op) }, s);
         break;
-      }
-      case "d1": {
-        const lb = { ...node, worker: l.service, database: w.d1 ?? "", op: l.op };
-        family(m, "celeiro_d1_calls", "D1 calls from workers (all, run, first, raw, batch, exec)", lb, s);
-        m.add("celeiro_d1_call_rows_read_total", "counter", "Rows read by workers' D1 calls.", lb, s.x?.rows_read ?? 0);
-        m.add("celeiro_d1_call_rows_written_total", "counter", "Rows written by workers' D1 calls.", lb, s.x?.rows_written ?? 0);
+      case "d1":
+        sum.add("d1", { op: l.op }, s);
         break;
-      }
-      case "d1_db": {
-        const lb = { ...node, database: d1ById[l.object] ?? `unknown:${l.object.slice(0, 12)}` };
-        if (l.method) family(m, "celeiro_d1_queries", "Requests a D1 database served, by method", { ...lb, method: l.method }, s);
-        else {
-          m.add("celeiro_d1_rows_read_total", "counter", "Rows a D1 database read (its SQLite's own count).", lb, s.x?.rows_read ?? 0);
-          m.add("celeiro_d1_rows_written_total", "counter", "Rows a D1 database wrote (its SQLite's own count).", lb, s.x?.rows_written ?? 0);
-        }
+      case "d1_db":
+        if (l.method) sum.add("d1_query", { method: l.method }, s);
+        else sum.add("d1_rows", {}, s);
         break;
-      }
       case "do_storage":
-        family(m, "celeiro_do_storage_operations", "Durable Object storage operations", { ...node, ...who(l.service), class: l.class, op: l.op }, s);
+        sum.add("do", { op: l.op, access: access.do(l.op), system: system(l.service) }, s);
         break;
       case "subrequest":
-        family(m, "celeiro_subrequests", "Outgoing fetch() subrequests", { ...node, ...who(l.service) }, s);
+        sum.add("subrequest", {}, s);
         break;
     }
   }
+  const out = (key, base, what) => {
+    for (const x of sum.of(key)) family(m, base, what, { ...node, ...x.lbls }, x);
+  };
+  out("invocation", "celeiro_invocations", "Invocations by handler (fetch, jsrpc, queue, scheduled, alarm); system: celeiro's own services");
+  out("cron", "celeiro_cron_runs", "Cron trigger runs");
+  out("queue_batch", "celeiro_queue_batches", "Queue batches delivered to consumers");
+  for (const x of sum.of("queue_batch")) m.add("celeiro_queue_messages_delivered_total", "counter", "Messages delivered to consumers, in batches.", node, x.x.messages ?? 0);
+  out("queue_send", "celeiro_queue_sends", "Queue sends by producers");
+  out("kv", "celeiro_kv_operations", "KV operations");
+  out("r2", "celeiro_r2_operations", "R2 operations");
+  const bytes = "celeiro_r2_bytes_total", help = "Object bytes uploaded (in) and downloaded (out).";
+  let rin = 0, rout = 0;
+  for (const x of sum.of("r2")) (rin += x.x.bytes_in ?? 0), (rout += x.x.bytes_out ?? 0);
+  m.add(bytes, "counter", help, { ...node, direction: "in" }, rin);
+  m.add(bytes, "counter", help, { ...node, direction: "out" }, rout);
+  out("d1", "celeiro_d1_calls", "D1 calls from workers (all, run, first, raw, batch, exec)");
+  out("d1_query", "celeiro_d1_queries", "Requests D1 databases served, by method");
+  let read = 0, written = 0;
+  for (const x of sum.of("d1_rows")) (read += x.x.rows_read ?? 0), (written += x.x.rows_written ?? 0);
+  m.add("celeiro_d1_rows_read_total", "counter", "Rows D1 databases read (their SQLite's own count).", node, read);
+  m.add("celeiro_d1_rows_written_total", "counter", "Rows D1 databases wrote (their SQLite's own count).", node, written);
+  out("do", "celeiro_do_storage_operations", "Durable Object storage operations; access: read, write, sql");
+  out("subrequest", "celeiro_subrequests", "Outgoing fetch() subrequests");
+
+  let size = 0;
+  const active = { true: 0, false: 0 };
   for (const { f, l, v } of t.gauges) {
-    if (f === "d1_db_size") {
-      m.add("celeiro_d1_database_size_bytes", "gauge", "Size of a D1 database's SQLite file, last seen by the node leading it.",
-        { ...node, database: d1ById[l.object] ?? `unknown:${l.object.slice(0, 12)}` }, v);
-    } else if (f === "do_active") {
-      m.add("celeiro_do_active_objects", "gauge", "Durable Objects invoked on the node in the last five minutes.", { ...node, ...who(l.service), class: l.class }, v);
-    }
+    if (f === "d1_db_size") size += v;
+    else if (f === "do_active") active[system(l.service)] += v;
+  }
+  m.add("celeiro_d1_size_bytes", "gauge", "Size of the D1 databases the node leads (their SQLite files).", node, size);
+  for (const [sys, v] of Object.entries(active)) {
+    m.add("celeiro_do_active_objects", "gauge", "Durable Objects invoked on the node in the last five minutes.", { ...node, system: sys }, v);
   }
 }
 
@@ -252,24 +266,6 @@ function storage(m, inv) {
   }
   m.add("celeiro_storage_orphaned_bytes", "gauge", "Durable Object storage no deployed binding explains (deleted workers, old classes).", {}, inv.orphaned.bytes);
   m.add("celeiro_storage_orphaned_objects", "gauge", "Bucket objects of orphaned Durable Object storage.", {}, inv.orphaned.objects);
-  for (const d of inv.d1) m.add("celeiro_d1_database_storage_bytes", "gauge", "Bucket bytes of a D1 database (snapshots and log).", { database: d.name }, d.bytes);
-  for (const k of inv.kv) m.add("celeiro_kv_namespace_storage_bytes", "gauge", "Bucket bytes of a KV namespace (snapshots and log; large values live in kv_blobs).", { namespace: k.name }, k.bytes);
-  for (const q of inv.queues) {
-    m.add("celeiro_queue_storage_bytes", "gauge", "Bucket bytes of a queue's shards: grows with its backlog.", { queue: q.name }, q.bytes);
-    m.add("celeiro_queue_shards", "gauge", "Shards of a queue that hold state.", { queue: q.name }, q.durable_objects);
-  }
-  for (const b of inv.r2) {
-    m.add("celeiro_r2_bucket_bytes", "gauge", "Bytes stored in an R2 bucket.", { bucket: b.name }, b.bytes);
-    m.add("celeiro_r2_bucket_objects", "gauge", "Objects in an R2 bucket.", { bucket: b.name }, b.objects);
-  }
-  for (const c of inv.classes) {
-    m.add("celeiro_do_objects", "gauge", "Durable Objects of a class with storage in the bucket.", { worker: c.worker, class: c.name }, c.durable_objects);
-    m.add("celeiro_do_storage_bytes", "gauge", "Bucket bytes of a Durable Object class.", { worker: c.worker, class: c.name }, c.bytes);
-  }
-  for (const f of inv.workflows ?? []) {
-    m.add("celeiro_workflow_instances", "gauge", "Workflow instances with storage in the bucket (finished ones stay until their retention ends).", { workflow: f.name, worker: f.worker }, f.durable_objects);
-    m.add("celeiro_workflow_storage_bytes", "gauge", "Bucket bytes of a Workflow's instances.", { workflow: f.name, worker: f.worker }, f.bytes);
-  }
   m.add("celeiro_inventory_scan_seconds", "gauge", "How long the last bucket listing took.", {}, inv.took_ms / 1000);
   m.add("celeiro_inventory_age_seconds", "gauge", "Age of the bucket listing these storage figures come from.", {}, (Date.now() - inv.scanned_ms) / 1000);
 }
@@ -282,12 +278,9 @@ async function render(env) {
   ]);
   const m = new Exposition();
   const now = Date.now();
-  const cat = catalog(workers);
+  const userWorkers = new Set(workers.map((w) => w.name));
 
-  deployed(m, workers);
-
-  const d1ById = {};
-  if (!inv.error) for (const d of inv.d1) for (const id of d.ids ?? []) d1ById[id] = d.name;
+  deployed(m, workers, inv);
   m.add("celeiro_inventory_up", "gauge", "1 if the bucket inventory could be read.", {}, inv.error ? 0 : 1);
   if (!inv.error) storage(m, inv);
 
@@ -301,7 +294,7 @@ async function render(env) {
     if (n.stale) continue;
     nodeHealth(m, n);
     routerStats(m, n);
-    traces(m, n, cat, d1ById);
+    traces(m, n, userWorkers);
   }
   m.add("celeiro_metrics_render_seconds", "gauge", "Time this worker took to build the exposition.", {}, (Date.now() - now) / 1000);
   return m.toString();
