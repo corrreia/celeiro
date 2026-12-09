@@ -73,7 +73,7 @@ function catalog(workers) {
 
 function deployed(m, workers) {
   const count = {};
-  const kinds = { worker: new Set(), d1: new Set(), kv: new Set(), r2: new Set(), queue: new Set(), cron: new Set(), do_class: new Set() };
+  const kinds = { worker: new Set(), d1: new Set(), kv: new Set(), r2: new Set(), queue: new Set(), cron: new Set(), do_class: new Set(), workflow: new Set(), ratelimit: new Set() };
   for (const w of workers) {
     kinds.worker.add(w.name);
     m.add("celeiro_worker_info", "gauge", "Deployed workers and their live version.", { worker: w.name, version: w.version }, 1);
@@ -108,10 +108,18 @@ function deployed(m, workers) {
       kinds.do_class.add(`${owner}.${b.class}`);
       m.add("celeiro_do_class_info", "gauge", "Durable Object classes.", { worker: owner, class: b.class }, 1);
     }
+    for (const f of w.workflows ?? []) {
+      kinds.workflow.add(f.name);
+      m.add("celeiro_workflow_info", "gauge", "Workflows and the worker running them.", { workflow: f.name, worker: w.name, class: f.class, binding: f.binding }, 1);
+    }
+    for (const r of w.ratelimits ?? []) {
+      kinds.ratelimit.add(r.namespace);
+      m.add("celeiro_ratelimit_info", "gauge", "Rate limits: calls allowed per key and period, counted on each node.", { namespace: r.namespace, worker: w.name, binding: r.binding, period: String(r.period) }, r.limit);
+    }
   }
   for (const [kind, set] of Object.entries(kinds)) count[kind] = set.size;
   for (const [kind, n] of Object.entries(count)) {
-    m.add("celeiro_resources", "gauge", "Deployed workers, D1 databases, KV namespaces, R2 buckets, queues, cron triggers and Durable Object classes.", { kind }, n);
+    m.add("celeiro_resources", "gauge", "Deployed workers, D1 databases, KV namespaces, R2 buckets, queues, cron triggers, Durable Object classes, Workflows and rate limit namespaces.", { kind }, n);
   }
 }
 
@@ -257,6 +265,10 @@ function storage(m, inv) {
   for (const c of inv.classes) {
     m.add("celeiro_do_objects", "gauge", "Durable Objects of a class with storage in the bucket.", { worker: c.worker, class: c.name }, c.durable_objects);
     m.add("celeiro_do_storage_bytes", "gauge", "Bucket bytes of a Durable Object class.", { worker: c.worker, class: c.name }, c.bytes);
+  }
+  for (const f of inv.workflows ?? []) {
+    m.add("celeiro_workflow_instances", "gauge", "Workflow instances with storage in the bucket (finished ones stay until their retention ends).", { workflow: f.name, worker: f.worker }, f.durable_objects);
+    m.add("celeiro_workflow_storage_bytes", "gauge", "Bucket bytes of a Workflow's instances.", { workflow: f.name, worker: f.worker }, f.bytes);
   }
   m.add("celeiro_inventory_scan_seconds", "gauge", "How long the last bucket listing took.", {}, inv.took_ms / 1000);
   m.add("celeiro_inventory_age_seconds", "gauge", "Age of the bucket listing these storage figures come from.", {}, (Date.now() - inv.scanned_ms) / 1000);

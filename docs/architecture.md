@@ -6,7 +6,7 @@ by hostname, its own control API (SYS), and stats. The rule is to **use
 workerd for everything it can do**. Since workerd 1.20261203 that includes
 storage: workerd's *cluster mode* keeps Durable Objects in an S3 bucket and
 moves them between instances, and its bundled Workers build R2, KV, D1,
-Queues and Cron on top. So celeiro ships no storage code of its own.
+Queues, Cron and Workflows on top. So celeiro ships no storage code of its own.
 
 ```
               browser / curl
@@ -39,8 +39,8 @@ Queues and Cron on top. So celeiro ships no storage code of its own.
 | Running Worker code | V8 isolates, event loop, limits |
 | Runtime APIs | `fetch`, streams, WebCrypto, `HTMLRewriter`, WebSocket, timers, `nodejs_compat`, … |
 | Compatibility dates and flags | Behaviour per date is workerd's |
-| Every binding's JS API | `env.FILES` (R2), `env.KV`, Durable Object stubs and `ctx.storage`, `env.DB` (D1), `env.JOBS.send()`, the `queue()` and `scheduled()` handlers |
-| **The storage behind them** | Bundled Workers `/workerd/r2.js`, `kv.js`, `d1.js`, `queues.js`, `cron.js` |
+| Every binding's JS API | `env.FILES` (R2), `env.KV`, Durable Object stubs and `ctx.storage`, `env.DB` (D1), `env.JOBS.send()`, the `queue()` and `scheduled()` handlers, `env.LIMITER.limit()`, Workflows |
+| **The storage behind them** | Bundled Workers `/workerd/r2.js`, `kv.js`, `d1.js`, `queues.js`, `cron.js`, `ratelimit.js`, `workflows.js` (one engine per worker with Workflows) |
 | **Cluster** | Each Durable Object runs on one instance (its leader, claimed in the bucket); others forward to it; a stopping instance hands its objects to peers; a dead one's are taken over when its lease expires; alarms are adopted |
 | Object storage in the bucket | `bucket` services, an HTTP API over S3 (or GCS) with conditional writes |
 
@@ -110,7 +110,8 @@ much as Cloudflare builds D1 and Queues on Durable Objects internally.
 | R2 objects | R2 | Plain objects under `workerd/services/r2/<bucket>/`, readable with any S3 tool |
 | KV | Separate service, cached at each location, eventually consistent (~60 s) | A Durable Object per namespace (blobs in the bucket); each node caches reads for `cacheTtl`, so also eventually consistent (60 s by default) |
 | Durable Objects | Storage replicated within a region | SQLite on the leading node, shipped to the bucket; another node takes over on failure |
-| D1, Queues, Cron | Built on Durable Objects | Built on Durable Objects |
+| D1, Queues, Cron, Workflows | Built on Durable Objects | Built on Durable Objects |
+| Rate limiting | Counted per location | Counted per node, in memory |
 | Node health and stats | Internal telemetry | `nodes/<node>.json` heartbeats |
 
 Trade-offs: one bucket is easy to run and back up. A crashed node's Durable

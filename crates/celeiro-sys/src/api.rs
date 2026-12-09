@@ -21,7 +21,7 @@ use anyhow::Result;
 use bytes::Bytes;
 use celeiro_storage::{
     Conflict, DeployMode,
-    D1Binding, DurableObjectBinding, KvNamespaceBinding, QueueBinding, QueueConsumer, R2BucketBinding, Store, WorkerManifest, validate_worker_name,
+    D1Binding, DurableObjectBinding, KvNamespaceBinding, QueueBinding, QueueConsumer, R2BucketBinding, RateLimitBinding, Store, WorkerManifest, WorkflowBinding, validate_worker_name,
 };
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
@@ -187,6 +187,10 @@ struct DeploySpec {
     queue_consumers: Vec<QueueConsumer>,
     #[serde(default)]
     crons: Vec<String>,
+    #[serde(default)]
+    ratelimits: Vec<RateLimitBinding>,
+    #[serde(default)]
+    workflows: Vec<WorkflowBinding>,
     /// Labels to set; null removes one. Others the worker has are kept.
     #[serde(default)]
     labels: BTreeMap<String, Option<String>>,
@@ -301,6 +305,8 @@ async fn handle(req: Request<Incoming>, store: &Store, admin: bool) -> ApiResult
                 queues: spec.queues,
                 queue_consumers: spec.queue_consumers,
                 crons: spec.crons,
+                ratelimits: spec.ratelimits,
+                workflows: spec.workflows,
                 sys,
                 labels,
             };

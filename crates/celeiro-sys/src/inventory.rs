@@ -67,6 +67,8 @@ pub struct Inventory {
     pub r2: Vec<Named>,
     /// User Durable Object classes, `name` = class.
     pub classes: Vec<Named>,
+    /// Workflows, `name` = the Workflow; one Durable Object per instance.
+    pub workflows: Vec<Named>,
     /// Durable Object namespaces no deployed binding explains (deleted
     /// workers, renamed classes): their storage is still in the bucket.
     pub orphaned: Usage,
@@ -104,6 +106,7 @@ enum Kind {
     Kv,
     Queues,
     Class,
+    Workflow,
     System,
 }
 
@@ -113,7 +116,12 @@ pub fn scan(workers: &[WorkerManifest], keys: &[(String, u64)]) -> Inventory {
     let mut queues: BTreeSet<&str> = BTreeSet::new();
     let mut r2: BTreeSet<&str> = BTreeSet::new();
     let mut classes: BTreeSet<(&str, &str)> = BTreeSet::new();
+    // Workflow name → the worker running it (the first, as the config does).
+    let mut workflows: BTreeMap<&str, &str> = BTreeMap::new();
     for w in workers {
+        for f in &w.workflows {
+            workflows.entry(&f.name).or_insert(&w.name);
+        }
         d1.extend(w.d1_databases.iter().map(|b| b.database.as_str()));
         kv.extend(w.kv_namespaces.iter().map(|b| b.namespace.as_str()));
         r2.extend(w.r2_buckets.iter().map(|b| b.bucket.as_str()));
@@ -188,6 +196,17 @@ pub fn scan(workers: &[WorkerManifest], keys: &[(String, u64)]) -> Inventory {
                 names: None,
                 owner: Some(format!("{worker}\u{0}{class}")),
                 kind: Kind::Class,
+            },
+        );
+    }
+
+    for name in workflows.keys() {
+        namespaces.insert(
+            namespace_hash(&workflow_namespace_key(name)),
+            Namespace {
+                names: None,
+                owner: Some(name.to_string()),
+                kind: Kind::Workflow,
             },
         );
     }
@@ -294,8 +313,30 @@ pub fn scan(workers: &[WorkerManifest], keys: &[(String, u64)]) -> Inventory {
                 }
             })
             .collect(),
+        workflows: workflows
+            .iter()
+            .map(|(name, worker)| {
+                let (usage, objects) = found
+                    .get(&(Kind::Workflow as u8, name.to_string()))
+                    .cloned()
+                    .unwrap_or_default();
+                Named {
+                    name: name.to_string(),
+                    usage,
+                    durable_objects: objects.len() as u64,
+                    ids: Vec::new(),
+                    worker: Some(worker.to_string()),
+                }
+            })
+            .collect(),
         orphaned,
     }
+}
+
+/// workerd's key for a Workflow's instances (`workflow_namespace_key` in its
+/// cluster code).
+fn workflow_namespace_key(workflow: &str) -> String {
+    format!("miniflare-workflows-{workflow}")
 }
 
 #[cfg(test)]

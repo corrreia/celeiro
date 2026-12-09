@@ -111,7 +111,7 @@ cluster. Per-node series carry `node`; sum it away for cluster totals.
 
 | Where it comes from | Series |
 |---|---|
-| Manifests | `celeiro_resources{kind}` (workers, D1 databases, KV namespaces, R2 buckets, queues, crons, Durable Object classes), `celeiro_*_info` |
+| Manifests | `celeiro_resources{kind}` (workers, D1 databases, KV namespaces, R2 buckets, queues, crons, Durable Object classes, Workflows, rate limits), `celeiro_*_info` |
 | Each node | `celeiro_node_up`, `celeiro_node_generation`, `celeiro_process_cpu_seconds_total{process=celeiro\|workerd}`, `celeiro_process_resident_memory_bytes`, `celeiro_machine_*` |
 | The router | `celeiro_requests_total{worker,code}`, `celeiro_request_duration_seconds` |
 | workerd's traces | `celeiro_invocations_total{worker,handler,class}`, `celeiro_kv_operations_total{namespace,op,cache}`, `celeiro_r2_operations_total{bucket,op}`, `celeiro_r2_bytes_total`, `celeiro_d1_queries_total{database}`, `celeiro_d1_rows_read_total`, `celeiro_d1_calls_total{worker,op}`, `celeiro_queue_sends_total`, `celeiro_queue_messages_delivered_total`, `celeiro_cron_runs_total`, `celeiro_do_active_objects`, `celeiro_do_storage_operations_total`, `celeiro_subrequests_total`, each with `_errors_total` and a `_duration_seconds` histogram |
@@ -206,11 +206,14 @@ celeiro deploy worker.js --name app --host app.example.com \
   --d1 DB=main \                      # D1 database
   --queue JOBS=jobs \                 # send to a queue
   --consume jobs,max_batch_size=10 \  # receive it in queue()
-  --cron "*/5 * * * *"                # scheduled(), UTC, Cloudflare's dialect
+  --cron "*/5 * * * *" \              # scheduled(), UTC, Cloudflare's dialect
+  --ratelimit LIMITER=api:100/60 \    # 100 calls per key per 60 s (or 10 s)
+  --workflow SIGNUP=signup:SignupFlow # a Workflow, steps in this worker's class
 ```
 
 Each is the real Cloudflare API, served by workerd's bundled Workers
-(`/workerd/r2.js`, `kv.js`, `d1.js`, `queues.js`, `cron.js`) in its cluster
+(`/workerd/r2.js`, `kv.js`, `d1.js`, `queues.js`, `cron.js`, `ratelimit.js`,
+`workflows.js`) in its cluster
 mode, which keeps everything under `workerd/` in the bucket. R2 buckets, KV
 namespaces, D1 databases and queues are shared by name across workers.
 
@@ -233,6 +236,15 @@ namespaces, D1 databases and queues are shared by name across workers.
   retries, delays and dead letter queues.
 - **Cron** schedules are Durable Objects whose alarms fire once per
   occurrence however many nodes run.
+- **Workflows** keep each instance in a Durable Object, so an instance
+  survives restarts and node failures: completed steps are not run again and
+  sleeps keep their deadline. Workflow names are unique in the cluster.
+  `schedules` and calling another worker's Workflow (`script_name`) are not
+  supported, as in workerd.
+- **Rate limits** count in memory on each node, like Cloudflare's per
+  location: with N nodes and no affinity, a key can get up to N × `limit`
+  calls per period. A restart forgets the counts. Rate limits and Workflows
+  are called over JS RPC: compatibility date 2024-04-03 or later.
 
 Conformance suites: `examples/r2-test` and `examples/kv-test` (see headers).
 
@@ -257,12 +269,11 @@ so a node never sees a manifest pointing at missing code.
 
 Works: deploy / redeploy / rollback / delete with zero-downtime reload,
 multiple nodes, workerd crash restart, R2, KV, Durable Objects, D1, Queues,
-Cron, SYS, metrics and dashboard Workers, on S3-compatible stores or Azure
-Blob Storage.
+Cron, Workflows, rate limits, SYS, metrics and dashboard Workers, on
+S3-compatible stores or Azure Blob Storage.
 
 Not yet: multi-module bundles, wrangler config, secrets and vars, WebSockets
-through the router, TLS, Workflows (workerd ships `/workerd/workflows.js`), Azure Entra ID
-(managed identity) auth.
+through the router, TLS, Azure Entra ID (managed identity) auth.
 
 ## License
 

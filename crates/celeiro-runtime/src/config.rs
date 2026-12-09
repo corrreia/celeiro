@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use anyhow::{Result, bail};
-use celeiro_storage::{SysAccess, WorkerManifest};
+use celeiro_storage::{SysAccess, WorkerManifest, WorkflowBinding};
 use serde_json::json;
 
 /// A worker as materialized on disk for one generation.
@@ -52,6 +52,13 @@ const KV: &str = "celeiro-kv";
 const D1: &str = "celeiro-d1";
 const QUEUES: &str = "celeiro-queues";
 const CRON: &str = "celeiro-cron";
+const RATELIMIT: &str = "celeiro-ratelimit";
+/// The engine running a worker's Workflows: `celeiro-workflows:<worker>`.
+const WORKFLOWS: &str = "celeiro-workflows";
+/// The flag workerd's Workflows engine takes to report a step's
+/// NonRetryableError message as the worker's own flags ask.
+const PRESERVE_NON_RETRYABLE: &str = "workflows_preserve_non_retryable_error_message";
+const REPLACE_NON_RETRYABLE: &str = "workflows_replace_non_retryable_error_message";
 
 /// The service workerd exports traces to.
 const TELEMETRY: &str = "celeiro-telemetry";
@@ -67,6 +74,32 @@ fn with_props(service: &str, props: serde_json::Value) -> String {
         q(service),
         q(&props.to_string())
     )
+}
+
+/// Where a Workflow's instances live, cluster-wide: workerd's key for them.
+pub fn workflow_namespace_key(workflow: &str) -> String {
+    format!("miniflare-workflows-{workflow}")
+}
+
+fn workflows_engine(worker: &str) -> String {
+    format!("{WORKFLOWS}:{worker}")
+}
+
+/// A Workflow's API for the engine of `worker`.
+fn workflow_api(worker: &str, workflow: &str) -> String {
+    format!(
+        "(name = {}, entrypoint = \"WorkflowBinding\", props = (json = {}))",
+        q(&workflows_engine(worker)),
+        q(&json!({ "workflow": workflow }).to_string())
+    )
+}
+
+/// The Workflows `m` runs: those it defines, unless another worker took the name.
+fn owned<'a>(m: &'a WorkerManifest, owner: &BTreeMap<&str, &str>) -> Vec<&'a WorkflowBinding> {
+    m.workflows
+        .iter()
+        .filter(|wf| owner.get(wf.name.as_str()) == Some(&m.name.as_str()))
+        .collect()
 }
 
 /// Durable Object namespace key of a user class. Bundled Workers use
@@ -230,6 +263,62 @@ pub fn render(workers: &[LocalWorker<'_>], paths: RenderPaths<'_>) -> Result<Str
         )?;
     }
 
+    if uses(|m| !m.ratelimits.is_empty()) {
+        // Counts live in this isolate: per node, like Cloudflare's per location.
+        bundled(&mut services, &mut defs, RATELIMIT, "ratelimit", &[], None, &[])?;
+    }
+
+    // Workflows: each worker defining some gets its own engine, as workerd's
+    // wrangler path does. Their names are cluster-wide; deploys refuse a
+    // name another worker owns, and a duplicate that slips through is left
+    // to the worker first in name order.
+    let mut workflow_owner: BTreeMap<&str, &str> = BTreeMap::new();
+    for m in &manifests {
+        for wf in &m.workflows {
+            if let Some(owner) = workflow_owner.get(wf.name.as_str()) {
+                tracing::warn!(workflow = %wf.name, worker = %m.name, owner = %owner, "workflow already defined by another worker; ignoring");
+                continue;
+            }
+            workflow_owner.insert(&wf.name, &m.name);
+        }
+    }
+    for (i, m) in manifests.iter().enumerate() {
+        let wfs = owned(m, &workflow_owner);
+        if wfs.is_empty() {
+            continue;
+        }
+        let engine = workflows_engine(&m.name);
+        let mut config = serde_json::Map::new();
+        let mut bindings = Vec::new();
+        for wf in &wfs {
+            config.insert(wf.name.clone(), json!({}));
+            bindings.push(format!(
+                "(name = {}, durableObjectNamespace = (className = {}, serviceName = {}))",
+                q(&format!("workflow:{}", wf.name)),
+                q(&workflow_namespace_key(&wf.name)),
+                q(&m.name)
+            ));
+        }
+        bindings.push(format!(
+            "(name = \"WORKFLOWS\", json = {})",
+            q(&serde_json::Value::Object(config).to_string())
+        ));
+        let flag = |f: &str| m.compatibility_flags.iter().any(|g| g == f);
+        let preserve = flag(PRESERVE_NON_RETRYABLE)
+            || (m.compatibility_date.as_str() >= "2026-05-14"
+                && !flag(REPLACE_NON_RETRYABLE));
+        // The engine runs at BUNDLED_DATE, where preserving is the default.
+        let flags = if preserve { String::new() } else { q(REPLACE_NON_RETRYABLE) };
+        writeln!(services, "    (name = {}, worker = .wf{i}),", q(&engine))?;
+        write!(
+            defs,
+            "\nconst wf{i} :Workerd.Worker = (\n  modules = [ (name = \"workflows.js\", bundled = \"/workerd/workflows.js\") ],\n  compatibilityDate = {},\n  compatibilityFlags = [{flags}],\n  durableObjectStorage = (localDisk = {}),\n  bindings = [{}],\n);\n",
+            q(BUNDLED_DATE),
+            q(DO_STORAGE),
+            bindings.join(", ")
+        )?;
+    }
+
     for (i, w) in workers.iter().enumerate() {
         let m = w.manifest;
         validate_date(&m.compatibility_date)?;
@@ -288,6 +377,22 @@ pub fn render(workers: &[LocalWorker<'_>], paths: RenderPaths<'_>) -> Result<Str
                 with_props(QUEUES, json!({ "queue": b.queue }))
             ));
         }
+        for b in &m.ratelimits {
+            bindings.push(format!(
+                "(name = {}, service = (name = {}, entrypoint = \"RateLimit\", props = (json = {})))",
+                q(&b.binding),
+                q(RATELIMIT),
+                q(&json!({ "namespace": b.namespace, "limit": b.limit, "period": b.period }).to_string())
+            ));
+        }
+        let wfs = owned(m, &workflow_owner);
+        for wf in &wfs {
+            bindings.push(format!(
+                "(name = {}, wrapped = (moduleName = \"cloudflare-internal:workflows-api\", innerBindings = [(name = \"fetcher\", service = {})]))",
+                q(&wf.binding),
+                workflow_api(&m.name, &wf.name)
+            ));
+        }
         if let Some(access) = m.sys {
             bindings.push(format!(
                 "(name = \"SYS\", wrapped = (moduleName = \"celeiro:sys\", innerBindings = [(name = \"api\", service = {})]))",
@@ -312,11 +417,34 @@ pub fn render(workers: &[LocalWorker<'_>], paths: RenderPaths<'_>) -> Result<Str
                     q(DO_STORAGE)
                 )
             }
+            None if !wfs.is_empty() => {
+                format!("  durableObjectStorage = (localDisk = {}),\n", q(DO_STORAGE))
+            }
             None => String::new(),
+        };
+        let engine = if wfs.is_empty() {
+            String::new()
+        } else {
+            let list: Vec<String> = wfs
+                .iter()
+                .map(|wf| {
+                    format!(
+                        "(className = {}, name = {}, bindingService = {})",
+                        q(&wf.class),
+                        q(&wf.name),
+                        workflow_api(&m.name, &wf.name)
+                    )
+                })
+                .collect();
+            format!(
+                "  workflowsEngine = (actorClass = (name = {}, entrypoint = \"Engine\"), workflows = [{}]),\n",
+                q(&workflows_engine(&m.name)),
+                list.join(", ")
+            )
         };
         write!(
             defs,
-            "\nconst w{i} :Workerd.Worker = (\n  modules = [ (name = {}, esModule = embed {}) ],\n  compatibilityDate = {},\n  compatibilityFlags = [{}],\n{actors}  bindings = [{}],\n);\n",
+            "\nconst w{i} :Workerd.Worker = (\n  modules = [ (name = {}, esModule = embed {}) ],\n  compatibilityDate = {},\n  compatibilityFlags = [{}],\n{actors}{engine}  bindings = [{}],\n);\n",
             q(&m.main_module),
             q(&w.module_path),
             q(&m.compatibility_date),
@@ -454,6 +582,8 @@ mod tests {
             queues: vec![],
             queue_consumers: vec![],
             crons: vec![],
+            ratelimits: vec![],
+            workflows: vec![],
             sys: None,
             labels: Default::default(),
         }
@@ -469,6 +599,45 @@ mod tests {
             }],
             RenderPaths::default(),
         )
+    }
+
+    #[test]
+    fn renders_ratelimits_and_workflows() {
+        let plain = one(&manifest("a")).unwrap();
+        assert!(!plain.contains(RATELIMIT) && !plain.contains(WORKFLOWS));
+        let mut m = manifest("a");
+        m.ratelimits = vec![celeiro_storage::RateLimitBinding::parse("LIMIT=api:5/10").unwrap()];
+        m.workflows = vec![celeiro_storage::WorkflowBinding::parse("FLOW=signup:Signup").unwrap()];
+        let c = one(&m).unwrap();
+        assert!(c.contains("bundled = \"/workerd/ratelimit.js\""));
+        assert!(c.contains("entrypoint = \"RateLimit\""));
+        assert!(c.contains(r#"{\"limit\":5,\"namespace\":\"api\",\"period\":10}"#), "{c}");
+        assert!(c.contains("bundled = \"/workerd/workflows.js\""));
+        assert!(c.contains("(name = \"celeiro-workflows:a\", worker = .wf0)"));
+        assert!(c.contains("className = \"miniflare-workflows-signup\", serviceName = \"a\""));
+        assert!(c.contains("workflowsEngine = (actorClass = (name = \"celeiro-workflows:a\", entrypoint = \"Engine\")"));
+        assert!(c.contains("moduleName = \"cloudflare-internal:workflows-api\""));
+        // Workflow instances need storage even without Durable Objects.
+        assert!(c.contains("durableObjectStorage"));
+    }
+
+    #[test]
+    fn a_workflow_name_runs_on_one_worker() {
+        let mut a = manifest("a");
+        let mut b = manifest("b");
+        a.workflows = vec![celeiro_storage::WorkflowBinding::parse("F=flow:A").unwrap()];
+        b.workflows = vec![celeiro_storage::WorkflowBinding::parse("F=flow:B").unwrap()];
+        let s = PathBuf::from("/d/s/0.sock");
+        let c = render(
+            &[
+                LocalWorker { manifest: &a, module_path: "a.js".into(), socket: &s },
+                LocalWorker { manifest: &b, module_path: "b.js".into(), socket: &s },
+            ],
+            RenderPaths::default(),
+        )
+        .unwrap();
+        assert_eq!(c.matches("miniflare-workflows-flow").count(), 1);
+        assert!(!c.contains("celeiro-workflows:b"));
     }
 
     #[test]

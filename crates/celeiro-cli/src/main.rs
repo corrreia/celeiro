@@ -8,7 +8,7 @@ use celeiro_router::{RouteTable, SharedRoutes, Stats};
 use celeiro_runtime::{ClusterConfig, DEFAULT_COMPATIBILITY_DATE, RuntimeConfig};
 use celeiro_storage::{
     CondPut, D1Binding, DurableObjectBinding, KvNamespaceBinding, QueueBinding, QueueConsumer,
-    R2BucketBinding, S3Args, S3Target, Store, DeployMode, parse_label, SysAccess, WorkerManifest, validate_cron,
+    R2BucketBinding, RateLimitBinding, S3Args, S3Target, Store, DeployMode, parse_label, SysAccess, WorkerManifest, WorkflowBinding, validate_cron,
     validate_worker_name,
 };
 use clap::{Parser, Subcommand};
@@ -93,6 +93,13 @@ enum Cmd {
         /// Cron expression for this worker's scheduled() handler, in UTC (repeatable).
         #[arg(long = "cron")]
         crons: Vec<String>,
+        /// Rate limit as BINDING=namespace:limit/period, period 10 or 60
+        /// seconds; counts are per node (repeatable).
+        #[arg(long = "ratelimit", value_parser = RateLimitBinding::parse)]
+        ratelimits: Vec<RateLimitBinding>,
+        /// Workflow this worker defines, as BINDING=name:Class (repeatable).
+        #[arg(long = "workflow", value_parser = WorkflowBinding::parse)]
+        workflows: Vec<WorkflowBinding>,
         /// Give the worker celeiro's own API as `env.SYS` (read or admin).
         #[arg(long, value_enum)]
         sys: Option<SysAccess>,
@@ -312,6 +319,8 @@ async fn main() -> Result<()> {
             queues,
             queue_consumers,
             crons,
+            ratelimits,
+            workflows,
             sys,
             labels,
             new,
@@ -354,6 +363,8 @@ async fn main() -> Result<()> {
                 queues,
                 queue_consumers,
                 crons,
+                ratelimits,
+                workflows,
                 sys,
                 labels: all_labels,
             };
@@ -395,6 +406,14 @@ async fn main() -> Result<()> {
                     .chain(w.queues.iter().map(|b| format!("{}→queue:{}", b.binding, b.queue)))
                     .chain(w.queue_consumers.iter().map(|c| format!("consumes:{}", c.queue)))
                     .chain(w.crons.iter().map(|c| format!("cron:'{c}'")))
+                    .chain(w.ratelimits.iter().map(|r| {
+                        format!("{}→ratelimit:{}:{}/{}s", r.binding, r.namespace, r.limit, r.period)
+                    }))
+                    .chain(
+                        w.workflows
+                            .iter()
+                            .map(|f| format!("{}→workflow:{}:{}", f.binding, f.name, f.class)),
+                    )
                     .chain(w.sys.map(|a| format!("SYS→{}", a.as_str())))
                     .chain(w.labels.iter().map(|(k, v)| format!("{k}={v}")))
                     .collect();

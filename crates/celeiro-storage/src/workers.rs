@@ -46,6 +46,12 @@ pub struct WorkerManifest {
     /// Cron expressions that call this worker's `scheduled()` handler.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub crons: Vec<String>,
+    /// Rate limits (`env.<binding>.limit({ key })`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ratelimits: Vec<RateLimitBinding>,
+    /// Workflows this worker defines (a class extending `WorkflowEntrypoint`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workflows: Vec<WorkflowBinding>,
     /// Access to celeiro's own API as `env.SYS`. Only granted by whoever holds
     /// the S3 credentials (the CLI); deploys made through SYS keep a worker's
     /// existing grant and can never add one.
@@ -252,6 +258,106 @@ impl D1Binding {
         validate_binding_name(&self.binding)?;
         validate_resource_name("database", &self.database)
     }
+}
+
+/// `env.<binding>` is a rate limit: `limit` calls per `period` seconds (10
+/// or 60) for each key. Bindings sharing a `namespace` share counts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RateLimitBinding {
+    pub binding: String,
+    pub namespace: String,
+    pub limit: u32,
+    pub period: u32,
+}
+
+impl RateLimitBinding {
+    /// Parses `BINDING=namespace:limit/period`, e.g. `LIMITER=api:100/60`.
+    pub fn parse(s: &str) -> Result<Self> {
+        let (binding, rest) = split_binding(s, "namespace:limit/period")?;
+        let bad = || anyhow::anyhow!("expected BINDING=namespace:limit/period, got {s:?}");
+        let (namespace, rate) = rest.split_once(':').ok_or_else(bad)?;
+        let (limit, period) = rate.split_once('/').ok_or_else(bad)?;
+        let b = Self {
+            binding: binding.into(),
+            namespace: namespace.into(),
+            limit: limit.parse().map_err(|_| bad())?,
+            period: period.parse().map_err(|_| bad())?,
+        };
+        b.validate()?;
+        Ok(b)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        validate_binding_name(&self.binding)?;
+        let ok = (1..=64).contains(&self.namespace.len())
+            && self
+                .namespace
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        if !ok {
+            bail!(
+                "invalid rate limit namespace {:?}: use 1-64 chars of letters, digits, '-' and '_'",
+                self.namespace
+            );
+        }
+        if self.limit == 0 {
+            bail!("rate limit {}: limit must be at least 1", self.binding);
+        }
+        if ![10, 60].contains(&self.period) {
+            bail!("rate limit {}: period must be 10 or 60 seconds", self.binding);
+        }
+        Ok(())
+    }
+}
+
+/// `env.<binding>` creates and manages instances of the Workflow `<name>`,
+/// whose steps are this worker's class `<class>`. Workflow names are unique
+/// in the cluster, as in a Cloudflare account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowBinding {
+    pub binding: String,
+    pub name: String,
+    pub class: String,
+}
+
+impl WorkflowBinding {
+    /// Parses `BINDING=name:Class`, e.g. `SIGNUP=signup:SignupFlow`.
+    pub fn parse(s: &str) -> Result<Self> {
+        let (binding, rest) = split_binding(s, "name:Class")?;
+        let (name, class) = rest
+            .split_once(':')
+            .with_context(|| format!("expected BINDING=name:Class, got {s:?}"))?;
+        let b = Self {
+            binding: binding.into(),
+            name: name.into(),
+            class: class.into(),
+        };
+        b.validate()?;
+        Ok(b)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        validate_binding_name(&self.binding)?;
+        validate_workflow_name(&self.name)?;
+        validate_binding_name(&self.class)
+            .map_err(|_| anyhow::anyhow!("invalid class name {:?}", self.class))
+    }
+}
+
+/// Cloudflare's rule for Workflow names.
+pub fn validate_workflow_name(name: &str) -> Result<()> {
+    let ok_first = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut chars = name.chars();
+    let ok = name.len() <= 64
+        && chars.next().is_some_and(ok_first)
+        && chars.all(|c| ok_first(c) || c == '-');
+    if !ok {
+        bail!(
+            "invalid workflow name {name:?}: 1-64 chars, starting with a letter, digit or '_', \
+             then letters, digits, '_' and '-'"
+        );
+    }
+    Ok(())
 }
 
 /// `env.<binding>` sends to the queue `<queue>`.
@@ -509,7 +615,9 @@ fn validate_bindings(m: &WorkerManifest) -> Result<()> {
         .chain(m.kv_namespaces.iter().map(|b| (&b.binding, b.validate())))
         .chain(m.durable_objects.iter().map(|b| (&b.binding, b.validate())))
         .chain(m.d1_databases.iter().map(|b| (&b.binding, b.validate())))
-        .chain(m.queues.iter().map(|b| (&b.binding, b.validate())));
+        .chain(m.queues.iter().map(|b| (&b.binding, b.validate())))
+        .chain(m.ratelimits.iter().map(|b| (&b.binding, b.validate())))
+        .chain(m.workflows.iter().map(|b| (&b.binding, b.validate())));
     for (name, valid) in names {
         valid?;
         if !seen.insert(name) {
@@ -528,6 +636,22 @@ fn validate_bindings(m: &WorkerManifest) -> Result<()> {
     }
     for c in &m.crons {
         validate_cron(c)?;
+    }
+    let mut workflows = std::collections::HashSet::new();
+    for w in &m.workflows {
+        if !workflows.insert(&w.name) {
+            bail!("workflow {} is defined twice", w.name);
+        }
+        if m.durable_objects.iter().any(|d| d.worker.is_none() && d.class == w.class) {
+            bail!("class {} can't be both a Durable Object and a Workflow", w.class);
+        }
+    }
+    // Rate limits and Workflows are reached over JS RPC.
+    if (!m.ratelimits.is_empty() || !m.workflows.is_empty())
+        && m.compatibility_date.as_str() < "2024-04-03"
+        && !m.compatibility_flags.iter().any(|f| f == "rpc")
+    {
+        bail!("rate limits and workflows need a compatibility date of 2024-04-03 or later, or the flag rpc");
     }
     Ok(())
 }
@@ -548,6 +672,9 @@ impl Store {
                 "worker {name} exists or existed: a new worker needs a name never used before"
             ))
             .into());
+        }
+        if !manifest.workflows.is_empty() {
+            self.check_workflow_names(manifest).await?;
         }
         let previous = self.get_worker(name).await?;
         let claimed = self.claim_hosts(name, &manifest.hosts).await?;
@@ -739,6 +866,28 @@ impl Store {
         }))
     }
 
+    /// A Workflow's instances live under its name alone, so another worker
+    /// defining the same name would share them.
+    async fn check_workflow_names(&self, manifest: &WorkerManifest) -> Result<()> {
+        for other in self.list_workers().await? {
+            if other.name == manifest.name {
+                continue;
+            }
+            if let Some(w) = other
+                .workflows
+                .iter()
+                .find(|w| manifest.workflows.iter().any(|m| m.name == w.name))
+            {
+                return Err(Conflict(format!(
+                    "workflow {} is defined by worker {}",
+                    w.name, other.name
+                ))
+                .into());
+            }
+        }
+        Ok(())
+    }
+
     pub async fn version_code(&self, name: &str, version: &str) -> Result<Option<Bytes>> {
         let Some(m) = self.version_manifest(name, version).await? else {
             return Ok(None);
@@ -749,6 +898,9 @@ impl Store {
     /// Make an existing manifest live again (rollback/forward). Code is already stored.
     pub async fn activate(&self, manifest: &WorkerManifest) -> Result<()> {
         validate_manifest(manifest)?;
+        if !manifest.workflows.is_empty() {
+            self.check_workflow_names(manifest).await?;
+        }
         if self.get(&manifest.module_key()).await?.is_none() {
             bail!(
                 "code for {} version {} is missing",
