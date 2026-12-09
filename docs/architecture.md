@@ -53,6 +53,7 @@ Queues and Cron on top. So celeiro ships no storage code of its own.
 | Public HTTP: Host → Worker, `cf-connecting-ip`, `cf-celeiro-node` | `celeiro-router` | workerd binds fixed sockets per config |
 | SYS: celeiro's own API (server, the `env.SYS` JS wrapper, read/admin grants) | `celeiro-sys`, `celeiro-runtime/src/sys.js` | Cloudflare has no such binding |
 | Node heartbeats and request stats | `celeiro-router`, `celeiro-sys` | workerd has no metrics of this kind |
+| Counting workerd's traces (invocations, KV/R2/D1/queue calls) into metrics; storage per database, namespace and bucket | `celeiro-sys` | workerd exports spans (`tracing.otlp`) but keeps no counters |
 | Cluster settings: address, ports, key (generated into the bucket) | `celeiro-cli` | — |
 | Azure Blob Storage: an S3 endpoint on loopback answered with Azure's native, atomic calls | `celeiro-azure` | workerd's cluster speaks S3 and GCS only |
 | Packaging: Docker image, systemd unit | `Dockerfile`, `deploy/` | — |

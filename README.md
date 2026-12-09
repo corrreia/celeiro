@@ -79,6 +79,7 @@ await env.SYS.workers.list()                 // live manifests
 await env.SYS.workers.versions("demo")       // [{ id, created_ms, main_module, live }]
 await env.SYS.workers.code("demo", version)
 await env.SYS.nodes.list()                   // heartbeats + counters of every node
+await env.SYS.inventory()                    // bucket usage per database, namespace, bucket, class
 // admin only:
 await env.SYS.workers.deploy("demo", { code, hosts: ["demo.example.com"] })
 await env.SYS.workers.rollback("demo", version)
@@ -102,10 +103,38 @@ binding to celeiro's unix socket; every method is one plain HTTP/JSON request
   Worker and the dashboard read: no node talks to another.
 - The dashboard has no login yet. Keep it on a trusted network.
 
-Metrics: point Prometheus/VictoriaMetrics at the `metrics` Worker
-(`deploy/victoriametrics-scrape.yml`). Series: `celeiro_node_up`,
-`celeiro_requests_total{node,worker,code}`, `celeiro_request_duration_seconds`
-(histogram), `celeiro_workerd_restarts_total`, `celeiro_worker_info`, …
+## Metrics
+
+Point Prometheus or VictoriaMetrics at the `metrics` Worker
+(`deploy/victoriametrics-scrape.yml`). Any node answers for the whole
+cluster. Per-node series carry `node`; sum it away for cluster totals.
+
+| Where it comes from | Series |
+|---|---|
+| Manifests | `celeiro_resources{kind}` (workers, D1 databases, KV namespaces, R2 buckets, queues, crons, Durable Object classes), `celeiro_*_info` |
+| Each node | `celeiro_node_up`, `celeiro_node_generation`, `celeiro_process_cpu_seconds_total{process=celeiro\|workerd}`, `celeiro_process_resident_memory_bytes`, `celeiro_machine_*` |
+| The router | `celeiro_requests_total{worker,code}`, `celeiro_request_duration_seconds` |
+| workerd's traces | `celeiro_invocations_total{worker,handler,class}`, `celeiro_kv_operations_total{namespace,op,cache}`, `celeiro_r2_operations_total{bucket,op}`, `celeiro_r2_bytes_total`, `celeiro_d1_queries_total{database}`, `celeiro_d1_rows_read_total`, `celeiro_d1_calls_total{worker,op}`, `celeiro_queue_sends_total`, `celeiro_queue_messages_delivered_total`, `celeiro_cron_runs_total`, `celeiro_do_active_objects`, `celeiro_do_storage_operations_total`, `celeiro_subrequests_total`, each with `_errors_total` and a `_duration_seconds` histogram |
+| A listing of the bucket (every 60 s at most) | `celeiro_storage_bytes{area}`, `celeiro_d1_database_storage_bytes`, `celeiro_d1_database_size_bytes`, `celeiro_kv_namespace_storage_bytes`, `celeiro_r2_bucket_bytes`, `celeiro_r2_bucket_objects`, `celeiro_do_objects`, `celeiro_queue_storage_bytes`, `celeiro_storage_orphaned_bytes` |
+
+The trace counts use workerd's own OpenTelemetry export: celeiro sets
+`tracing.otlp` to a unix socket it serves and counts the spans (one per
+invocation and one per binding call) without keeping them. Durable Object
+work, D1 queries included, is counted on the node that runs the object.
+Storage is attributed by computing each object's path the way workerd does
+(`do/<namespace hash>/<object id>`), so nothing is asked of workerd.
+
+Costs and limits:
+- **Throughput:** in a local benchmark of a page making about 15 binding
+  calls per request, it cost about 6% of throughput. Turn it off with
+  `CELEIRO_TELEMETRY=false`. Router metrics, process metrics and storage
+  metrics stay.
+- **CPU time:** workerd doesn't measure it per invocation, so durations are
+  wall time.
+- **D1 and queue-send spans:** they don't name their binding. A worker's calls
+  are attributed when it has exactly one D1 database or queue binding.
+- **Your own OpenTelemetry collector:** while celeiro holds `tracing.otlp`, a
+  collector of your own can't receive workerd's traces too.
 
 ## Azure Blob Storage
 
@@ -215,7 +244,7 @@ Conformance suites: `examples/r2-test` and `examples/kv-test` (see headers).
 | `celeiro-router` | public HTTP ingress: Host → workerd unix socket; request stats |
 | `celeiro-runtime` | renders workerd's config, runs/swaps workerd generations in its cluster |
 | `celeiro-storage` | S3 access, worker manifests, conformance checks |
-| `celeiro-sys` | the SYS API and node heartbeats |
+| `celeiro-sys` | the SYS API, node heartbeats, the trace collector and the bucket inventory |
 | `celeiro-azure` | S3 endpoint on loopback backed by Azure Blob Storage |
 
 Bucket layout: `workers/<name>/manifest.json` (pointer),

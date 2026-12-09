@@ -55,6 +55,15 @@ class Sys {
     return this.#api.fetch(new Request(`http://sys${url.pathname}${url.search}`, req));
   }
 
+  /**
+   * What the cluster stores: bytes and objects per area, D1 database, KV
+   * namespace, queue, R2 bucket and Durable Object class, from one listing
+   * of the bucket (cached 60 s on each node).
+   */
+  inventory() {
+    return this.#call("GET", "/inventory");
+  }
+
   /** Who this binding is: { access: "read" | "admin" }. */
   whoami() {
     return this.#call("GET", "/whoami");

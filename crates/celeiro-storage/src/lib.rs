@@ -236,6 +236,25 @@ impl Store {
             .collect())
     }
 
+    /// Keys under `prefix` with their sizes in bytes, relative to the store prefix.
+    pub async fn list_sizes(&self, prefix: &str) -> Result<Vec<(String, u64)>> {
+        let base = self.key(prefix);
+        let strip = self.prefix.as_ref().len();
+        let metas: Vec<_> = self
+            .inner
+            .list(Some(&base))
+            .try_collect()
+            .await
+            .with_context(|| format!("list {prefix}"))?;
+        Ok(metas
+            .into_iter()
+            .map(|m| {
+                let key = m.location.as_ref()[strip..].trim_start_matches('/').to_string();
+                (key, m.size)
+            })
+            .collect())
+    }
+
     /// Create only if absent (`If-None-Match: *`).
     pub async fn put_if_absent(&self, key: &str, data: Bytes) -> Result<CondPut> {
         self.put_mode(key, data, PutMode::Create).await

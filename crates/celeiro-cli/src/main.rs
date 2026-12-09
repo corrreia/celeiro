@@ -47,6 +47,10 @@ enum Cmd {
         /// How often this node publishes its health and counters to S3, in seconds.
         #[arg(long, env = "CELEIRO_HEARTBEAT_INTERVAL", default_value_t = 10)]
         heartbeat_interval: u64,
+        /// Count invocations and binding calls (KV, R2, D1, queues, Durable
+        /// Objects) from workerd's traces, for the metrics worker.
+        #[arg(long, env = "CELEIRO_TELEMETRY", default_value_t = true, action = clap::ArgAction::Set)]
+        telemetry: bool,
         #[command(flatten)]
         cluster: ClusterArgs,
     },
@@ -233,6 +237,7 @@ async fn main() -> Result<()> {
             poll_interval,
             node_name,
             heartbeat_interval,
+            telemetry,
             cluster,
         } => {
             let node_name = node_name
@@ -261,6 +266,8 @@ async fn main() -> Result<()> {
             tracing::info!(advertise = %cluster.advertise_ip, port = cluster.port, bucket = %cluster.bucket_url, "joining workerd cluster");
             let sys_read_socket = data_dir.join("sys-read.sock");
             let sys_admin_socket = data_dir.join("sys-admin.sock");
+            let telemetry_socket = telemetry.then(|| data_dir.join("telemetry.sock"));
+            let collector = Arc::new(celeiro_sys::Telemetry::default());
             let cfg = RuntimeConfig {
                 workerd_bin,
                 data_dir,
@@ -268,6 +275,7 @@ async fn main() -> Result<()> {
                 cluster,
                 sys_read_socket: Some(sys_read_socket.clone()),
                 sys_admin_socket: Some(sys_admin_socket.clone()),
+                telemetry_socket: telemetry_socket.clone(),
             };
             // The runtime outlives the signal: it stops workerd gracefully,
             // handing Durable Objects to peers, and only then returns.
@@ -281,7 +289,13 @@ async fn main() -> Result<()> {
                 r = celeiro_router::serve(listen, routes, node_name.clone(), stats.clone(), ready_rx) => r,
                 r = celeiro_sys::serve(&sys_read_socket, store.clone(), false) => r,
                 r = celeiro_sys::serve(&sys_admin_socket, store.clone(), true) => r,
-                r = celeiro_sys::heartbeat(store, stats, node_name, Duration::from_secs(heartbeat_interval.max(1))) => r,
+                r = celeiro_sys::heartbeat(store, stats, collector.clone(), node_name, Duration::from_secs(heartbeat_interval.max(1))) => r,
+                r = async {
+                    match &telemetry_socket {
+                        Some(sock) => celeiro_sys::telemetry::serve(sock, collector.clone()).await,
+                        None => std::future::pending().await,
+                    }
+                } => r,
             }
         }
         Cmd::Deploy {

@@ -46,6 +46,8 @@ pub struct RuntimeConfig {
     /// celeiro's SYS API sockets (read-only and admin), used for `sys` grants.
     pub sys_read_socket: Option<PathBuf>,
     pub sys_admin_socket: Option<PathBuf>,
+    /// celeiro's trace collector socket; None leaves workerd's tracing off.
+    pub telemetry_socket: Option<PathBuf>,
 }
 
 /// How each generation joins workerd's cluster.
@@ -250,6 +252,7 @@ async fn start_generation(
     let paths = RenderPaths {
         sys_read: cfg.sys_read_socket.as_deref(),
         sys_admin: cfg.sys_admin_socket.as_deref(),
+        telemetry: cfg.telemetry_socket.as_deref(),
     };
     tokio::fs::write(&config_path, render(&locals, paths)?).await?;
     // This instance's own copy of the Durable Objects it leads; the bucket's

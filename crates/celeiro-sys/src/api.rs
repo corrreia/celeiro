@@ -10,6 +10,8 @@
 //!   DELETE /workers/<name>                   undeploy               (admin)
 //!   GET    /nodes                            node heartbeats
 //!   DELETE /nodes/<node>                     forget a node          (admin)
+//!   GET    /inventory                        storage per area, database, namespace,
+//!                                            queue, bucket and class (cached 60 s)
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -355,6 +357,7 @@ async fn handle(req: Request<Incoming>, store: &Store, admin: bool) -> ApiResult
             }
             ok(out)
         }
+        (&Method::GET, ["inventory"]) => ok(crate::inventory::get(store).await?),
         (&Method::DELETE, ["nodes", node]) => {
             if node.is_empty()
                 || !node

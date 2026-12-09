@@ -2,10 +2,16 @@
 //!
 //! Served on two unix sockets, one refusing writes, wired into workerd as the
 //! `env.SYS` binding. Every node serves it identically from S3, plus a
-//! heartbeat that publishes this node's health and counters for the others.
+//! heartbeat that publishes this node's health and counters for the others,
+//! and the collector that turns workerd's traces into those counters.
 
 mod api;
 mod heartbeat;
+pub mod ids;
+mod inventory;
+mod process;
+pub mod telemetry;
 
 pub use api::serve;
 pub use heartbeat::{NodeReport, heartbeat};
+pub use telemetry::Telemetry;

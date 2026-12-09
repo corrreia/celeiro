@@ -274,14 +274,18 @@ name = "celeiro-sys"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64",
  "bytes",
  "celeiro-router",
  "celeiro-storage",
+ "hmac",
  "http-body-util",
  "hyper",
  "hyper-util",
+ "libc",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
  "tracing",
  "uuid",

@@ -3,6 +3,9 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use celeiro_router::{Stats, WorkerStats};
+
+use crate::process::{ProcessReport, ProcessSampler};
+use crate::telemetry::{Telemetry, TelemetryReport};
 use celeiro_storage::Store;
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +25,11 @@ pub struct NodeReport {
     pub generation_failures: u64,
     pub unrouted_requests: u64,
     pub workers: BTreeMap<String, WorkerStats>,
+    /// Invocations and binding calls, from workerd's traces.
+    #[serde(default)]
+    pub telemetry: TelemetryReport,
+    #[serde(default)]
+    pub process: ProcessReport,
 }
 
 pub fn now_ms() -> u64 {
@@ -38,10 +46,12 @@ pub fn node_key(node: &str) -> String {
 pub async fn heartbeat(
     store: Store,
     stats: Arc<Stats>,
+    telemetry: Arc<Telemetry>,
     node: String,
     interval: Duration,
 ) -> anyhow::Result<()> {
     let started_ms = now_ms();
+    let mut sampler = ProcessSampler::default();
     let mut tick = tokio::time::interval(interval);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -58,6 +68,8 @@ pub async fn heartbeat(
             generation_failures: Stats::get(&stats.generation_failures),
             unrouted_requests: Stats::get(&stats.unrouted),
             workers: stats.workers(),
+            telemetry: telemetry.report(),
+            process: sampler.sample(),
         };
         match serde_json::to_vec(&report) {
             Ok(json) => {
