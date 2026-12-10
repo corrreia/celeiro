@@ -7,7 +7,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --release -p celeiro-cli && cp target/release/celeiro /celeiro
 
 FROM debian:trixie-slim AS workerd
-ARG WORKERD_VERSION=1.20261208.1
+ARG WORKERD_VERSION=1.20261209.1
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY scripts/fetch-workerd.sh /fetch-workerd.sh
 RUN WORKERD_VERSION=${WORKERD_VERSION} /fetch-workerd.sh /out

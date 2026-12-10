@@ -4,7 +4,7 @@ The dashboard is an ordinary Worker. What makes them special is a
 `sys` grant, which only the CLI (S3 credentials) can give:
 
 ```sh
-celeiro deploy system/dash/worker.js --name dash --host dash.celeiro.example.com --sys admin
+celeiro deploy -c system/dash --host dash.celeiro.example.com --sys admin
 ```
 
 A granted Worker gets `env.SYS`, a native workerd wrapped binding:
@@ -13,10 +13,16 @@ A granted Worker gets `env.SYS`, a native workerd wrapped binding:
 await env.SYS.workers.list()                 // live manifests
 await env.SYS.workers.versions("demo")       // [{ id, created_ms, main_module, live }]
 await env.SYS.workers.code("demo", version)
+await env.SYS.workers.secrets.list("demo")   // names only: no grant can read a value
 await env.SYS.nodes.list()                   // heartbeats + counters of every node
 await env.SYS.inventory()                    // bucket usage per database, namespace, bucket, class
 // admin only:
-await env.SYS.workers.deploy("demo", { code, hosts: ["demo.example.com"] })
+await env.SYS.workers.deploy("demo", {
+  code, hosts: ["demo.example.com"],
+  config: { compatibility_date: "2026-12-01", kv_namespaces: [{ binding: "KV", id: "demo" }] },
+})                                           // config: the worker's wrangler.jsonc, as an object
+await env.SYS.workers.secrets.put("demo", "API_KEY", "…")
+await env.SYS.workers.secrets.delete("demo", "API_KEY")
 await env.SYS.workers.rollback("demo", version)
 await env.SYS.workers.delete("demo")
 

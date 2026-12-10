@@ -1,12 +1,12 @@
-//! The node's resources from `/proc`: CPU and memory of celeiro and of its
-//! workerd processes, and the machine's CPU, memory and load. Empty off Linux.
+//! CPU and memory of celeiro and of its workerd processes, from `/proc`.
+//! Empty off Linux. The machine's own CPU, memory and load are left to the
+//! operator's node exporter: they are not celeiro's.
 
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
 pub struct ProcessReport {
     /// CPU seconds used by celeiro itself.
     pub celeiro_cpu_s: f64,
@@ -16,13 +16,6 @@ pub struct ProcessReport {
     /// Resident memory of the running workerd processes (two during a swap).
     pub workerd_rss_bytes: u64,
     pub workerd_processes: u64,
-    pub machine_cpus: u64,
-    /// The machine's CPU time, all cores, since boot.
-    pub machine_cpu_busy_s: f64,
-    pub machine_cpu_idle_s: f64,
-    pub machine_memory_total_bytes: u64,
-    pub machine_memory_available_bytes: u64,
-    pub machine_load1: f64,
 }
 
 /// Keeps the CPU time of workerd processes that have exited, so the total
@@ -35,12 +28,7 @@ pub struct ProcessSampler {
 
 impl ProcessSampler {
     pub fn sample(&mut self) -> ProcessReport {
-        let mut r = ProcessReport {
-            machine_cpus: std::thread::available_parallelism()
-                .map(|n| n.get() as u64)
-                .unwrap_or(0),
-            ..Default::default()
-        };
+        let mut r = ProcessReport::default();
         if !cfg!(target_os = "linux") {
             return r;
         }
@@ -73,43 +61,6 @@ impl ProcessSampler {
         r.workerd_cpu_s = self.exited_cpu_s + now.values().sum::<f64>();
         self.seen = now;
 
-        if let Ok(s) = std::fs::read_to_string("/proc/stat")
-            && let Some(cpu) = s.lines().next().filter(|l| l.starts_with("cpu "))
-        {
-            let v: Vec<f64> = cpu
-                .split_whitespace()
-                .skip(1)
-                .filter_map(|x| x.parse().ok())
-                .collect();
-            // user nice system idle iowait irq softirq steal …
-            let idle = v.get(3).copied().unwrap_or(0.0) + v.get(4).copied().unwrap_or(0.0);
-            let total: f64 = v.iter().take(8).sum();
-            r.machine_cpu_idle_s = idle / tick;
-            r.machine_cpu_busy_s = (total - idle) / tick;
-        }
-        if let Ok(s) = std::fs::read_to_string("/proc/meminfo") {
-            for l in s.lines() {
-                let kb = |l: &str| {
-                    l.split_whitespace()
-                        .nth(1)
-                        .and_then(|v| v.parse::<u64>().ok())
-                        .unwrap_or(0)
-                        * 1024
-                };
-                if l.starts_with("MemTotal:") {
-                    r.machine_memory_total_bytes = kb(l);
-                } else if l.starts_with("MemAvailable:") {
-                    r.machine_memory_available_bytes = kb(l);
-                }
-            }
-        }
-        if let Ok(s) = std::fs::read_to_string("/proc/loadavg") {
-            r.machine_load1 = s
-                .split_whitespace()
-                .next()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(0.0);
-        }
         r
     }
 }
@@ -168,7 +119,5 @@ mod tests {
     fn samples_this_process() {
         let r = ProcessSampler::default().sample();
         assert!(r.celeiro_rss_bytes > 0);
-        assert!(r.machine_memory_total_bytes >= r.machine_memory_available_bytes);
-        assert!(r.machine_cpus > 0);
     }
 }

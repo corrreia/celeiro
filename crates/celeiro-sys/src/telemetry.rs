@@ -7,10 +7,12 @@
 //! heartbeat publishes with the node's other counters. Spans themselves are
 //! not kept.
 //!
-//! Span names and attributes are workerd's (schema of workerd 1.20261203):
+//! Span names and attributes are workerd's (schema of workerd 1.20261209):
 //! invocations carry `cloudflare.handler_type` and `cloudflare.outcome`,
 //! binding calls are `kv_*`, `r2_*`, `d1_*`, `queue_send`,
-//! `durable_object_storage_*`, and subrequests are `fetch`.
+//! `durable_object_storage_*`, and subrequests are `fetch`. Synchronous SQL and
+//! KV calls inside a Durable Object (so a D1 database's own queries) have no
+//! span: D1's rows come from the binding's `d1_*` spans.
 
 use std::collections::{BTreeMap, HashMap};
 use std::convert::Infallible;
@@ -43,12 +45,9 @@ const ACTIVE_WINDOW: Duration = Duration::from_secs(300);
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Series {
     pub n: u64,
-    #[serde(default)]
     pub err: u64,
-    #[serde(default)]
     pub ms: f64,
     /// Cumulative counts per bucket of [`LATENCY_BUCKETS_MS`]; the last is +Inf.
-    #[serde(default)]
     pub b: Vec<u64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub x: BTreeMap<String, f64>,
@@ -85,7 +84,7 @@ pub struct SeriesOut {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct GaugeOut {
-    /// Family: d1_db_size, do_active.
+    /// Family: do_active.
     pub f: String,
     pub l: BTreeMap<String, String>,
     pub v: f64,
@@ -93,7 +92,6 @@ pub struct GaugeOut {
 
 /// What the heartbeat publishes. Counters are cumulative since the process started.
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
 pub struct TelemetryReport {
     pub enabled: bool,
     pub spans: u64,
@@ -107,7 +105,6 @@ pub struct TelemetryReport {
 #[derive(Default)]
 struct Inner {
     series: BTreeMap<(&'static str, Labels), Series>,
-    gauges: BTreeMap<(&'static str, Labels), f64>,
     /// (service, class, object id) → last invocation.
     active: HashMap<(String, String, String), Instant>,
 }
@@ -134,20 +131,14 @@ impl Telemetry {
             *active.entry((svc.clone(), class.clone())).or_default() += 1.0;
         }
         let labels = |l: &Labels| l.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
-        let mut gauges: Vec<GaugeOut> = inner
-            .gauges
-            .iter()
-            .map(|((f, l), v)| GaugeOut {
-                f: f.to_string(),
-                l: labels(l),
-                v: *v,
-            })
-            .collect();
-        gauges.extend(active.into_iter().map(|((service, class), v)| GaugeOut {
+        let gauges: Vec<GaugeOut> = active
+            .into_iter()
+            .map(|((service, class), v)| GaugeOut {
             f: "do_active".into(),
             l: BTreeMap::from([("service".into(), service), ("class".into(), class)]),
             v,
-        }));
+            })
+            .collect();
         TelemetryReport {
             enabled: self.enabled.load(Ordering::Relaxed),
             spans: self.spans.load(Ordering::Relaxed),
@@ -317,32 +308,6 @@ impl Telemetry {
             );
         } else if let Some(op) = name.strip_prefix("durable_object_storage_") {
             let class = get("cloudflare.entrypoint").to_string();
-            let object = get("cloudflare.durable_object.id").to_string();
-            if class == "D1Database" && !object.is_empty() {
-                // The database's own reads and writes, and its size.
-                if op == "getDatabaseSize" {
-                    let v = num("cloudflare.durable_object.response.db_size");
-                    self.gauge(inner, "d1_db_size", vec![("object", object.clone())], v);
-                }
-                let rows = [
-                    (
-                        "rows_read",
-                        num("cloudflare.durable_object.response.rows_read"),
-                    ),
-                    (
-                        "rows_written",
-                        num("cloudflare.durable_object.response.rows_written"),
-                    ),
-                ];
-                if rows.iter().any(|(_, v)| *v > 0.0) {
-                    self.add(
-                        inner,
-                        "d1_db",
-                        vec![("object", object), ("method", String::new())],
-                        &rows,
-                    );
-                }
-            }
             self.observe(
                 inner,
                 "do_storage",
@@ -390,20 +355,6 @@ impl Telemetry {
         }
     }
 
-    /// Sums without counting a call.
-    fn add(&self, inner: &mut Inner, f: &'static str, l: Labels, extra: &[(&str, f64)]) {
-        if let Some(s) = self.slot(inner, f, l) {
-            for (k, v) in extra {
-                *s.x.entry(k.to_string()).or_default() += v;
-            }
-        }
-    }
-
-    fn gauge(&self, inner: &mut Inner, f: &'static str, l: Labels, v: f64) {
-        if inner.gauges.len() < MAX_SERIES || inner.gauges.contains_key(&(f, l.clone())) {
-            inner.gauges.insert((f, l), v);
-        }
-    }
 }
 
 fn arr<'a>(v: &'a Value, k: &str) -> &'a [Value] {
@@ -665,34 +616,10 @@ mod tests {
                     6,
                     false,
                 ),
-                span(
-                    "durable_object_storage_exec",
-                    &[
-                        ("cloudflare.entrypoint", json!("D1Database")),
-                        ("cloudflare.durable_object.id", json!("cd")),
-                        ("cloudflare.durable_object.response.rows_read", json!("3")),
-                        (
-                            "cloudflare.durable_object.response.rows_written",
-                            json!("1"),
-                        ),
-                    ],
-                    1,
-                    false,
-                ),
-                span(
-                    "durable_object_storage_getDatabaseSize",
-                    &[
-                        ("cloudflare.entrypoint", json!("D1Database")),
-                        ("cloudflare.durable_object.id", json!("cd")),
-                        ("cloudflare.durable_object.response.db_size", json!("16384")),
-                    ],
-                    0,
-                    false,
-                ),
             ],
         ));
         let r = t.report();
-        assert_eq!(r.spans, 14);
+        assert_eq!(r.spans, 12);
         let get = find(
             &r,
             "invocation",
@@ -729,12 +656,6 @@ mod tests {
             find(&r, "d1_db", &[("object", "cd"), ("method", "run")]).n,
             1
         );
-        assert_eq!(
-            find(&r, "d1_db", &[("object", "cd"), ("method", "")]).x["rows_read"],
-            3.0
-        );
-        let size = r.gauges.iter().find(|g| g.f == "d1_db_size").unwrap();
-        assert_eq!(size.v, 16384.0);
         let active: Vec<_> = r.gauges.iter().filter(|g| g.f == "do_active").collect();
         assert_eq!(active.len(), 2); // Visits on demo, D1Database on celeiro-d1
     }

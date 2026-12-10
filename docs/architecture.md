@@ -48,14 +48,14 @@ Queues, Cron and Workflows on top. So celeiro ships no storage code of its own.
 
 | Responsibility | Crate | Why workerd doesn't do it |
 |---|---|---|
-| Deploys, versions, rollback | `celeiro-storage`, `celeiro-cli` | workerd's own deploys (`workerd deploy`) are read only at startup |
+| Deploys, versions, rollback, from a worker's own `wrangler.jsonc` | `celeiro-storage`, `celeiro-cli` | workerd's own deploys (`workerd deploy`) are read only at startup, and can't have bindings yet |
+| Secrets per worker, kept across deploys | `celeiro-storage`, `celeiro-runtime` | workerd reads secrets from its environment; something has to put them there on every node |
 | Turning manifests into one workerd config, identical on every node; zero-downtime reloads; crash restarts | `celeiro-runtime` | workerd reads a config file once |
 | Public HTTP: Host → Worker, `cf-connecting-ip`, `cf-celeiro-node` | `celeiro-router` | workerd binds fixed sockets per config |
 | SYS: celeiro's own API (server, the `env.SYS` JS wrapper, read/admin grants) | `celeiro-sys`, `celeiro-runtime/src/sys.js` | Cloudflare has no such binding |
 | Node heartbeats and request stats | `celeiro-router`, `celeiro-sys` | workerd has no metrics of this kind |
 | Counting workerd's traces (invocations, KV/R2/D1/queue calls) into metrics; storage per database, namespace and bucket | `celeiro-sys` | workerd exports spans (`tracing.otlp`) but keeps no counters |
 | Cluster settings: address, ports, key (generated into the bucket) | `celeiro-cli` | — |
-| Azure Blob Storage: an S3 endpoint on loopback answered with Azure's native, atomic calls | `celeiro-azure` | workerd's cluster speaks S3 and GCS only |
 | Packaging: Docker image, systemd unit | `Dockerfile`, `deploy/` | — |
 
 SYS is the one binding where celeiro writes the JS API, because Cloudflare has
@@ -93,8 +93,8 @@ Objects lived on one machine's disk, and there was no D1 or Queues backend.
 celeiro used to implement the R2 and KV protocols itself, translating to S3.
 Since workerd 1.20261203 those protocols are answered by workerd's own bundled
 Workers, which store everything in the cluster's bucket, so celeiro dropped
-its versions (about 2,500 lines). The S3 credentials are now given to
-workerd. User code still can't read them: no binding exposes the environment.
+its versions (about 2,500 lines). The bucket's credentials are now given to
+workerd, which reads the same variables as celeiro (`AWS_*`, `GOOGLE_APPLICATION_CREDENTIALS` and `GCE_METADATA_HOST`, or `AZURE_*`). User code still can't read them: no binding exposes the environment.
 
 ## Is "everything in the bucket" the same as Cloudflare?
 
@@ -122,16 +122,16 @@ speed is bounded by your S3.
 
 | workerd feature | Notes |
 |---|---|
-| Workflows | `/workerd/workflows.js` ships; needs a `--workflow` binding |
-| Rate limiting, Secrets Store | `/workerd/ratelimit.js`, `/workerd/secrets-store.js` ship |
+| Secrets Store | `/workerd/secrets-store.js` ships; per-Worker secrets (`celeiro secret`) are text bindings from the environment instead |
 | Cache API | `cache` services; in a cluster, shared across instances |
-| Tracing / logs | `WORKERD_OTEL=1` writes OTLP to the bucket, or to a collector |
+| Tracing / logs | celeiro counts workerd's spans; exporting them to a collector of yours is not wired |
 | Static assets | `assets` services |
 
 ## Bucket layout
 
 `workers/<name>/manifest.json` (pointer), `workers/<name>/versions/<version>/`
 (code and manifest), `hosts/<host>` (which worker owns a hostname),
-`nodes/<node>.json` (heartbeats), `cluster/key`, and `workerd/` (workerd's own
+`nodes/<node>.json` (heartbeats), `secrets/<worker>/` (secret values),
+`cluster/key`, and `workerd/` (workerd's own
 state: leases, Durable Objects, R2 objects, KV blobs, alarms). Code is written
 before the manifest, so a node never sees a manifest pointing at missing code.

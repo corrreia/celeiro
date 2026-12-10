@@ -19,6 +19,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use bytes::Bytes;
+use celeiro_storage::workerd::{
+    QUEUE_SHARDS, bundled_unique_key, class_unique_key, queue_shard_name, workflow_namespace_key,
+};
 use celeiro_storage::{CondPut, Store, WorkerManifest};
 use serde::Serialize;
 use tokio::sync::Mutex;
@@ -43,7 +46,6 @@ fn claim_stale(took_ms: u64) -> Duration {
 const SHARED: &str = "cluster/inventory.json";
 const CLAIM: &str = "cluster/inventory.scanning";
 /// workerd's bundled queue Worker spreads a queue over this many shards, `<queue>#<n>`.
-const QUEUE_SHARDS: u32 = 1024;
 const DO_PREFIX: &str = "workerd/v1/do/";
 const R2_PREFIX: &str = "workerd/v1/services/r2/";
 const KV_PREFIX: &str = "workerd/v1/services/kv/";
@@ -232,36 +234,42 @@ pub fn scan(workers: &[WorkerManifest], keys: &[(String, u64)]) -> Inventory {
             .map(|n| (object_id(key, n), n.to_string()))
             .collect()
     };
+    let (d1_key, kv_key, queues_key) = (
+        bundled_unique_key("d1"),
+        bundled_unique_key("kv"),
+        bundled_unique_key("queues"),
+    );
     let mut namespaces: HashMap<String, Namespace> = HashMap::new();
     namespaces.insert(
-        namespace_hash("celeiro.d1"),
+        namespace_hash(&d1_key),
         Namespace {
-            names: Some(by_name("celeiro.d1", &d1)),
+            names: Some(by_name(&d1_key, &d1)),
             owner: None,
             kind: Kind::D1,
         },
     );
     namespaces.insert(
-        namespace_hash("celeiro.kv"),
+        namespace_hash(&kv_key),
         Namespace {
-            names: Some(by_name("celeiro.kv", &kv)),
+            names: Some(by_name(&kv_key, &kv)),
             owner: None,
             kind: Kind::Kv,
         },
     );
+    let queues_key_ref = queues_key.as_str();
     let shards: HashMap<String, String> = queues
         .iter()
         .flat_map(|q| {
             (0..QUEUE_SHARDS).map(move |n| {
                 (
-                    object_id("celeiro.queues", &format!("{q}#{n}")),
+                    object_id(queues_key_ref, &queue_shard_name(q, n)),
                     q.to_string(),
                 )
             })
         })
         .collect();
     namespaces.insert(
-        namespace_hash("celeiro.queues"),
+        namespace_hash(&queues_key),
         Namespace {
             names: Some(shards),
             owner: None,
@@ -269,7 +277,7 @@ pub fn scan(workers: &[WorkerManifest], keys: &[(String, u64)]) -> Inventory {
         },
     );
     namespaces.insert(
-        namespace_hash("celeiro.cron"),
+        namespace_hash(&bundled_unique_key("cron")),
         Namespace {
             names: None,
             owner: None,
@@ -278,7 +286,7 @@ pub fn scan(workers: &[WorkerManifest], keys: &[(String, u64)]) -> Inventory {
     );
     for (worker, class) in &classes {
         namespaces.insert(
-            namespace_hash(&format!("{worker}-{class}")),
+            namespace_hash(&class_unique_key(worker, class)),
             Namespace {
                 names: None,
                 owner: Some(format!("{worker}\u{0}{class}")),
@@ -374,7 +382,7 @@ pub fn scan(workers: &[WorkerManifest], keys: &[(String, u64)]) -> Inventory {
         scanned_ms: now_ms(),
         took_ms: 0,
         areas,
-        d1: named(Kind::D1, &d1, &|n| vec![object_id("celeiro.d1", n)]),
+        d1: named(Kind::D1, &d1, &|n| vec![object_id(&d1_key, n)]),
         kv: named(Kind::Kv, &kv, &none),
         queues: named(Kind::Queues, &queues, &none),
         r2: r2
@@ -423,11 +431,6 @@ pub fn scan(workers: &[WorkerManifest], keys: &[(String, u64)]) -> Inventory {
     }
 }
 
-/// workerd's key for a Workflow's instances (`workflow_namespace_key` in its
-/// cluster code).
-fn workflow_namespace_key(workflow: &str) -> String {
-    format!("miniflare-workflows-{workflow}")
-}
 
 #[cfg(test)]
 mod tests {

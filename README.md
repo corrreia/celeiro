@@ -9,7 +9,8 @@
 
 Self-hosted Cloudflare Workers: a Rust platform around the real
 [workerd](https://github.com/cloudflare/workerd) runtime, with all state in an
-external S3-compatible store (RustFS, MinIO, R2, AWS, ...) or Azure Blob Storage.
+external S3-compatible store (RustFS, MinIO, R2, AWS, ...), Google Cloud Storage
+or Azure Blob Storage.
 
 > **Experimental.** Celeiro relies on workerd's cluster mode, which workerd
 > itself marks experimental, and pins one workerd release for that reason.
@@ -94,13 +95,14 @@ low latency close to the nodes.
 
 ```sh
 ./scripts/fetch-workerd.sh            # pinned workerd into ./bin
-cp .env.example .env                  # point at your S3 (bucket must exist)
+git submodule update --init --depth 1 # optional: its source, in third_party/workerd
+cp .env.example .env                  # point at your bucket (it must exist)
 set -a; . ./.env; set +a
 
-cargo run -- s3-check                 # verify the backend (incl. conditional writes)
+cargo run -- bucket-check             # verify the bucket (incl. conditional writes)
 CELEIRO_WORKERD_BIN=./bin/workerd cargo run -- serve
 
-cargo run -- deploy examples/hello/worker.js --name hello --host hello.localhost
+cargo run -- deploy -c examples/hello --host hello.localhost
 curl -H 'Host: hello.localhost' localhost:8080
 ```
 
@@ -115,11 +117,11 @@ On servers with systemd:
 docker build -t celeiro:dev . && cid=$(docker create celeiro:dev)
 mkdir -p dist && docker cp $cid:/usr/local/bin/celeiro dist/ && docker cp $cid:/usr/local/bin/workerd dist/ && docker rm $cid
 
-deploy/install-node.sh debian@node1 my-s3.env   # repeat per node; all identical
+deploy/install-node.sh debian@node1 my.env   # repeat per node; all identical
 ```
 
-`my-s3.env` holds the `CELEIRO_S3_*` variables (`.env.example` lists every
-variable). The unit (`deploy/celeiro.service`) runs as user `celeiro`,
+`my.env` holds `CELEIRO_BUCKET` and the bucket's credentials (`.env.example`
+lists every variable). The unit (`deploy/celeiro.service`) runs as user `celeiro`,
 listens on `:8080` and `:8081`, and is restarted by systemd (workerd dies
 with it).
 
@@ -158,22 +160,62 @@ What a node needs:
 | `CELEIRO_CLUSTER_STOP_TIMEOUT` | `8` | seconds a stopping node gets to hand off its objects |
 | `CELEIRO_OPS_LISTEN` | `0.0.0.0:8081` | `/livez`, `/readyz` and `/metrics` |
 | `CELEIRO_DRAIN_SECONDS` | `5` | seconds `/readyz` answers 503 before a stop |
+| `CELEIRO_TRUSTED_PROXIES` | none | load balancers whose `x-forwarded-for` gives `cf-connecting-ip` (addresses or CIDRs, comma-separated); otherwise it is the TCP peer's address |
 
-## Bindings
+## Bindings, vars and secrets
+
+A worker is described by its `wrangler.jsonc`, the same file `wrangler` and
+workerd read, so one project runs on all three unchanged:
+
+```jsonc
+{
+  "name": "app",
+  "main": "src/index.js",
+  "no_bundle": true,                    // celeiro uploads main as one module
+  "compatibility_date": "2026-12-01",
+  "routes": [{ "pattern": "app.example.com", "custom_domain": true }],
+  "vars": { "MODE": "production", "LIMITS": { "max": 10 } },
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "photos" }],
+  "kv_namespaces": [{ "binding": "CACHE", "id": "sessions" }],
+  "d1_databases": [{ "binding": "DB", "database_name": "main", "database_id": "main" }],
+  "durable_objects": { "bindings": [
+    { "name": "ROOMS", "class_name": "ChatRoom" },
+    { "name": "USERS", "class_name": "User", "script_name": "accounts" }  // another worker's class
+  ] },
+  "queues": {
+    "producers": [{ "binding": "JOBS", "queue": "jobs" }],
+    "consumers": [{ "queue": "jobs", "max_batch_size": 10 }]
+  },
+  "triggers": { "crons": ["*/5 * * * *"] },
+  "ratelimits": [{ "name": "LIMITER", "namespace_id": "api", "simple": { "limit": 100, "period": 60 } }],
+  "workflows": [{ "binding": "SIGNUP", "name": "signup", "class_name": "SignupFlow" }]
+}
+```
 
 ```sh
-celeiro deploy worker.js --name app --host app.example.com \
-  --r2 FILES=photos \                 # R2 bucket
-  --kv CACHE=sessions \               # KV namespace
-  --do ROOMS=ChatRoom \               # Durable Object class exported by this worker
-  --do USERS=User@accounts \          # ...or by another worker
-  --d1 DB=main \                      # D1 database
-  --queue JOBS=jobs \                 # send to a queue
-  --consume jobs,max_batch_size=10 \  # receive it in queue()
-  --cron "*/5 * * * *" \              # scheduled(), UTC, Cloudflare's dialect
-  --ratelimit LIMITER=api:100/60 \    # 100 calls per key per 60 s (or 10 s)
-  --workflow SIGNUP=signup:SignupFlow # a Workflow, steps in this worker's class
+celeiro deploy                          # reads ./wrangler.jsonc
+celeiro deploy -c path/to/project --host app.internal --label owner=42
+printf %s "$TOKEN" | celeiro secret put API_TOKEN --name app
 ```
+
+Field by field, the config means what it means to workerd
+(`crates/celeiro-storage/src/wrangler.rs` says where celeiro differs): a KV
+namespace is its `id`, an R2 bucket its `bucket_name`, a D1 database its
+`database_id`, each falling back to the binding name. Settings for deploys to
+Cloudflare (`observability`, `account_id`, ...) are ignored with a warning;
+unknown fields are errors. Hosts come from `--host` and from `routes` entries
+that are custom domains or bare hostnames. Not supported yet: `assets`,
+`secrets_store_secrets`, `exports`, environments (`env`), wrangler.toml, and
+bundling: `main` is uploaded as one ES module, as with `"no_bundle": true`
+(celeiro warns when a config leaves it out).
+
+**Vars** are part of a version, as on Cloudflare: strings become text
+bindings, anything else JSON. **Secrets** belong to the worker, not a version:
+deploys and rollbacks keep them, `celeiro secret put` (or SYS) changes them
+without a deploy, and every node restarts the worker's generation with the new
+value. Their values are kept in the bucket at `secrets/<worker>/`, never in a
+manifest, and reach workerd through its environment, never its config file.
+Whoever can read the bucket can read them, as they can the code.
 
 Each is the real Cloudflare API. R2 buckets, KV namespaces, D1 databases and
 queues are shared by name across workers. Differences worth knowing:
@@ -200,24 +242,26 @@ queues are shared by name across workers. Differences worth knowing:
 - Rate limits and Workflows are called over JS RPC: compatibility date
   2024-04-03 or later.
 
-Conformance suites: `examples/r2-test` and `examples/kv-test` (see headers).
+Smoke tests of a cluster's R2 and KV (workerd's bindings, wired by celeiro):
+`examples/r2-test` and `examples/kv-test` (see headers).
 
 ## Commands
 
 | | |
 |---|---|
 | `celeiro serve` | run a node: router on `:8080`, ops on `:8081`, workerd; polls the bucket for deploys |
-| `celeiro deploy <script> --name N --host H... [bindings]` | upload a single ES module worker |
+| `celeiro deploy [script] [-c wrangler.jsonc] [--name N] [--host H...]` | upload a worker, its bindings and vars from its wrangler config |
+| `celeiro secret put\|delete\|list --name N` | a worker's secrets (value of `put` on stdin) |
 | `celeiro list [--label k=v]` / `celeiro delete <name>` | manage workers |
 | `celeiro drain` / `celeiro undrain` | on a node: stop or resume asking for traffic (`/readyz`) |
-| `celeiro s3-check` | conformance check of the store |
+| `celeiro bucket-check` | conformance check of the bucket |
 
 ## More
 
+- [Scope](docs/scope.md): what celeiro is for, what it leaves to workerd, and what comes next
 - [Architecture](docs/architecture.md): what workerd does and what celeiro adds
 - [SYS](docs/sys.md): celeiro's API for system Workers (the dashboard)
 - [Metrics](docs/metrics.md): what `/metrics` exports, and its costs
-- [Azure Blob Storage](docs/azure.md): running on Azure instead of S3
 - [Names, hosts and labels](docs/naming.md): for platforms serving several users
 - `stress/`: a load test with hundreds of apps using every binding
 
@@ -226,10 +270,9 @@ Conformance suites: `examples/r2-test` and `examples/kv-test` (see headers).
 | `celeiro-cli` | the `celeiro` binary |
 | `celeiro-router` | public HTTP ingress: Host → workerd unix socket; request stats |
 | `celeiro-runtime` | renders workerd's config, runs/swaps workerd generations in its cluster |
-| `celeiro-storage` | S3 access, worker manifests, conformance checks |
+| `celeiro-storage` | bucket access (S3, Cloud Storage or Azure Blob), worker manifests, conformance checks |
 | `celeiro-sys` | the SYS API, node heartbeats, the trace collector and the bucket inventory |
 | `celeiro-ops` | the ops port: `/livez`, `/readyz` and `/metrics` |
-| `celeiro-azure` | S3 endpoint on loopback backed by Azure Blob Storage |
 
 ## Status
 
@@ -237,10 +280,14 @@ Works: deploy / redeploy / rollback / delete with hot reload,
 multiple nodes, workerd crash restart, R2, KV, Durable Objects, D1, Queues,
 Cron, Workflows, rate limits, SYS, a dashboard Worker, health checks and
 Prometheus metrics, on
-S3-compatible stores or Azure Blob Storage.
+S3-compatible stores (keys, a keys file, EKS Pod Identity or an ECS task role),
+Google Cloud Storage (a service account key or the metadata server, so GKE
+Workload Identity) or Azure Blob Storage (an account key or AKS Workload
+Identity), all reached by workerd natively, with workerd's variables.
 
-Not yet: multi-module bundles, wrangler config, secrets and vars, WebSockets
-through the router, TLS, Azure Entra ID (managed identity) auth, admission
+Not yet: multi-module bundles, static assets, WebSockets
+through the router, TLS, Azure VM managed identity (workerd takes only Workload
+Identity), admission
 control (a burst on cold Durable Objects can overload the store).
 
 ## License

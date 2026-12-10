@@ -2,8 +2,7 @@
 // /api/state and works out rates from the difference between polls, so the
 // dashboard itself keeps no state.
 //
-//   celeiro deploy system/dash/worker.js --name dash \
-//     --host dash.celeiro.example.com --sys admin
+//   celeiro deploy -c system/dash --host dash.celeiro.example.com --sys admin
 //
 // No login yet: anyone who can reach the host can roll back or delete
 // workers. Keep it on a trusted network.
@@ -185,6 +184,10 @@ function render() {
       ...(w.queues ?? []).map((b) => \`<span class="chip">\${esc(b.binding)} → Queue \${esc(b.queue)}</span>\`),
       ...(w.queue_consumers ?? []).map((c) => \`<span class="chip">consumes \${esc(c.queue)}</span>\`),
       ...(w.crons ?? []).map((c) => \`<span class="chip">cron \${esc(c)}</span>\`),
+      ...(w.ratelimits ?? []).map((r) => \`<span class="chip">\${esc(r.binding)} → rate limit \${esc(r.limit)}/\${esc(r.period)}s</span>\`),
+      ...(w.workflows ?? []).map((f) => \`<span class="chip">\${esc(f.binding)} → Workflow \${esc(f.name)}</span>\`),
+      ...Object.keys(w.vars ?? {}).map((k) => \`<span class="chip">\${esc(k)} → var</span>\`),
+      ...(w.secrets?.names ?? []).map((k) => \`<span class="chip">\${esc(k)} → secret</span>\`),
       ...Object.entries(w.labels ?? {}).map(([k, v]) => \`<span class="chip label">\${esc(k)}=\${esc(v)}</span>\`),
       ...(w.sys ? [\`<span class="chip sys">SYS \${esc(w.sys)}</span>\`] : []),
     ].join("");

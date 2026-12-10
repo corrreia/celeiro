@@ -64,22 +64,22 @@ pub async fn run_conformance(store: &Store) -> Result<Vec<CheckResult>> {
     );
 
     // If-Match  (lease renewal / compare-and-swap).
-    let etag = store.get_with_etag(&k("lease")).await?.and_then(|(_, e)| e);
-    match etag {
-        Some(etag) => {
+    let version = store.get_with_version(&k("lease")).await?.and_then(|(_, v)| v);
+    match version {
+        Some(version) => {
             let ok = store
-                .put_if_match(&k("lease"), Bytes::from_static(b"node-1b"), &etag)
+                .put_if_match(&k("lease"), Bytes::from_static(b"node-1b"), &version)
                 .await?;
             check(
-                "if-match (current etag)",
+                "if-match (current version)",
                 matches!(ok, CondPut::Written { .. }),
                 format!("{ok:?}"),
             );
             let stale = store
-                .put_if_match(&k("lease"), Bytes::from_static(b"node-3"), &etag)
+                .put_if_match(&k("lease"), Bytes::from_static(b"node-3"), &version)
                 .await?;
             check(
-                "if-match (stale etag rejected)",
+                "if-match (stale version rejected)",
                 stale == CondPut::PreconditionFailed,
                 format!("{stale:?}"),
             );
@@ -90,7 +90,7 @@ pub async fn run_conformance(store: &Store) -> Result<Vec<CheckResult>> {
                 format!("{v:?}"),
             );
         }
-        None => check("etag returned", false, "GET returned no ETag".into()),
+        None => check("version returned", false, "GET returned no ETag or generation".into()),
     }
 
     store.delete(&k("lease")).await?;

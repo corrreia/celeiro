@@ -1,0 +1,11 @@
+// celeiro deploy -c examples/r2-test --host r2-test.localhost
+{
+  "name": "r2-test",
+  "main": "worker.js",
+  "no_bundle": true,
+  "compatibility_date": "2026-12-01",
+  "r2_buckets": [
+    { "binding": "BUCKET", "bucket_name": "r2-test" },
+    { "binding": "OTHER", "bucket_name": "r2-test-other" }
+  ]
+}

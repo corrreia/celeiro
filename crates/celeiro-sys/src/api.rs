@@ -6,6 +6,9 @@
 //!   GET    /workers/<name>/versions          stored versions, newest first
 //!   GET    /workers/<name>/versions/<v>/code source
 //!   PUT    /workers/<name>                   deploy a new version   (admin)
+//!   GET    /workers/<name>/secrets           secret names (never values)
+//!   PUT    /workers/<name>/secrets/<key>     {"value": "..."}       (admin)
+//!   DELETE /workers/<name>/secrets/<key>                            (admin)
 //!   POST   /workers/<name>/rollback          {"version": "..."}     (admin)
 //!   DELETE /workers/<name>                   undeploy               (admin)
 //!   GET    /nodes                            node heartbeats
@@ -19,10 +22,8 @@ use std::path::Path;
 
 use anyhow::Result;
 use bytes::Bytes;
-use celeiro_storage::{
-    Conflict, DeployMode,
-    D1Binding, DurableObjectBinding, KvNamespaceBinding, QueueBinding, QueueConsumer, R2BucketBinding, RateLimitBinding, Store, WorkerManifest, WorkflowBinding, validate_worker_name,
-};
+use celeiro_storage::wrangler::Wrangler;
+use celeiro_storage::{Conflict, DeployMode, Store, WorkerManifest, validate_worker_name};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
 use hyper::header::{CONTENT_TYPE, HeaderValue};
@@ -37,8 +38,6 @@ use crate::heartbeat::{NodeReport, node_key, now_ms};
 
 /// Deploy bodies carry the code; same cap as a Cloudflare worker upload.
 const MAX_BODY: usize = 10 * 1024 * 1024;
-/// Default compatibility date for deploys that don't name one.
-const DEFAULT_COMPATIBILITY_DATE: &str = "2026-12-01";
 
 pub async fn serve(socket: &Path, store: Store, admin: bool) -> Result<()> {
     let _ = std::fs::remove_file(socket);
@@ -166,37 +165,27 @@ async fn body_json<T: for<'de> Deserialize<'de>>(req: Request<Incoming>) -> Resu
 #[serde(deny_unknown_fields)]
 struct DeploySpec {
     code: String,
+    /// Hostnames, besides the custom domains in the config's `routes`.
+    #[serde(default)]
     hosts: Vec<String>,
     #[serde(default = "default_module")]
     main_module: String,
-    #[serde(default)]
-    compatibility_date: Option<String>,
-    #[serde(default)]
-    compatibility_flags: Vec<String>,
-    #[serde(default)]
-    r2_buckets: Vec<R2BucketBinding>,
-    #[serde(default)]
-    kv_namespaces: Vec<KvNamespaceBinding>,
-    #[serde(default)]
-    durable_objects: Vec<DurableObjectBinding>,
-    #[serde(default)]
-    d1_databases: Vec<D1Binding>,
-    #[serde(default)]
-    queues: Vec<QueueBinding>,
-    #[serde(default)]
-    queue_consumers: Vec<QueueConsumer>,
-    #[serde(default)]
-    crons: Vec<String>,
-    #[serde(default)]
-    ratelimits: Vec<RateLimitBinding>,
-    #[serde(default)]
-    workflows: Vec<WorkflowBinding>,
+    /// The worker's wrangler config, as its wrangler.jsonc has it (as JSON):
+    /// compatibility settings, bindings and vars. `name` and `main` in it
+    /// are ignored: the URL and `main_module` say those.
+    config: Value,
     /// Labels to set; null removes one. Others the worker has are kept.
     #[serde(default)]
     labels: BTreeMap<String, Option<String>>,
     /// Only create: 409 if a worker of this name exists or ever existed.
     #[serde(default)]
     create: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SecretValue {
+    value: String,
 }
 
 fn default_module() -> String {
@@ -270,12 +259,6 @@ async fn handle(req: Request<Incoming>, store: &Store, admin: bool) -> ApiResult
             validate_worker_name(name)?;
             let name = name.to_string();
             let spec: DeploySpec = body_json(req).await?;
-            if spec.hosts.is_empty() {
-                return Err(ApiError::new(
-                    StatusCode::BAD_REQUEST,
-                    "hosts must not be empty",
-                ));
-            }
             // A SYS deploy never grants SYS: it keeps whatever the CLI granted.
             let current = store.get_worker(&name).await?;
             if spec.create && current.is_some() {
@@ -289,33 +272,75 @@ async fn handle(req: Request<Incoming>, store: &Store, admin: bool) -> ApiResult
                     None => labels.remove(&k),
                 };
             }
-            let manifest = WorkerManifest {
+            let bad = |e: anyhow::Error| ApiError::new(StatusCode::BAD_REQUEST, format!("{e:#}"));
+            let config: Wrangler = serde_json::from_value(spec.config)
+                .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("invalid config: {e}")))?;
+            let mut hosts: Vec<String> = Vec::new();
+            for h in spec
+                .hosts
+                .iter()
+                .map(|h| h.to_ascii_lowercase())
+                .chain(config.hosts().map_err(bad)?)
+            {
+                if !hosts.contains(&h) {
+                    hosts.push(h);
+                }
+            }
+            let mut manifest = WorkerManifest {
                 name,
                 version: uuid::Uuid::now_v7().to_string(),
-                hosts: spec.hosts.iter().map(|h| h.to_ascii_lowercase()).collect(),
+                hosts,
                 main_module: spec.main_module,
-                compatibility_date: spec
-                    .compatibility_date
-                    .unwrap_or_else(|| DEFAULT_COMPATIBILITY_DATE.into()),
-                compatibility_flags: spec.compatibility_flags,
-                r2_buckets: spec.r2_buckets,
-                kv_namespaces: spec.kv_namespaces,
-                durable_objects: spec.durable_objects,
-                d1_databases: spec.d1_databases,
-                queues: spec.queues,
-                queue_consumers: spec.queue_consumers,
-                crons: spec.crons,
-                ratelimits: spec.ratelimits,
-                workflows: spec.workflows,
+                compatibility_date: String::new(),
+                compatibility_flags: Vec::new(),
+                r2_buckets: Vec::new(),
+                kv_namespaces: Vec::new(),
+                durable_objects: Vec::new(),
+                d1_databases: Vec::new(),
+                queues: Vec::new(),
+                queue_consumers: Vec::new(),
+                crons: Vec::new(),
+                ratelimits: Vec::new(),
+                workflows: Vec::new(),
+                vars: Default::default(),
                 sys,
                 labels,
+                secrets: None,
             };
+            config.apply(&mut manifest).map_err(bad)?;
+            if manifest.hosts.is_empty() {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "no hostname: give hosts, or custom domains in the config's routes",
+                ));
+            }
             let mode = if spec.create { DeployMode::Create } else { DeployMode::Upsert };
-            store
+            let manifest = store
                 .deploy_worker(&manifest, Bytes::from(spec.code), mode)
                 .await?;
             tracing::info!(worker = %manifest.name, version = %manifest.version, "deployed via SYS");
             ok(manifest)
+        }
+        (&Method::GET, ["workers", name, "secrets"]) => {
+            let m = store.get_worker(name).await?.ok_or_else(|| not_found("worker"))?;
+            ok(m.secrets.map(|r| r.names).unwrap_or_default())
+        }
+        (&Method::PUT, ["workers", name, "secrets", key]) => {
+            let SecretValue { value } = body_json(req).await?;
+            if store.get_worker(name).await?.is_none() {
+                return Err(not_found("worker"));
+            }
+            let names = store.set_secret(name, key, Some(&value)).await?;
+            tracing::info!(worker = %name, secret = %key, "secret set via SYS");
+            ok(names)
+        }
+        (&Method::DELETE, ["workers", name, "secrets", key]) => {
+            if store.get_worker(name).await?.is_none() {
+                return Err(not_found("worker"));
+            }
+            let names = store.set_secret(name, key, None).await?;
+            tracing::info!(worker = %name, secret = %key, "secret deleted via SYS");
+            ok(names)
         }
         (&Method::POST, ["workers", name, "rollback"]) => {
             validate_worker_name(name)?;
@@ -329,7 +354,7 @@ async fn handle(req: Request<Incoming>, store: &Store, admin: bool) -> ApiResult
             // Grants and labels follow the worker, not the version.
             target.sys = current.as_ref().and_then(|m| m.sys);
             target.labels = current.map(|m| m.labels).unwrap_or_default();
-            store.activate(&target).await?;
+            let target = store.activate(&target).await?;
             tracing::info!(worker = %name, %version, "rolled back via SYS");
             ok(target)
         }

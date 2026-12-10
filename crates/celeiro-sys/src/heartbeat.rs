@@ -21,7 +21,6 @@ pub struct NodeReport {
     pub interval_s: u64,
     pub generation: u64,
     /// Whether the node should get traffic (what its `/readyz` says).
-    #[serde(default)]
     pub health: Health,
     pub workers_loaded: u64,
     pub workerd_restarts: u64,
@@ -29,9 +28,7 @@ pub struct NodeReport {
     pub unrouted_requests: u64,
     pub workers: BTreeMap<String, WorkerStats>,
     /// Invocations and binding calls, from workerd's traces.
-    #[serde(default)]
     pub telemetry: TelemetryReport,
-    #[serde(default)]
     pub process: ProcessReport,
 }
 

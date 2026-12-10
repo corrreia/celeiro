@@ -11,6 +11,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use anyhow::{Result, bail};
+use celeiro_storage::workerd::{bundled_unique_key, class_unique_key, workflow_namespace_key};
 use celeiro_storage::{SysAccess, WorkerManifest, WorkflowBinding};
 use serde_json::json;
 
@@ -63,6 +64,14 @@ const REPLACE_NON_RETRYABLE: &str = "workflows_replace_non_retryable_error_messa
 /// The service workerd exports traces to.
 const TELEMETRY: &str = "celeiro-telemetry";
 
+/// The environment variable workerd reads secret `name` of `worker` from.
+/// The config names it, the same on every node; each node passes the value
+/// to its workerd process, so values are never written to disk.
+pub fn secret_env(worker: &str, name: &str) -> String {
+    let hex: String = worker.bytes().map(|b| format!("{b:02x}")).collect();
+    format!("CELEIRO_SECRET_{hex}_{name}")
+}
+
 fn sys_service(access: SysAccess) -> String {
     format!("celeiro-sys:{}", access.as_str())
 }
@@ -74,11 +83,6 @@ fn with_props(service: &str, props: serde_json::Value) -> String {
         q(service),
         q(&props.to_string())
     )
-}
-
-/// Where a Workflow's instances live, cluster-wide: workerd's key for them.
-pub fn workflow_namespace_key(workflow: &str) -> String {
-    format!("miniflare-workflows-{workflow}")
 }
 
 fn workflows_engine(worker: &str) -> String {
@@ -100,12 +104,6 @@ fn owned<'a>(m: &'a WorkerManifest, owner: &BTreeMap<&str, &str>) -> Vec<&'a Wor
         .iter()
         .filter(|wf| owner.get(wf.name.as_str()) == Some(&m.name.as_str()))
         .collect()
-}
-
-/// Durable Object namespace key of a user class. Bundled Workers use
-/// `celeiro.<x>`, which no worker name can produce.
-fn unique_key(worker: &str, class: &str) -> String {
-    format!("{worker}-{class}")
 }
 
 pub fn render(workers: &[LocalWorker<'_>], paths: RenderPaths<'_>) -> Result<String> {
@@ -291,7 +289,15 @@ pub fn render(workers: &[LocalWorker<'_>], paths: RenderPaths<'_>) -> Result<Str
         let mut config = serde_json::Map::new();
         let mut bindings = Vec::new();
         for wf in &wfs {
-            config.insert(wf.name.clone(), json!({}));
+            // As workerd's wrangler reader renders them.
+            let mut settings = json!({});
+            if let Some(steps) = wf.steps {
+                settings["steps"] = steps.into();
+            }
+            if let Some(r) = &wf.retention {
+                settings["retention"] = r.clone();
+            }
+            config.insert(wf.name.clone(), settings);
             bindings.push(format!(
                 "(name = {}, durableObjectNamespace = (className = {}, serviceName = {}))",
                 q(&format!("workflow:{}", wf.name)),
@@ -341,6 +347,19 @@ pub fn render(workers: &[LocalWorker<'_>], paths: RenderPaths<'_>) -> Result<Str
         )?;
         let flags: Vec<String> = m.compatibility_flags.iter().map(|f| q(f)).collect();
         let mut bindings = Vec::new();
+        for (k, v) in &m.vars {
+            bindings.push(match v {
+                serde_json::Value::String(s) => format!("(name = {}, text = {})", q(k), q(s)),
+                other => format!("(name = {}, json = {})", q(k), q(&other.to_string())),
+            });
+        }
+        for name in m.secrets.iter().flat_map(|r| &r.names) {
+            bindings.push(format!(
+                "(name = {}, fromEnvironment = {})",
+                q(name),
+                q(&secret_env(&m.name, name))
+            ));
+        }
         for b in &m.r2_buckets {
             bindings.push(format!(
                 "(name = {}, r2Bucket = {})",
@@ -407,7 +426,7 @@ pub fn render(workers: &[LocalWorker<'_>], paths: RenderPaths<'_>) -> Result<Str
                         format!(
                             "(className = {}, uniqueKey = {}, enableSql = true)",
                             q(c),
-                            q(&unique_key(&m.name, c))
+                            q(&class_unique_key(&m.name, c))
                         )
                     })
                     .collect();
@@ -511,7 +530,7 @@ fn bundled(
         Some(c) => format!(
             "  durableObjectNamespaces = [(className = {}, uniqueKey = {}, enableSql = true)],\n  durableObjectStorage = (localDisk = {}),\n",
             q(c),
-            q(&format!("celeiro.{module}")),
+            q(&bundled_unique_key(module)),
             q(DO_STORAGE)
         ),
         None => String::new(),
@@ -561,10 +580,8 @@ fn validate_date(d: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use celeiro_storage::{
-        D1Binding, DurableObjectBinding, KvNamespaceBinding, QueueBinding, QueueConsumer,
-        R2BucketBinding,
-    };
+    use celeiro_storage::SecretsRef;
+    use celeiro_storage::wrangler::Wrangler;
     use std::path::PathBuf;
 
     fn manifest(name: &str) -> WorkerManifest {
@@ -584,9 +601,19 @@ mod tests {
             crons: vec![],
             ratelimits: vec![],
             workflows: vec![],
+            vars: Default::default(),
             sys: None,
             labels: Default::default(),
+            secrets: None,
         }
+    }
+
+    /// A worker whose bindings come from a wrangler config's fields.
+    fn wrangler(name: &str, fields: &str) -> WorkerManifest {
+        let mut m = manifest(name);
+        let cfg = format!(r#"{{ "compatibility_date": "2026-12-01", "compatibility_flags": ["nodejs_compat"], {fields} }}"#);
+        Wrangler::parse(&cfg).unwrap().apply(&mut m).unwrap();
+        m
     }
 
     fn one(m: &WorkerManifest) -> Result<String> {
@@ -605,10 +632,13 @@ mod tests {
     fn renders_ratelimits_and_workflows() {
         let plain = one(&manifest("a")).unwrap();
         assert!(!plain.contains(RATELIMIT) && !plain.contains(WORKFLOWS));
-        let mut m = manifest("a");
-        m.ratelimits = vec![celeiro_storage::RateLimitBinding::parse("LIMIT=api:5/10").unwrap()];
-        m.workflows = vec![celeiro_storage::WorkflowBinding::parse("FLOW=signup:Signup").unwrap()];
+        let m = wrangler(
+            "a",
+            r#""ratelimits": [{ "name": "LIMIT", "namespace_id": "api", "simple": { "limit": 5, "period": 10 } }],
+               "workflows": [{ "binding": "FLOW", "name": "signup", "class_name": "Signup", "limits": { "steps": 7 } }]"#,
+        );
         let c = one(&m).unwrap();
+        assert!(c.contains(r#"(name = "WORKFLOWS", json = "{\"signup\":{\"steps\":7}}")"#), "{c}");
         assert!(c.contains("bundled = \"/workerd/ratelimit.js\""));
         assert!(c.contains("entrypoint = \"RateLimit\""));
         assert!(c.contains(r#"{\"limit\":5,\"namespace\":\"api\",\"period\":10}"#), "{c}");
@@ -623,10 +653,8 @@ mod tests {
 
     #[test]
     fn a_workflow_name_runs_on_one_worker() {
-        let mut a = manifest("a");
-        let mut b = manifest("b");
-        a.workflows = vec![celeiro_storage::WorkflowBinding::parse("F=flow:A").unwrap()];
-        b.workflows = vec![celeiro_storage::WorkflowBinding::parse("F=flow:B").unwrap()];
+        let a = wrangler("a", r#""workflows": [{ "binding": "F", "name": "flow", "class_name": "A" }]"#);
+        let b = wrangler("b", r#""workflows": [{ "binding": "F", "name": "flow", "class_name": "B" }]"#);
         let s = PathBuf::from("/d/s/0.sock");
         let c = render(
             &[
@@ -676,21 +704,26 @@ mod tests {
         let mut m = manifest("a");
         m.compatibility_flags = vec!["x\"]".into()];
         assert!(one(&m).is_err());
-        let mut m = manifest("a");
-        m.durable_objects = vec![DurableObjectBinding::parse("R=Room@nope").unwrap()];
+        let m = wrangler(
+            "a",
+            r#""durable_objects": { "bindings": [{ "name": "R", "class_name": "Room", "script_name": "nope" }] }"#,
+        );
         assert!(one(&m).is_err(), "class owner must be deployed");
     }
 
     #[test]
     fn renders_storage_bindings_on_bundled_workers() {
-        let mut m = manifest("app");
-        m.r2_buckets = vec![R2BucketBinding::parse("FILES=photos").unwrap()];
-        m.kv_namespaces = vec![KvNamespaceBinding::parse("CACHE=sessions").unwrap()];
-        m.d1_databases = vec![D1Binding::parse("DB=main").unwrap()];
-        m.durable_objects = vec![DurableObjectBinding::parse("ROOMS=Room").unwrap()];
-        m.queues = vec![QueueBinding::parse("JOBS=jobs").unwrap()];
-        m.queue_consumers = vec![QueueConsumer::parse("jobs,max_retries=5").unwrap()];
-        m.crons = vec!["*/5 * * * *".into()];
+        let m = wrangler(
+            "app",
+            r#""r2_buckets": [{ "binding": "FILES", "bucket_name": "photos" }],
+               "kv_namespaces": [{ "binding": "CACHE", "id": "sessions" }],
+               "d1_databases": [{ "binding": "DB", "database_id": "main" }],
+               "durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "Room" }] },
+               "queues": { "producers": [{ "binding": "JOBS", "queue": "jobs" }],
+                           "consumers": [{ "queue": "jobs", "max_retries": 5 }] },
+               "triggers": { "crons": ["*/5 * * * *"] },
+               "vars": { "GREETING": "hi \"there\"", "LIMITS": { "max": 3 } }"#,
+        );
         let out = one(&m).unwrap();
         for want in [
             r#"(name = "FILES", r2Bucket = (name = "celeiro-r2", props = (json = "{\"bucket\":\"photos\"}")))"#,
@@ -704,6 +737,8 @@ mod tests {
             r#"(name = "CRONS", json = "{\"app\":[\"*/5 * * * *\"]}")"#,
             r#"bundled = "/workerd/d1.js""#,
             r#"uniqueKey = "celeiro.queues""#,
+            r#"(name = "GREETING", text = "hi \"there\"")"#,
+            r#"(name = "LIMITS", json = "{\"max\":3}")"#,
         ] {
             assert!(out.contains(want), "missing {want}\n{out}");
         }
@@ -711,10 +746,11 @@ mod tests {
 
     #[test]
     fn cross_worker_durable_objects_live_with_their_class() {
-        let mut chat = manifest("chat");
-        chat.durable_objects = vec![DurableObjectBinding::parse("ROOMS=Room").unwrap()];
-        let mut bot = manifest("bot");
-        bot.durable_objects = vec![DurableObjectBinding::parse("ROOMS=Room@chat").unwrap()];
+        let chat = wrangler("chat", r#""durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "Room" }] }"#);
+        let bot = wrangler(
+            "bot",
+            r#""durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "Room", "script_name": "chat" }] }"#,
+        );
         let s = PathBuf::from("/s");
         let lw = |m| LocalWorker { manifest: m, module_path: "x.js".into(), socket: &s };
         let out = render(&[lw(&bot), lw(&chat)], RenderPaths::default()).unwrap();
@@ -757,6 +793,15 @@ mod tests {
         let on = render(&w, RenderPaths { telemetry: Some(&t), ..Default::default() }).unwrap();
         assert!(on.contains(r#"(name = "celeiro-telemetry", external = (address = "unix:/d/telemetry.sock", http = ())),"#), "{on}");
         assert!(on.contains(r#"tracing = (otlp = "celeiro-telemetry", protocol = httpJson, batchDelay = 1000),"#), "{on}");
+    }
+
+    #[test]
+    fn secrets_come_from_the_environment() {
+        let mut m = manifest("my-app");
+        m.secrets = Some(SecretsRef { id: "x".into(), names: vec!["API_KEY".into()] });
+        let out = one(&m).unwrap();
+        assert!(out.contains(r#"(name = "API_KEY", fromEnvironment = "CELEIRO_SECRET_6d792d617070_API_KEY")"#), "{out}");
+        assert_eq!(secret_env("my-app", "API_KEY"), "CELEIRO_SECRET_6d792d617070_API_KEY");
     }
 
     #[test]

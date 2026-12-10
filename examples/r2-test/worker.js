@@ -1,6 +1,8 @@
-// End-to-end conformance test for celeiro's R2 binding. Deploy with
-//   celeiro deploy examples/r2-test/worker.js --name r2-test --host r2-test.localhost \
-//     --r2 BUCKET=r2-test --r2 OTHER=r2-test-other
+// End-to-end smoke test of R2 on a celeiro cluster. The binding is workerd's
+// own (`/workerd/r2.js`): this checks that celeiro wires it, and that the
+// cluster's store serves it (ranges, conditional writes, multipart), not R2
+// itself. Deploy with
+//   celeiro deploy -c examples/r2-test --host r2-test.localhost
 // and GET / — it returns a JSON report and status 200 only if every check passed.
 
 const results = [];

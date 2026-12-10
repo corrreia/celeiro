@@ -1,14 +1,20 @@
-//! S3 access for celeiro. S3 is the source of truth for everything a node
-//! needs: worker code, manifests, and (later) binding data and leases.
+//! Bucket access for celeiro (S3, Cloud Storage or Azure Blob): worker code, manifests, host
+//! claims and node heartbeats. The bindings' data and the cluster's leases are workerd's,
+//! under `workerd/` in the same bucket; celeiro never writes there.
 
+mod aws;
+mod bucket;
 mod conformance;
+pub mod workerd;
 mod workers;
+pub mod wrangler;
 
+pub use bucket::{Bucket, BucketArgs};
 pub use conformance::{CheckResult, run_conformance};
 pub use workers::{
     Conflict, D1Binding, DeployMode, DurableObjectBinding, KvNamespaceBinding, QueueBinding,
-    QueueConsumer, R2BucketBinding, RateLimitBinding, SysAccess, WorkerManifest, WorkerVersion,
-    WorkflowBinding, parse_label, validate_binding_name, validate_bucket_name, validate_cron,
+    QueueConsumer, R2BucketBinding, RateLimitBinding, SecretsRef, SysAccess, WorkerManifest, WorkerVersion,
+    WorkflowBinding, parse_label, validate_binding_name, validate_bucket_name, validate_compatibility_date, validate_cron,
     validate_host, validate_labels, validate_worker_name, validate_workflow_name,
 };
 
@@ -17,129 +23,13 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use bytes::Bytes;
 use futures::TryStreamExt;
-use object_store::aws::{AmazonS3Builder, S3ConditionalPut};
 use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutPayload, UpdateVersion};
-
-/// Connection settings for the external store: S3-compatible, or Azure Blob
-/// through celeiro's built-in S3 gateway (`CELEIRO_AZURE_*`).
-#[derive(Debug, Clone, clap::Args)]
-pub struct S3Args {
-    /// S3 endpoint URL, e.g. http://localhost:9000. Omit for AWS.
-    #[arg(long = "s3-endpoint", env = "CELEIRO_S3_ENDPOINT")]
-    pub endpoint: Option<String>,
-    #[arg(long = "s3-bucket", env = "CELEIRO_S3_BUCKET")]
-    pub bucket: Option<String>,
-    #[arg(
-        long = "s3-region",
-        env = "CELEIRO_S3_REGION",
-        default_value = "us-east-1"
-    )]
-    pub region: String,
-    #[arg(long = "s3-access-key-id", env = "CELEIRO_S3_ACCESS_KEY_ID")]
-    pub access_key_id: Option<String>,
-    #[arg(
-        long = "s3-secret-access-key",
-        env = "CELEIRO_S3_SECRET_ACCESS_KEY",
-        hide_env_values = true
-    )]
-    pub secret_access_key: Option<String>,
-    /// Key prefix inside the bucket, so several clusters can share one bucket.
-    #[arg(long = "s3-prefix", env = "CELEIRO_S3_PREFIX", default_value = "")]
-    pub prefix: String,
-    #[command(flatten)]
-    pub azure: AzureArgs,
-}
-
-/// Azure Blob Storage instead of S3. Setting the account selects it.
-#[derive(Debug, Clone, clap::Args)]
-pub struct AzureArgs {
-    /// Storage account name.
-    #[arg(long, env = "CELEIRO_AZURE_ACCOUNT")]
-    pub azure_account: Option<String>,
-    /// Container holding everything (must exist).
-    #[arg(long, env = "CELEIRO_AZURE_CONTAINER")]
-    pub azure_container: Option<String>,
-    /// Blob endpoint; defaults to https://<account>.blob.core.windows.net.
-    #[arg(long, env = "CELEIRO_AZURE_ENDPOINT")]
-    pub azure_endpoint: Option<String>,
-    /// Account key (base64).
-    #[arg(long, env = "CELEIRO_AZURE_KEY", hide_env_values = true)]
-    pub azure_key: Option<String>,
-    /// SAS token, instead of a key. Needs read, add, create, write, delete
-    /// and list on the container.
-    #[arg(long, env = "CELEIRO_AZURE_SAS", hide_env_values = true)]
-    pub azure_sas: Option<String>,
-}
-
-/// Where S3 requests go: the configured store, or the local Azure gateway.
-#[derive(Debug, Clone)]
-pub struct S3Target {
-    pub endpoint: Option<String>,
-    pub bucket: String,
-    pub region: String,
-    pub access_key_id: String,
-    pub secret_access_key: String,
-    pub prefix: String,
-    /// The storage service's own address (not the gateway's), to work out
-    /// which local address reaches it.
-    pub upstream: Option<String>,
-}
-
-impl S3Args {
-    /// Resolves the settings; for Azure, starts the S3 gateway in this process.
-    pub async fn resolve(&self) -> Result<S3Target> {
-        let az = &self.azure;
-        if let Some(account) = &az.azure_account {
-            let container = az
-                .azure_container
-                .clone()
-                .context("set CELEIRO_AZURE_CONTAINER")?;
-            let cfg = celeiro_azure::AzureConfig {
-                account: account.clone(),
-                container,
-                endpoint: az.azure_endpoint.clone(),
-                key: az.azure_key.clone(),
-                sas: az.azure_sas.clone(),
-            };
-            let upstream = Some(
-                cfg.endpoint
-                    .clone()
-                    .unwrap_or_else(|| format!("https://{account}.blob.core.windows.net")),
-            );
-            let gw = celeiro_azure::start(cfg).await?;
-            return Ok(S3Target {
-                endpoint: Some(gw.endpoint),
-                bucket: gw.bucket,
-                region: "us-east-1".into(),
-                access_key_id: gw.key_id,
-                secret_access_key: gw.secret,
-                prefix: self.prefix.clone(),
-                upstream,
-            });
-        }
-        Ok(S3Target {
-            endpoint: self.endpoint.clone(),
-            bucket: self.bucket.clone().context("set CELEIRO_S3_BUCKET (or CELEIRO_AZURE_*)")?,
-            region: self.region.clone(),
-            access_key_id: self
-                .access_key_id
-                .clone()
-                .context("set CELEIRO_S3_ACCESS_KEY_ID")?,
-            secret_access_key: self
-                .secret_access_key
-                .clone()
-                .context("set CELEIRO_S3_SECRET_ACCESS_KEY")?,
-            prefix: self.prefix.clone(),
-            upstream: self.endpoint.clone(),
-        })
-    }
-}
 
 /// Outcome of a conditional write.
 #[derive(Debug, PartialEq, Eq)]
 pub enum CondPut {
-    Written { etag: Option<String> },
+    Written { version: Option<String> },
     PreconditionFailed,
 }
 
@@ -147,26 +37,16 @@ pub enum CondPut {
 pub struct Store {
     inner: Arc<dyn ObjectStore>,
     prefix: Path,
+    /// Versions are Cloud Storage generations, not ETags.
+    generations: bool,
 }
 
 impl Store {
-    pub fn connect(args: &S3Target) -> Result<Self> {
-        let mut b = AmazonS3Builder::new()
-            .with_bucket_name(&args.bucket)
-            .with_region(&args.region)
-            .with_access_key_id(&args.access_key_id)
-            .with_secret_access_key(&args.secret_access_key)
-            .with_conditional_put(S3ConditionalPut::ETagMatch);
-        if let Some(endpoint) = &args.endpoint {
-            b = b
-                .with_endpoint(endpoint)
-                .with_allow_http(endpoint.starts_with("http://"))
-                .with_virtual_hosted_style_request(false);
-        }
-        let inner = b.build().context("building S3 client")?;
+    pub fn connect(bucket: &Bucket) -> Result<Self> {
         Ok(Self {
-            inner: Arc::new(inner),
-            prefix: Path::from(args.prefix.trim_matches('/')),
+            inner: bucket.object_store()?,
+            prefix: Path::from(bucket.prefix()),
+            generations: bucket.is_gcs(),
         })
     }
 
@@ -197,12 +77,18 @@ impl Store {
         }
     }
 
-    /// Returns the object and its etag.
-    pub async fn get_with_etag(&self, key: &str) -> Result<Option<(Bytes, Option<String>)>> {
+    /// The object's version, which `put_if_match` takes: its generation on
+    /// Cloud Storage, which ignores `If-Match` on writes, else its ETag.
+    fn version(&self, e_tag: Option<String>, version: Option<String>) -> Option<String> {
+        if self.generations { version } else { e_tag }
+    }
+
+    /// Returns the object and its version.
+    pub async fn get_with_version(&self, key: &str) -> Result<Option<(Bytes, Option<String>)>> {
         match self.inner.get(&self.key(key)).await {
             Ok(r) => {
-                let etag = r.meta.e_tag.clone();
-                Ok(Some((r.bytes().await?, etag)))
+                let version = self.version(r.meta.e_tag.clone(), r.meta.version.clone());
+                Ok(Some((r.bytes().await?, version)))
             }
             Err(object_store::Error::NotFound { .. }) => Ok(None),
             Err(e) => Err(e).with_context(|| format!("get {key}")),
@@ -255,16 +141,18 @@ impl Store {
             .collect())
     }
 
-    /// Create only if absent (`If-None-Match: *`).
+    /// Create only if absent (`If-None-Match: *`, or generation 0 on Cloud Storage).
     pub async fn put_if_absent(&self, key: &str, data: Bytes) -> Result<CondPut> {
         self.put_mode(key, data, PutMode::Create).await
     }
 
-    /// Replace only if the current etag matches (`If-Match`).
-    pub async fn put_if_match(&self, key: &str, data: Bytes, etag: &str) -> Result<CondPut> {
-        let mode = PutMode::Update(UpdateVersion {
-            e_tag: Some(etag.to_string()),
-            version: None,
+    /// Replace only if the object is still at `version` (from `get_with_version`).
+    pub async fn put_if_match(&self, key: &str, data: Bytes, version: &str) -> Result<CondPut> {
+        let v = Some(version.to_string());
+        let mode = PutMode::Update(if self.generations {
+            UpdateVersion { e_tag: None, version: v }
+        } else {
+            UpdateVersion { e_tag: v, version: None }
         });
         self.put_mode(key, data, mode).await
     }
@@ -279,7 +167,9 @@ impl Store {
             .put_opts(&self.key(key), PutPayload::from(data), opts)
             .await
         {
-            Ok(r) => Ok(CondPut::Written { etag: r.e_tag }),
+            Ok(r) => Ok(CondPut::Written {
+                version: self.version(r.e_tag, r.version),
+            }),
             Err(
                 object_store::Error::AlreadyExists { .. }
                 | object_store::Error::Precondition { .. },

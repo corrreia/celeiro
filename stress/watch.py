@@ -11,8 +11,8 @@ import time
 import urllib.request
 
 PAT = re.compile(r'celeiro_(node_up|node_generation|node_workers_loaded|workerd_restarts_total|generation_failures_total'
-                 r'|workerd_processes|process_resident_memory_bytes|machine_memory_bytes|machine_load1|machine_cpus)'
-                 r'\{node="([^"]+)"(?:,(?:process|kind)="([^"]+)")?\} (\S+)')
+                 r'|workerd_processes|process_resident_memory_bytes)'
+                 r'\{node="([^"]+)"(?:,process="([^"]+)")?\} (\S+)')
 
 
 def once(url):
@@ -32,7 +32,6 @@ def once(url):
         print(f"{n}: up={g('node_up'):.0f} gen={g('node_generation'):.0f} loaded={g('node_workers_loaded'):.0f} "
               f"workerd={g('workerd_processes'):.0f} rss_workerd={g('process_resident_memory_bytes.workerd') / 2**20:.0f}MiB "
               f"rss_celeiro={g('process_resident_memory_bytes.celeiro') / 2**20:.0f}MiB "
-              f"avail={g('machine_memory_bytes.available') / 2**20:.0f}MiB load={g('machine_load1'):.1f}/{g('machine_cpus'):.0f} "
               f"restarts={g('workerd_restarts_total'):.0f} genfail={g('generation_failures_total'):.0f}", flush=True)
 
 

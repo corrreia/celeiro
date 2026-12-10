@@ -28,11 +28,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UnixStream};
 use tokio::process::{Child, Command};
 
-pub use config::{DO_STORAGE, LocalWorker, RenderPaths, SYS_MODULE_FILE, SYS_MODULE_SOURCE, render};
-
-/// workerd release celeiro is tested against; workerd rejects compatibility
-/// dates newer than its own build.
-pub const DEFAULT_COMPATIBILITY_DATE: &str = "2026-12-01";
+pub use config::{
+    DO_STORAGE, LocalWorker, RenderPaths, SYS_MODULE_FILE, SYS_MODULE_SOURCE, render, secret_env,
+};
 
 /// Max unix socket path length on Linux, minus the NUL.
 const MAX_SOCKET_PATH: usize = 107;
@@ -223,6 +221,14 @@ async fn start_generation(
     let sock_dir = dir.join("s");
     tokio::fs::create_dir_all(&sock_dir).await?;
 
+    // Secret values go to workerd's environment, never to disk.
+    let mut secret_env = Vec::new();
+    for w in workers.iter().filter(|w| w.secrets.is_some()) {
+        for (name, value) in store.secret_values(w).await? {
+            secret_env.push((config::secret_env(&w.name, &name), value));
+        }
+    }
+
     let mut sockets = Vec::with_capacity(workers.len());
     for (i, w) in workers.iter().enumerate() {
         let code = store.worker_code(w).await?;
@@ -282,6 +288,7 @@ async fn start_generation(
             c.stop_timeout.as_millis().to_string(),
         )
         .envs(c.env.iter().map(|(k, v)| (k, v)))
+        .envs(secret_env.iter().map(|(k, v)| (k, v)))
         .current_dir(dir)
         .kill_on_drop(true);
     // If celeiro dies hard (SIGKILL, panic=abort), take workerd down with it.
