@@ -29,8 +29,8 @@ clustering of Durable Objects) is workerd's, used as is. See
 | Area | What | Why workerd won't |
 |---|---|---|
 | Many Workers per cluster | One config rendered from many manifests | A workerd cluster is one app |
-| Per-Worker lifecycle | Deploy, version, rollback, delete, with no downtime | `workerd deploy` is read only at startup, all instances in lockstep |
-| Ingress | Host → Worker routing, TLS, WebSockets | workerd refuses `routes`; it is not an ingress |
+| Per-Worker lifecycle | Deploy, version, rollback, delete, with no downtime | `workerd deploy` refuses Workers with KV, R2, D1, Queues, crons or Workflows (yet) and is read only at startup, all instances in lockstep; celeiro writes those bindings into the node config instead |
+| Ingress | Host → Worker routing, TLS, WebSockets | workerd ignores `routes`; it is not an ingress |
 | Tenancy | Host ownership, names that can't inherit state, labels, quotas | No account model upstream |
 | Control plane | SYS API with grants, dashboard, auth | Cloudflare-side concept, not in workerd |
 | Operations | Per-Worker and per-resource metrics, storage inventory, drain | workerd exports spans, keeps no counters |
@@ -76,7 +76,6 @@ where the bundled Workers' source is embedded, and the tests of `ids.rs` and
 
 | Upstream change | celeiro removes |
 |---|---|
-| KV and Queues join the cluster (planned) | Nothing to remove; drop the workaround note from the README |
 | Config files with bindings work in cluster mode | Hand-written capnp for bindings in `config.rs`, and `wrangler.rs` if workerd's translation can be called per Worker |
 | Per-object storage stats | `ids.rs`, most of `inventory.rs` |
 | Metrics export | The counting half of `telemetry.rs` |
