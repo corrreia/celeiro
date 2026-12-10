@@ -311,9 +311,8 @@ fn access(kind: &str, op: &str) -> &'static str {
         "r2" if matches!(op, "GetObject" | "HeadObject" | "ListObjects") => "read",
         "r2" => "write",
         _ => match op {
-            "get" | "list" | "getAlarm" | "getDatabaseSize" => "read",
+            "get" | "list" | "getAlarm" => "read",
             "put" | "delete" | "deleteAll" | "setAlarm" | "deleteAlarm" | "transaction" => "write",
-            "exec" => "sql",
             _ => "other",
         },
     }
@@ -710,10 +709,7 @@ fn traces(m: &mut Exposition, n: &NodeReport, node: &Labels, user: &HashSet<&str
                 sum.add("r2", vec![("op", op), ("access", acc)], &o.s)
             }
             "d1" => sum.add("d1", vec![("op", get(l, "op"))], &o.s),
-            "d1_db" => match l.get("method") {
-                Some(method) => sum.add("d1_query", vec![("method", method.clone())], &o.s),
-                None => sum.add("d1_rows", vec![], &o.s),
-            },
+            "d1_db" => sum.add("d1_query", vec![("method", get(l, "method"))], &o.s),
             "do_storage" => {
                 let op = get(l, "op");
                 let acc = access("do", &op).to_string();
@@ -771,7 +767,7 @@ fn traces(m: &mut Exposition, n: &NodeReport, node: &Labels, user: &HashSet<&str
         m,
         "do",
         "celeiro_do_storage_operations",
-        "Durable Object storage operations; access: read, write, sql",
+        "Durable Object storage operations; access: read, write",
     );
     out(
         m,
@@ -815,35 +811,26 @@ fn traces(m: &mut Exposition, n: &NodeReport, node: &Labels, user: &HashSet<&str
     m.add(
         "celeiro_d1_rows_read_total",
         "counter",
-        "Rows D1 databases read (their SQLite's own count).",
+        "Rows D1 queries read, as the D1 binding reports them.",
         node,
-        x("d1_rows", "rows_read"),
+        x("d1", "rows_read"),
     );
     m.add(
         "celeiro_d1_rows_written_total",
         "counter",
-        "Rows D1 databases wrote (their SQLite's own count).",
+        "Rows D1 queries wrote, as the D1 binding reports them.",
         node,
-        x("d1_rows", "rows_written"),
+        x("d1", "rows_written"),
     );
 
-    let mut size = 0.0;
     let mut active: BTreeMap<String, f64> =
         [("false".to_string(), 0.0), ("true".to_string(), 0.0)].into();
     for g in &t.gauges {
         match g.f.as_str() {
-            "d1_db_size" => size += g.v,
             "do_active" => *active.entry(system(&g.l)).or_default() += g.v,
             _ => {}
         }
     }
-    m.add(
-        "celeiro_d1_size_bytes",
-        "gauge",
-        "Size of the D1 databases the node leads (their SQLite files).",
-        node,
-        size,
-    );
     for (sys, v) in active {
         m.add(
             "celeiro_do_active_objects",
@@ -889,7 +876,6 @@ mod tests {
     fn access_classes() {
         assert_eq!(access("kv", "getWithMetadata"), "read");
         assert_eq!(access("r2", "PutObject"), "write");
-        assert_eq!(access("do", "exec"), "sql");
         assert_eq!(access("do", "sync"), "other");
     }
 }

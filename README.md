@@ -94,6 +94,7 @@ low latency close to the nodes.
 
 ```sh
 ./scripts/fetch-workerd.sh            # pinned workerd into ./bin
+git submodule update --init --depth 1 # optional: its source, in third_party/workerd
 cp .env.example .env                  # point at your S3 (bucket must exist)
 set -a; . ./.env; set +a
 

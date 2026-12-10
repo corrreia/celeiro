@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Downloads the pinned workerd release (from npm) into ./bin/workerd.
 set -euo pipefail
-VERSION="${WORKERD_VERSION:-1.20261208.1}"
+VERSION="${WORKERD_VERSION:-1.20261209.1}"
 case "$(uname -m)" in
   x86_64) ARCH=64 ;;
   aarch64|arm64) ARCH=arm64 ;;
