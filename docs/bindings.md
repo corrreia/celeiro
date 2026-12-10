@@ -6,8 +6,8 @@ workerd read, so one project runs on all three unchanged:
 ```jsonc
 {
   "name": "app",
-  "main": "src/index.js",
-  "no_bundle": true,                    // celeiro uploads main as one module
+  "main": "src/index.ts",               // bundled with esbuild, as wrangler does
+  "build": { "command": "npm run build" },
   "compatibility_date": "2026-12-01",
   "routes": [{ "pattern": "app.example.com", "custom_domain": true }],
   "vars": { "MODE": "production", "LIMITS": { "max": 10 } },
@@ -24,7 +24,12 @@ workerd read, so one project runs on all three unchanged:
   },
   "triggers": { "crons": ["*/5 * * * *"] },
   "ratelimits": [{ "name": "LIMITER", "namespace_id": "api", "simple": { "limit": 100, "period": 60 } }],
-  "workflows": [{ "binding": "SIGNUP", "name": "signup", "class_name": "SignupFlow" }]
+  "workflows": [{ "binding": "SIGNUP", "name": "signup", "class_name": "SignupFlow" }],
+  "services": [{ "binding": "API", "service": "backend", "entrypoint": "Api", "props": { "tenant": 7 } }],
+  "worker_loaders": [{ "binding": "LOADER" }],
+  "version_metadata": { "binding": "VERSION" },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Session"] }],  // or "exports"
+  "assets": { "directory": "dist", "binding": "ASSETS", "not_found_handling": "single-page-application" }
 }
 ```
 
@@ -40,10 +45,28 @@ namespace is its `id`, an R2 bucket its `bucket_name`, a D1 database its
 `database_id`, each falling back to the binding name. Settings for deploys to
 Cloudflare (`observability`, `account_id`, ...) are ignored with a warning;
 unknown fields are errors. Hosts come from `--host` and from `routes` entries
-that are custom domains or bare hostnames. Not supported yet: `assets`,
-`secrets_store_secrets`, `exports`, environments (`env`), wrangler.toml, and
-bundling: `main` is uploaded as one ES module, as with `"no_bundle": true`
-(celeiro warns when a config leaves it out).
+that are custom domains or bare hostnames. Not supported yet:
+`secrets_store_secrets`, environments (`env`) and wrangler.toml.
+
+`celeiro deploy` builds like wrangler: it runs `build.command`, then bundles
+`main` with esbuild and the flags workerd's own reader uses (`minify` is
+honoured). esbuild is `$WORKERD_ESBUILD`, else the project's
+`node_modules/.bin/esbuild`, else `esbuild` on `PATH`. `"no_bundle": true`
+uploads `main` as is. `.wasm` imports become modules beside the bundle.
+`assets` are uploaded with the version and served by workerd's assets service
+(`_headers`, `_redirects` and `.assetsignore` included); each node keeps a
+local copy per version. `build` and `assets` need the project's files, so SYS
+deploys refuse them.
+
+- **Service bindings** name a deployed worker (or the worker itself), with an
+  optional `entrypoint` and `props`; a deploy fails if the target is missing.
+  If it is deleted later, nodes drop the binding with a warning.
+- **Durable Object classes** come from `migrations` or `exports`, so a class
+  without a binding is reachable through `ctx.exports`. A renamed class keeps
+  its objects; a class re-created under a deleted name starts empty, as
+  workerd keys them.
+- **`version_metadata`** is a JSON binding with the version's `id`, an empty
+  `tag` and its `timestamp`.
 
 **Vars** are part of a version, as on Cloudflare: strings become text
 bindings, anything else JSON. **Secrets** belong to the worker, not a version:

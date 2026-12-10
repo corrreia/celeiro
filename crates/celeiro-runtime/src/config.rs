@@ -12,16 +12,19 @@ use std::path::Path;
 
 use anyhow::{Result, bail};
 use celeiro_storage::workerd::{bundled_unique_key, class_unique_key, workflow_namespace_key};
-use celeiro_storage::{SysAccess, WorkerManifest, WorkflowBinding};
+use celeiro_storage::{ModuleKind, SysAccess, WorkerManifest, WorkflowBinding, version_timestamp};
 use serde_json::json;
 
 /// A worker as materialized on disk for one generation.
 pub struct LocalWorker<'a> {
     pub manifest: &'a WorkerManifest,
-    /// Module path relative to the config file.
+    /// Main module path relative to the config file. The manifest's other
+    /// modules are beside it, at their names.
     pub module_path: String,
     /// Absolute path of the unix socket workerd listens on for this worker.
     pub socket: &'a Path,
+    /// The directory holding the worker's asset files, if it has assets.
+    pub assets_dir: Option<&'a Path>,
 }
 
 /// Node-local paths the config refers to.
@@ -60,6 +63,12 @@ const WORKFLOWS: &str = "celeiro-workflows";
 /// NonRetryableError message as the worker's own flags ask.
 const PRESERVE_NON_RETRYABLE: &str = "workflows_preserve_non_retryable_error_message";
 const REPLACE_NON_RETRYABLE: &str = "workflows_replace_non_retryable_error_message";
+
+/// The assets service of `worker`, which its socket serves when it has
+/// assets: `celeiro-assets:<worker>`, a name no worker can take.
+fn assets_service(worker: &str) -> String {
+    format!("celeiro-assets:{worker}")
+}
 
 /// The service workerd exports traces to.
 const TELEMETRY: &str = "celeiro-telemetry";
@@ -112,9 +121,10 @@ pub fn render(workers: &[LocalWorker<'_>], paths: RenderPaths<'_>) -> Result<Str
     let mut defs = String::new();
     let manifests: Vec<&WorkerManifest> = workers.iter().map(|w| w.manifest).collect();
 
-    // Durable Object classes each worker must export, from every binding.
+    // Durable Object classes each worker must export: those it declares
+    // (exports, migrations) and those any binding names.
     let names: BTreeSet<&str> = manifests.iter().map(|m| m.name.as_str()).collect();
-    let mut classes: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let mut bound: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for m in &manifests {
         for b in &m.durable_objects {
             let owner = b.owner(&m.name);
@@ -125,9 +135,17 @@ pub fn render(workers: &[LocalWorker<'_>], paths: RenderPaths<'_>) -> Result<Str
                     b.binding
                 );
             }
-            classes.entry(owner).or_default().insert(&b.class);
+            bound.entry(owner).or_default().insert(&b.class);
         }
     }
+    let classes: BTreeMap<&str, Vec<(&str, &str)>> = manifests
+        .iter()
+        .map(|m| {
+            let b = bound.get(m.name.as_str()).into_iter().flatten().copied();
+            (m.name.as_str(), m.exported_classes(b))
+        })
+        .filter(|(_, c)| !c.is_empty())
+        .collect();
 
     // SYS: celeiro's own API, over unix sockets.
     let mut grants: Vec<SysAccess> = manifests.iter().filter_map(|m| m.sys).collect();
@@ -338,12 +356,28 @@ pub fn render(workers: &[LocalWorker<'_>], paths: RenderPaths<'_>) -> Result<Str
         };
 
         writeln!(services, "    (name = {}, worker = .w{i}),", q(&m.name))?;
+        let front = match (&m.assets, w.assets_dir) {
+            (Some(a), Some(dir)) => {
+                let Some(dir) = dir.to_str() else { bail!("non-utf8 assets path") };
+                writeln!(
+                    services,
+                    "    (name = {}, assets = (path = {}, config = {}, userWorker = {})),",
+                    q(&assets_service(&m.name)),
+                    q(dir),
+                    q(&a.config.to_string()),
+                    q(&m.name)
+                )?;
+                assets_service(&m.name)
+            }
+            (Some(_), None) => bail!("worker {}: its assets were not materialized", m.name),
+            (None, _) => m.name.clone(),
+        };
         writeln!(
             sockets,
             "    (name = {}, address = {}, http = (), service = {}),",
             q(&format!("s{i}")),
             q(&format!("unix:{socket}")),
-            q(&m.name)
+            q(&front)
         )?;
         let flags: Vec<String> = m.compatibility_flags.iter().map(|f| q(f)).collect();
         let mut bindings = Vec::new();
@@ -412,6 +446,35 @@ pub fn render(workers: &[LocalWorker<'_>], paths: RenderPaths<'_>) -> Result<Str
                 workflow_api(&m.name, &wf.name)
             ));
         }
+        for b in &m.services {
+            if !names.contains(b.service.as_str()) {
+                // Deploys check the target exists; it was deleted since.
+                tracing::warn!(worker = %m.name, binding = %b.binding, service = %b.service, "service binding to a worker that is not deployed; leaving it out");
+                continue;
+            }
+            let mut d = format!("(name = {}", q(&b.service));
+            if let Some(e) = &b.entrypoint {
+                write!(d, ", entrypoint = {}", q(e))?;
+            }
+            if let Some(p) = &b.props {
+                write!(d, ", props = (json = {})", q(&p.to_string()))?;
+            }
+            bindings.push(format!("(name = {}, service = {d}))", q(&b.binding)));
+        }
+        for b in &m.worker_loaders {
+            bindings.push(format!("(name = {}, workerLoader = ())", q(&b.binding)));
+        }
+        if let Some(b) = &m.version_metadata {
+            let meta = json!({ "id": m.version, "tag": "", "timestamp": version_timestamp(&m.version).unwrap_or_default() });
+            bindings.push(format!("(name = {}, json = {})", q(b), q(&meta.to_string())));
+        }
+        if let Some(b) = m.assets.as_ref().and_then(|a| a.binding.as_ref()) {
+            bindings.push(format!(
+                "(name = {}, service = (name = {}, entrypoint = \"AssetWorker\"))",
+                q(b),
+                q(&assets_service(&m.name))
+            ));
+        }
         if let Some(access) = m.sys {
             bindings.push(format!(
                 "(name = \"SYS\", wrapped = (moduleName = \"celeiro:sys\", innerBindings = [(name = \"api\", service = {})]))",
@@ -422,11 +485,11 @@ pub fn render(workers: &[LocalWorker<'_>], paths: RenderPaths<'_>) -> Result<Str
             Some(cs) => {
                 let ns: Vec<String> = cs
                     .iter()
-                    .map(|c| {
+                    .map(|(c, key)| {
                         format!(
                             "(className = {}, uniqueKey = {}, enableSql = true)",
                             q(c),
-                            q(&class_unique_key(&m.name, c))
+                            q(&class_unique_key(&m.name, key))
                         )
                     })
                     .collect();
@@ -461,11 +524,23 @@ pub fn render(workers: &[LocalWorker<'_>], paths: RenderPaths<'_>) -> Result<Str
                 list.join(", ")
             )
         };
+        let dir = w.module_path.rsplit_once('/').map_or("", |(d, _)| d);
+        let mut modules = vec![format!("(name = {}, esModule = embed {})", q(&m.main_module), q(&w.module_path))];
+        for x in &m.modules {
+            let kind = match x.kind {
+                ModuleKind::EsModule => "esModule",
+                ModuleKind::CommonJs => "commonJsModule",
+                ModuleKind::Text => "text",
+                ModuleKind::Data => "data",
+                ModuleKind::Wasm => "wasm",
+            };
+            let path = if dir.is_empty() { x.name.clone() } else { format!("{dir}/{}", x.name) };
+            modules.push(format!("(name = {}, {kind} = embed {})", q(&x.name), q(&path)));
+        }
         write!(
             defs,
-            "\nconst w{i} :Workerd.Worker = (\n  modules = [ (name = {}, esModule = embed {}) ],\n  compatibilityDate = {},\n  compatibilityFlags = [{}],\n{actors}{engine}  bindings = [{}],\n);\n",
-            q(&m.main_module),
-            q(&w.module_path),
+            "\nconst w{i} :Workerd.Worker = (\n  modules = [ {} ],\n  compatibilityDate = {},\n  compatibilityFlags = [{}],\n{actors}{engine}  bindings = [{}],\n);\n",
+            modules.join(", "),
             q(&m.compatibility_date),
             flags.join(", "),
             bindings.join(", ")
@@ -592,19 +667,7 @@ mod tests {
             main_module: "worker.js".into(),
             compatibility_date: "2026-12-01".into(),
             compatibility_flags: vec!["nodejs_compat".into()],
-            r2_buckets: vec![],
-            kv_namespaces: vec![],
-            durable_objects: vec![],
-            d1_databases: vec![],
-            queues: vec![],
-            queue_consumers: vec![],
-            crons: vec![],
-            ratelimits: vec![],
-            workflows: vec![],
-            vars: Default::default(),
-            sys: None,
-            labels: Default::default(),
-            secrets: None,
+            ..Default::default()
         }
     }
 
@@ -623,6 +686,7 @@ mod tests {
                 manifest: m,
                 module_path: "workers/a/worker.js".into(),
                 socket: &s,
+                assets_dir: None,
             }],
             RenderPaths::default(),
         )
@@ -658,8 +722,8 @@ mod tests {
         let s = PathBuf::from("/d/s/0.sock");
         let c = render(
             &[
-                LocalWorker { manifest: &a, module_path: "a.js".into(), socket: &s },
-                LocalWorker { manifest: &b, module_path: "b.js".into(), socket: &s },
+                LocalWorker { manifest: &a, module_path: "a.js".into(), socket: &s, assets_dir: None },
+                LocalWorker { manifest: &b, module_path: "b.js".into(), socket: &s, assets_dir: None },
             ],
             RenderPaths::default(),
         )
@@ -678,11 +742,13 @@ mod tests {
                     manifest: &a,
                     module_path: "workers/a/worker.js".into(),
                     socket: &sa,
+                    assets_dir: None,
                 },
                 LocalWorker {
                     manifest: &b,
                     module_path: "workers/b/worker.js".into(),
                     socket: &sb,
+                    assets_dir: None,
                 },
             ],
             RenderPaths::default(),
@@ -752,7 +818,7 @@ mod tests {
             r#""durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "Room", "script_name": "chat" }] }"#,
         );
         let s = PathBuf::from("/s");
-        let lw = |m| LocalWorker { manifest: m, module_path: "x.js".into(), socket: &s };
+        let lw = |m| LocalWorker { manifest: m, module_path: "x.js".into(), socket: &s, assets_dir: None };
         let out = render(&[lw(&bot), lw(&chat)], RenderPaths::default()).unwrap();
         assert_eq!(out.matches("uniqueKey = \"chat-Room\"").count(), 1, "{out}");
         assert_eq!(out.matches("serviceName = \"chat\"").count(), 2);
@@ -770,7 +836,7 @@ mod tests {
             PathBuf::from("/d/sys-read.sock"),
             PathBuf::from("/d/sys-admin.sock"),
         );
-        let lw = |m| LocalWorker { manifest: m, module_path: "a.js".into(), socket: &s };
+        let lw = |m| LocalWorker { manifest: m, module_path: "a.js".into(), socket: &s, assets_dir: None };
         let w = [lw(&dash), lw(&metrics), lw(&app)];
         assert!(render(&w, RenderPaths::default()).is_err(), "sys needs sockets");
         let out = render(&w, RenderPaths { sys_read: Some(&rd), sys_admin: Some(&ad), ..Default::default() }).unwrap();
@@ -789,7 +855,7 @@ mod tests {
         assert!(!off.contains("tracing"), "{off}");
         let sock = PathBuf::from("/d/w.sock");
         let t = PathBuf::from("/d/telemetry.sock");
-        let w = vec![LocalWorker { manifest: &m, module_path: "a.js".into(), socket: &sock }];
+        let w = vec![LocalWorker { manifest: &m, module_path: "a.js".into(), socket: &sock, assets_dir: None }];
         let on = render(&w, RenderPaths { telemetry: Some(&t), ..Default::default() }).unwrap();
         assert!(on.contains(r#"(name = "celeiro-telemetry", external = (address = "unix:/d/telemetry.sock", http = ())),"#), "{on}");
         assert!(on.contains(r#"tracing = (otlp = "celeiro-telemetry", protocol = httpJson, batchDelay = 1000),"#), "{on}");
@@ -802,6 +868,46 @@ mod tests {
         let out = one(&m).unwrap();
         assert!(out.contains(r#"(name = "API_KEY", fromEnvironment = "CELEIRO_SECRET_6d792d617070_API_KEY")"#), "{out}");
         assert_eq!(secret_env("my-app", "API_KEY"), "CELEIRO_SECRET_6d792d617070_API_KEY");
+    }
+
+    #[test]
+    fn renders_services_loaders_metadata_classes_modules_and_assets() {
+        let mut backend = wrangler(
+            "backend",
+            r#""migrations": [{ "tag": "v1", "new_sqlite_classes": ["User"] },
+                              { "tag": "v2", "renamed_classes": [{ "from": "User", "to": "Member" }] }],
+               "worker_loaders": [{ "binding": "LOADER" }],
+               "version_metadata": { "binding": "META" }"#,
+        );
+        backend.version = "01a250ec-7ce0-7182-b2f2-6acac8a393fd".into();
+        backend.modules = vec![celeiro_storage::Module { name: "lib/add.wasm".into(), kind: ModuleKind::Wasm }];
+        let mut router = wrangler(
+            "router",
+            r#""services": [{ "binding": "API", "service": "backend", "entrypoint": "Api", "props": { "t": 1 } },
+                            { "binding": "GONE", "service": "deleted" }]"#,
+        );
+        router.assets = Some(celeiro_storage::Assets {
+            binding: Some("ASSETS".into()),
+            config: json!({ "not_found_handling": "single-page-application" }),
+            files: 3,
+        });
+        let (s, dir) = (PathBuf::from("/d/s/0.sock"), PathBuf::from("/d/assets/router/v1"));
+        let lw = |m, assets_dir| LocalWorker { manifest: m, module_path: "workers/x/index.js".into(), socket: &s, assets_dir };
+        assert!(render(&[lw(&router, None)], RenderPaths::default()).is_err(), "assets need their files");
+        let out = render(&[lw(&backend, None), lw(&router, Some(&dir))], RenderPaths::default()).unwrap();
+        for want in [
+            r#"durableObjectNamespaces = [(className = "Member", uniqueKey = "backend-User", enableSql = true)]"#,
+            r#"(name = "LOADER", workerLoader = ())"#,
+            r#"(name = "META", json = "{\"id\":\"01a250ec-7ce0-7182-b2f2-6acac8a393fd\",\"tag\":\"\",\"timestamp\":\"2026-"#,
+            r#"(name = "lib/add.wasm", wasm = embed "workers/x/lib/add.wasm")"#,
+            r#"(name = "API", service = (name = "backend", entrypoint = "Api", props = (json = "{\"t\":1}")))"#,
+            r#"(name = "celeiro-assets:router", assets = (path = "/d/assets/router/v1", config = "{\"not_found_handling\":\"single-page-application\"}", userWorker = "router")),"#,
+            r#"(name = "ASSETS", service = (name = "celeiro-assets:router", entrypoint = "AssetWorker"))"#,
+            r#"http = (), service = "celeiro-assets:router"),"#,
+        ] {
+            assert!(out.contains(want), "missing {want}\n{out}");
+        }
+        assert!(!out.contains("GONE"), "a binding to a worker that is gone is left out");
     }
 
     #[test]

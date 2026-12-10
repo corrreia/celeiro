@@ -85,15 +85,15 @@ where the bundled Workers' source is embedded, and the tests of `ids.rs` and
 
 Works: deploy / redeploy / rollback / delete with hot reload,
 multiple nodes, workerd crash restart, R2, KV, Durable Objects, D1, Queues,
-Cron, Workflows, rate limits, SYS, a dashboard Worker, health checks and
+Cron, Workflows, rate limits, service bindings, Worker Loaders, static assets,
+bundling with esbuild, SYS, a dashboard Worker, health checks and
 Prometheus metrics, on
 S3-compatible stores (keys, a keys file, EKS Pod Identity or an ECS task role),
 Google Cloud Storage (a service account key or the metadata server, so GKE
 Workload Identity) or Azure Blob Storage (an account key or AKS Workload
 Identity), all reached by workerd natively, with workerd's variables.
 
-Not yet: multi-module bundles, static assets, WebSockets
-through the router, TLS, Azure VM managed identity (workerd takes only Workload
+Not yet: WebSockets through the router, TLS, Azure VM managed identity (workerd takes only Workload
 Identity), admission
 control (a burst on cold Durable Objects can overload the store).
 
@@ -105,9 +105,11 @@ Ordered by what makes celeiro a platform, not a runtime:
    secrets are `fromEnvironment` bindings fed by each node, as workerd's own
    reader does for the Secrets Store.
 2. ~~Accept the same `wrangler.jsonc` workerd reads.~~ Done for the fields
-   celeiro can serve (`crates/celeiro-storage/src/wrangler.rs`); assets,
-   `secrets_store_secrets`, `exports` and environments are refused.
-3. Multi-module bundles (and bundling `main`, as wrangler and workerd do).
+   celeiro can serve (`crates/celeiro-storage/src/wrangler.rs`);
+   `secrets_store_secrets` and environments are refused.
+3. ~~Multi-module bundles (and bundling `main`, as wrangler and workerd do).~~
+   Done, with `build.command`, `assets`, `services`, `worker_loaders`,
+   `exports` and `version_metadata`.
 4. TLS and WebSockets through the router.
 5. Dashboard login; grants per tenant.
 6. Quotas and admission control per tenant.

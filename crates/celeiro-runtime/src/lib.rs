@@ -66,6 +66,8 @@ pub struct ClusterConfig {
 
 struct Generation {
     fingerprint: String,
+    /// The `(worker, version)` whose asset files this generation serves.
+    assets: Vec<(String, String)>,
     child: Child,
     dir: PathBuf,
     port: u16,
@@ -169,7 +171,8 @@ pub async fn run(
         };
         counter += 1;
         let dir = gen_root.join(counter.to_string());
-        match start_generation(&cfg, &store, &workers, &dir, port).await {
+        let keep = current.as_ref().map(|g| g.assets.clone()).unwrap_or_default();
+        match start_generation(&cfg, &store, &workers, &dir, port, &keep).await {
             Ok((child, table)) => {
                 tracing::info!(
                     generation = counter,
@@ -186,6 +189,7 @@ pub async fn run(
                 failed_fingerprint = None;
                 let new = Generation {
                     fingerprint: fp,
+                    assets: asset_versions(&workers),
                     child,
                     dir,
                     port,
@@ -217,6 +221,7 @@ async fn start_generation(
     workers: &[WorkerManifest],
     dir: &Path,
     port: u16,
+    keep_assets: &[(String, String)],
 ) -> Result<(Child, RouteTable)> {
     let sock_dir = dir.join("s");
     tokio::fs::create_dir_all(&sock_dir).await?;
@@ -230,12 +235,22 @@ async fn start_generation(
     }
 
     let mut sockets = Vec::with_capacity(workers.len());
+    let mut assets_dirs = Vec::with_capacity(workers.len());
     for (i, w) in workers.iter().enumerate() {
         let code = store.worker_code(w).await?;
         let rel = format!("workers/{}/{}", w.name, w.main_module);
         let path = dir.join(&rel);
         tokio::fs::create_dir_all(path.parent().unwrap()).await?;
         tokio::fs::write(&path, &code).await?;
+        for (name, bytes) in store.version_modules(w).await? {
+            let p = dir.join(format!("workers/{}/{name}", w.name));
+            tokio::fs::create_dir_all(p.parent().unwrap()).await?;
+            tokio::fs::write(&p, &bytes).await?;
+        }
+        assets_dirs.push(match &w.assets {
+            Some(_) => Some(materialize_assets(&cfg.data_dir, store, w).await?),
+            None => None,
+        });
 
         let socket = sock_dir.join(format!("{i}.sock"));
         if socket.as_os_str().len() > MAX_SOCKET_PATH {
@@ -247,13 +262,18 @@ async fn start_generation(
         sockets.push((rel, socket));
     }
 
+    let mut keep = asset_versions(workers);
+    keep.extend_from_slice(keep_assets);
+    prune_assets(&cfg.data_dir, &keep).await;
     let locals: Vec<LocalWorker<'_>> = workers
         .iter()
         .zip(&sockets)
-        .map(|(m, (rel, socket))| LocalWorker {
+        .zip(&assets_dirs)
+        .map(|((m, (rel, socket)), assets)| LocalWorker {
             manifest: m,
             module_path: rel.clone(),
             socket,
+            assets_dir: assets.as_deref(),
         })
         .collect();
     if workers.iter().any(|w| w.sys.is_some()) {
@@ -347,6 +367,54 @@ async fn start_generation(
         }
     }
     Ok((child, table))
+}
+
+/// A version's asset files on local disk, in `<data dir>/assets/<worker>/<version>/`.
+/// A version's files never change, so they are fetched once and kept for
+/// later generations; the directory is complete once it holds `.celeiro-complete`.
+async fn materialize_assets(data_dir: &Path, store: &Store, w: &WorkerManifest) -> Result<PathBuf> {
+    let root = std::path::absolute(data_dir)?.join("assets").join(&w.name);
+    let dir = root.join(&w.version);
+    let done = root.join(format!("{}.complete", w.version));
+    if tokio::fs::try_exists(&done).await? {
+        return Ok(dir);
+    }
+    let _ = tokio::fs::remove_dir_all(&dir).await;
+    for (path, bytes) in store.version_assets(w).await? {
+        let p = dir.join(&path);
+        tokio::fs::create_dir_all(p.parent().unwrap()).await?;
+        tokio::fs::write(&p, &bytes).await?;
+    }
+    tokio::fs::create_dir_all(&dir).await?;
+    tokio::fs::write(&done, b"").await?;
+    Ok(dir)
+}
+
+fn asset_versions(workers: &[WorkerManifest]) -> Vec<(String, String)> {
+    workers
+        .iter()
+        .filter(|w| w.assets.is_some())
+        .map(|w| (w.name.clone(), w.version.clone()))
+        .collect()
+}
+
+/// Drops the local asset files of every version but those in `keep`: the
+/// new generation's and the live one's, which serves until it retires.
+async fn prune_assets(data_dir: &Path, keep: &[(String, String)]) {
+    let Ok(root) = std::path::absolute(data_dir).map(|d| d.join("assets")) else { return };
+    let Ok(mut names) = tokio::fs::read_dir(&root).await else { return };
+    while let Ok(Some(worker)) = names.next_entry().await {
+        let name = worker.file_name().to_string_lossy().into_owned();
+        let Ok(mut versions) = tokio::fs::read_dir(worker.path()).await else { continue };
+        while let Ok(Some(v)) = versions.next_entry().await {
+            let file = v.file_name().to_string_lossy().into_owned();
+            let version = file.strip_suffix(".complete").unwrap_or(&file);
+            if !keep.iter().any(|(w, v)| *w == name && v == version) {
+                let p = v.path();
+                let _ = if p.is_dir() { tokio::fs::remove_dir_all(&p).await } else { tokio::fs::remove_file(&p).await };
+            }
+        }
+    }
 }
 
 /// `GET /ready` on the cluster port: 200 once the instance holds its lease.

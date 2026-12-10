@@ -8,10 +8,12 @@ use celeiro_router::{RouteTable, SharedRoutes, Stats};
 use celeiro_runtime::{ClusterConfig, RuntimeConfig};
 use celeiro_storage::wrangler::Wrangler;
 use celeiro_storage::{
-    CondPut, DeployMode, Bucket, BucketArgs, Store, SysAccess, WorkerManifest, parse_label,
-    validate_worker_name,
+    CondPut, DeployMode, Bucket, BucketArgs, Module, Store, SysAccess, Upload, WorkerManifest,
+    parse_label, validate_worker_name,
 };
 use clap::{Parser, Subcommand};
+
+mod project;
 
 #[derive(Parser)]
 #[command(
@@ -69,10 +71,12 @@ enum Cmd {
     /// Upload a worker and make it live on every node. Its bindings, vars
     /// and compatibility settings come from its wrangler.jsonc, the file
     /// workerd and wrangler read; flags override it, as with `wrangler deploy`.
+    /// Runs `build.command`, bundles `main` with esbuild (unless
+    /// `"no_bundle": true`) and uploads `assets`, as wrangler does.
     Deploy {
         #[command(flatten)]
         bucket: BucketArgs,
-        /// The worker's ES module. Defaults to `main` in the config.
+        /// The worker's entry module. Defaults to `main` in the config.
         script: Option<PathBuf>,
         /// The wrangler.jsonc or wrangler.json, or a directory holding one.
         /// Defaults to the current directory's, if it has one.
@@ -372,6 +376,11 @@ async fn main() -> Result<()> {
                 .or_else(|| cfg.as_ref().and_then(|(c, _)| c.name.clone()))
                 .context("no worker name: set `name` in the config or pass --name")?;
             validate_worker_name(&name)?;
+            if let Some((c, dir)) = &cfg
+                && let Some(b) = &c.build
+            {
+                project::run_build(b, dir)?;
+            }
             let script = match script {
                 Some(s) => s,
                 None => {
@@ -379,14 +388,33 @@ async fn main() -> Result<()> {
                     dir.join(c.main.as_ref().context("no script: the config has no `main`")?)
                 }
             };
-            let code = tokio::fs::read(&script)
-                .await
-                .with_context(|| format!("reading {}", script.display()))?;
-            let main_module = script
-                .file_name()
-                .and_then(|n| n.to_str())
-                .context("script path has no file name")?
-                .to_string();
+            let bundle = match &cfg {
+                Some((c, dir)) if c.bundles() => {
+                    let main = script.strip_prefix(dir).unwrap_or(&script);
+                    project::bundle(dir, main, c.minify == Some(true))?
+                }
+                _ => project::Bundle {
+                    main_module: script
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .context("script path has no file name")?
+                        .to_string(),
+                    code: tokio::fs::read(&script)
+                        .await
+                        .with_context(|| format!("reading {}", script.display()))?,
+                    modules: Vec::new(),
+                },
+            };
+            let (assets, asset_files) = match &cfg {
+                Some((c, dir)) => match &c.assets {
+                    Some(a) => {
+                        let (m, files) = project::collect_assets(a, dir)?;
+                        (Some(m), files)
+                    }
+                    None => (None, Vec::new()),
+                },
+                None => (None, Vec::new()),
+            };
             let mut all_hosts: Vec<String> = Vec::new();
             for h in hosts.iter().map(|h| h.to_ascii_lowercase()).chain(
                 cfg.as_ref().map(|(c, _)| c.hosts()).transpose()?.into_iter().flatten(),
@@ -412,32 +440,16 @@ async fn main() -> Result<()> {
                 name,
                 version: uuid::Uuid::now_v7().to_string(),
                 hosts: all_hosts,
-                main_module,
-                compatibility_date: String::new(),
-                compatibility_flags: Vec::new(),
-                r2_buckets: Vec::new(),
-                kv_namespaces: Vec::new(),
-                durable_objects: Vec::new(),
-                d1_databases: Vec::new(),
-                queues: Vec::new(),
-                queue_consumers: Vec::new(),
-                crons: Vec::new(),
-                ratelimits: Vec::new(),
-                workflows: Vec::new(),
-                vars: Default::default(),
+                main_module: bundle.main_module,
                 sys,
                 labels: all_labels,
-                secrets: None,
+                modules: bundle.modules.iter().map(|(name, kind, _)| Module { name: name.clone(), kind: *kind }).collect(),
+                assets,
+                ..Default::default()
             };
             if let Some((c, _)) = &cfg {
                 for field in c.ignored() {
                     eprintln!("warning: ignoring `{field}`: it only applies to deploys to Cloudflare");
-                }
-                if c.bundles() {
-                    eprintln!(
-                        "warning: celeiro does not bundle: {} is uploaded as one module (set \"no_bundle\": true to say so)",
-                        manifest.main_module
-                    );
                 }
                 c.apply(&mut manifest)?;
             }
@@ -450,7 +462,12 @@ async fn main() -> Result<()> {
                 }
             }
             let mode = if new { DeployMode::Create } else { DeployMode::Upsert };
-            let manifest = store.deploy_worker(&manifest, code.into(), mode).await?;
+            let upload = Upload {
+                code: bundle.code.into(),
+                modules: bundle.modules.into_iter().map(|(n, _, b)| (n, b.into())).collect(),
+                assets: asset_files.into_iter().map(|(p, b)| (p, b.into())).collect(),
+            };
+            let manifest = store.deploy_upload(&manifest, upload, mode).await?;
             println!(
                 "deployed {} version {} → {}",
                 manifest.name,
@@ -524,6 +541,16 @@ async fn main() -> Result<()> {
                             .iter()
                             .map(|f| format!("{}→workflow:{}:{}", f.binding, f.name, f.class)),
                     )
+                    .chain(w.services.iter().map(|b| {
+                        format!("{}→service:{}", b.binding, b.service)
+                            + &b.entrypoint.as_ref().map(|e| format!("#{e}")).unwrap_or_default()
+                    }))
+                    .chain(w.worker_loaders.iter().map(|b| format!("{}→worker-loader", b.binding)))
+                    .chain(w.version_metadata.iter().map(|b| format!("{b}→version-metadata")))
+                    .chain(w.assets.iter().map(|a| {
+                        format!("assets:{} files", a.files)
+                            + &a.binding.as_ref().map(|b| format!(" ({b})")).unwrap_or_default()
+                    }))
                     .chain(w.vars.keys().map(|k| format!("{k}→var")))
                     .chain(w.secrets.iter().flat_map(|r| &r.names).map(|k| format!("{k}→secret")))
                     .chain(w.sys.map(|a| format!("SYS→{}", a.as_str())))

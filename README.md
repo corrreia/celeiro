@@ -88,10 +88,11 @@ curl -H 'Host: hello.localhost' localhost:8080
 Or with Docker: `docker compose up --build` (reads `.env`). On servers:
 [Running nodes](docs/running.md).
 
-A Worker is deployed from its own `wrangler.jsonc`, with Durable Objects, D1,
-KV, R2, Queues, cron, Workflows, rate limits, vars and secrets. Not supported
-yet: `assets`, `secrets_store_secrets`, `exports`, `env`, `wrangler.toml`,
-bundling. See [Bindings, vars and secrets](docs/bindings.md).
+A Worker is deployed from its own `wrangler.jsonc`, built and bundled as
+wrangler does, with Durable Objects, D1, KV, R2, Queues, cron, Workflows, rate
+limits, service bindings, Worker Loaders, static assets, vars and secrets. Not
+supported yet: `secrets_store_secrets`, `env`, `wrangler.toml`. See
+[Bindings, vars and secrets](docs/bindings.md).
 
 ## Commands
 

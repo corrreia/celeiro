@@ -365,6 +365,9 @@ fn deployed(m: &mut Exposition, workers: &[WorkerManifest], inv: Option<&Value>)
                 format!("{}.{}", b.worker.as_deref().unwrap_or(&w.name), b.class),
             );
         }
+        for c in &w.classes {
+            put("do_class", format!("{}.{}", w.name, c.class));
+        }
         w.workflows
             .iter()
             .for_each(|b| put("workflow", b.name.clone()));

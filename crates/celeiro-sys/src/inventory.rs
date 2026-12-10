@@ -204,7 +204,8 @@ pub fn scan(workers: &[WorkerManifest], keys: &[(String, u64)]) -> Inventory {
     let mut kv: BTreeSet<&str> = BTreeSet::new();
     let mut queues: BTreeSet<&str> = BTreeSet::new();
     let mut r2: BTreeSet<&str> = BTreeSet::new();
-    let mut classes: BTreeSet<(&str, &str)> = BTreeSet::new();
+    // (worker, class, storage key), as the config renders them.
+    let mut classes: BTreeSet<(&str, &str, &str)> = BTreeSet::new();
     // Workflow name → the worker running it (the first, as the config does).
     let mut workflows: BTreeMap<&str, &str> = BTreeMap::new();
     for w in workers {
@@ -221,11 +222,16 @@ pub fn scan(workers: &[WorkerManifest], keys: &[(String, u64)]) -> Inventory {
                 queues.insert(d);
             }
         }
-        classes.extend(
-            w.durable_objects
-                .iter()
-                .map(|b| (b.owner(&w.name), b.class.as_str())),
-        );
+    }
+    let mut bound: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for w in workers {
+        for b in &w.durable_objects {
+            bound.entry(b.owner(&w.name)).or_default().push(&b.class);
+        }
+    }
+    for w in workers {
+        let b = bound.get(w.name.as_str()).into_iter().flatten().copied();
+        classes.extend(w.exported_classes(b).into_iter().map(|(c, k)| (w.name.as_str(), c, k)));
     }
 
     let by_name = |key: &str, names: &BTreeSet<&str>| -> HashMap<String, String> {
@@ -284,9 +290,9 @@ pub fn scan(workers: &[WorkerManifest], keys: &[(String, u64)]) -> Inventory {
             kind: Kind::System,
         },
     );
-    for (worker, class) in &classes {
+    for (worker, class, key) in &classes {
         namespaces.insert(
-            namespace_hash(&class_unique_key(worker, class)),
+            namespace_hash(&class_unique_key(worker, key)),
             Namespace {
                 names: None,
                 owner: Some(format!("{worker}\u{0}{class}")),
@@ -397,7 +403,7 @@ pub fn scan(workers: &[WorkerManifest], keys: &[(String, u64)]) -> Inventory {
             .collect(),
         classes: classes
             .iter()
-            .map(|(w, c)| {
+            .map(|(w, c, _)| {
                 let (usage, objects) = found
                     .get(&(Kind::Class as u8, format!("{w}\u{0}{c}")))
                     .cloned()

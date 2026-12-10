@@ -291,22 +291,16 @@ async fn handle(req: Request<Incoming>, store: &Store, admin: bool) -> ApiResult
                 version: uuid::Uuid::now_v7().to_string(),
                 hosts,
                 main_module: spec.main_module,
-                compatibility_date: String::new(),
-                compatibility_flags: Vec::new(),
-                r2_buckets: Vec::new(),
-                kv_namespaces: Vec::new(),
-                durable_objects: Vec::new(),
-                d1_databases: Vec::new(),
-                queues: Vec::new(),
-                queue_consumers: Vec::new(),
-                crons: Vec::new(),
-                ratelimits: Vec::new(),
-                workflows: Vec::new(),
-                vars: Default::default(),
                 sys,
                 labels,
-                secrets: None,
+                ..Default::default()
             };
+            if let Some(f) = config.project_fields().first() {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    format!("{f} needs the project's files: deploy it with `celeiro deploy`"),
+                ));
+            }
             config.apply(&mut manifest).map_err(bad)?;
             if manifest.hosts.is_empty() {
                 return Err(ApiError::new(

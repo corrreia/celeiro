@@ -18,11 +18,18 @@
 //!   as on Cloudflare.
 //! - `routes` / `route` with `custom_domain: true` (or a bare hostname) are
 //!   the hosts the router sends to the Worker.
-//! - `main` is uploaded as one ES module: celeiro does not bundle (yet), as
-//!   with `"no_bundle": true`. Bundle first, or keep to a single module.
-//! - Not supported yet: `assets`, `secrets_store_secrets`, `exports`,
-//!   environments (`env`). `migrations` are accepted and need nothing:
-//!   every class gets SQLite storage, which also serves the key-value API.
+//! - `services` bind another deployed worker (or this one), at an
+//!   `entrypoint` with `props`; `worker_loaders` are workerd's Worker
+//!   Loaders; `version_metadata` is a JSON binding of the version's id and
+//!   time. workerd's own reader has none of these, but its runtime does.
+//! - Durable Object classes come from `exports` or `migrations`, keyed as
+//!   workerd keys them (renames keep their objects), plus any class a
+//!   binding names. Every class gets SQLite storage, which also serves the
+//!   key-value API.
+//! - `build.command`, bundling with esbuild and `assets` are the CLI's
+//!   (`celeiro deploy`), which reads the project's files: a config sent
+//!   through SYS can have none of them.
+//! - Not supported yet: `secrets_store_secrets`, environments (`env`).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -33,8 +40,9 @@ use serde::de::IgnoredAny;
 use serde_json::Value;
 
 use crate::workers::{
-    D1Binding, DurableObjectBinding, KvNamespaceBinding, QueueBinding, QueueConsumer,
-    R2BucketBinding, RateLimitBinding, WorkerManifest, WorkflowBinding,
+    D1Binding, DurableObjectBinding, DurableObjectClass, KvNamespaceBinding, QueueBinding,
+    QueueConsumer, R2BucketBinding, RateLimitBinding, ServiceBinding, WorkerLoaderBinding,
+    WorkerManifest, WorkflowBinding,
 };
 
 /// A wrangler config, as the file has it.
@@ -52,7 +60,14 @@ pub struct Wrangler {
     vars: BTreeMap<String, Value>,
     durable_objects: Option<DurableObjects>,
     #[serde(default)]
-    migrations: Vec<IgnoredAny>,
+    exports: BTreeMap<String, Export>,
+    #[serde(default)]
+    migrations: Vec<Migration>,
+    #[serde(default)]
+    services: Vec<Service>,
+    #[serde(default)]
+    worker_loaders: Vec<WorkerLoader>,
+    version_metadata: Option<VersionMetadata>,
     #[serde(default)]
     kv_namespaces: Vec<KvNamespace>,
     #[serde(default)]
@@ -68,13 +83,17 @@ pub struct Wrangler {
     #[serde(default)]
     ratelimits: Vec<Ratelimit>,
     no_bundle: Option<bool>,
+    /// Minify the bundle.
+    pub minify: Option<bool>,
     routes: Option<Vec<Route>>,
     route: Option<Route>,
+    /// Run before bundling, by the CLI.
+    pub build: Option<Build>,
+    /// Uploaded and served by the CLI's deploy.
+    pub assets: Option<AssetsConfig>,
 
     // Not supported yet: refused with a reason rather than ignored.
-    assets: Option<IgnoredAny>,
     secrets_store_secrets: Option<IgnoredAny>,
-    exports: Option<IgnoredAny>,
     env: Option<IgnoredAny>,
 
     // Deploy-to-Cloudflare settings: ignored with a warning, as workerd does.
@@ -85,7 +104,145 @@ pub struct Wrangler {
     upload_source_maps: Option<IgnoredAny>,
     logpush: Option<IgnoredAny>,
     keep_vars: Option<IgnoredAny>,
-    minify: Option<IgnoredAny>,
+}
+
+/// `build`: a command run before bundling, as wrangler runs it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Build {
+    pub command: Option<String>,
+    /// Relative to the config's directory.
+    pub cwd: Option<String>,
+    #[serde(rename = "watch_dir")]
+    _watch_dir: Option<IgnoredAny>,
+}
+
+/// `assets`, as wrangler and workerd read it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssetsConfig {
+    /// Relative to the config's directory.
+    pub directory: String,
+    pub binding: Option<String>,
+    pub html_handling: Option<String>,
+    pub not_found_handling: Option<String>,
+    pub run_worker_first: Option<Value>,
+    #[serde(rename = "experimental_serve_directly")]
+    _serve_directly: Option<IgnoredAny>,
+}
+
+impl AssetsConfig {
+    /// workerd's assets config, given the text of the directory's
+    /// `_headers`, `_redirects` and `.assetsignore`.
+    pub fn service_config(&self, headers: Option<String>, redirects: Option<String>, ignore: Option<String>) -> Result<Value> {
+        let one_of = |field: &str, v: &Option<String>, ok: &[&str]| match v {
+            Some(v) if !ok.contains(&v.as_str()) => bail!("assets.{field}: {v:?} is not one of {ok:?}"),
+            _ => Ok(()),
+        };
+        one_of("html_handling", &self.html_handling, &["auto-trailing-slash", "force-trailing-slash", "drop-trailing-slash", "none"])?;
+        one_of("not_found_handling", &self.not_found_handling, &["single-page-application", "404-page", "none"])?;
+        let rwf_ok = match &self.run_worker_first {
+            None | Some(Value::Bool(_)) => true,
+            Some(Value::Array(a)) => a.iter().all(Value::is_string),
+            _ => false,
+        };
+        if !rwf_ok {
+            bail!("assets.run_worker_first: use true, false or a list of route patterns");
+        }
+        Ok(serde_json::json!({
+            "html_handling": self.html_handling,
+            "not_found_handling": self.not_found_handling,
+            "run_worker_first": self.run_worker_first,
+            "headers": headers,
+            "redirects": redirects,
+            "ignore": ignore,
+        }))
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Service {
+    binding: String,
+    service: String,
+    entrypoint: Option<String>,
+    props: Option<serde_json::Map<String, Value>>,
+    #[serde(rename = "environment")]
+    _environment: Option<IgnoredAny>,
+    #[serde(rename = "remote")]
+    _remote: Option<IgnoredAny>,
+    #[serde(rename = "experimental_remote")]
+    _experimental_remote: Option<IgnoredAny>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkerLoader {
+    binding: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VersionMetadata {
+    binding: String,
+}
+
+/// An `exports` entry: a Durable Object class's state.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Export {
+    #[serde(rename = "type")]
+    _type: ExportType,
+    #[serde(default)]
+    state: ExportState,
+    storage: Option<ExportStorage>,
+    renamed_to: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum ExportType {
+    DurableObject,
+}
+
+#[derive(Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+enum ExportState {
+    #[default]
+    Created,
+    Deleted,
+    Renamed,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum ExportStorage {
+    Sqlite,
+    KeyValue,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Migration {
+    #[serde(rename = "tag")]
+    _tag: Option<String>,
+    #[serde(default)]
+    new_classes: Vec<String>,
+    #[serde(default)]
+    new_sqlite_classes: Vec<String>,
+    #[serde(default)]
+    renamed_classes: Vec<Rename>,
+    #[serde(default)]
+    deleted_classes: Vec<String>,
+    #[serde(rename = "transferred_classes")]
+    _transferred: Option<IgnoredAny>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rename {
+    from: String,
+    to: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -271,6 +428,83 @@ impl Wrangler {
         Ok((cfg, dir))
     }
 
+    /// Fields only `celeiro deploy` can act on, as they name the project's
+    /// files: a config sent through SYS must have none.
+    pub fn project_fields(&self) -> Vec<&'static str> {
+        [("build", self.build.is_some()), ("assets", self.assets.is_some())]
+            .into_iter()
+            .filter_map(|(f, set)| set.then_some(f))
+            .collect()
+    }
+
+    /// The Durable Object classes from `exports` or `migrations` applied in
+    /// order, with their storage keys, as workerd's reader derives them
+    /// (`do_classes`): a class keeps its key across renames, and a key is
+    /// never reused, so a class created under a name an earlier class was
+    /// keyed by gets `<name>~<n>` and starts empty. Classes only a binding
+    /// names are left to the binding.
+    fn do_classes(&self) -> Result<Vec<(String, String)>> {
+        let mut classes: Vec<(String, String)> = Vec::new();
+        let mut used: Vec<String> = Vec::new();
+        let mut key = |c: &str| {
+            let k = std::iter::once(c.to_owned())
+                .chain((1..=used.len()).map(|n| format!("{c}~{n}")))
+                .find(|k| !used.contains(k))
+                .unwrap_or_default();
+            used.push(k.clone());
+            k
+        };
+        if !self.exports.is_empty() && !self.migrations.is_empty() {
+            bail!("exports and migrations cannot both declare Durable Objects");
+        }
+        let live = |c: &str| self.exports.get(c).is_some_and(|e| e.state == ExportState::Created);
+        for (c, e) in &self.exports {
+            match (&e.state, &e.storage, &e.renamed_to) {
+                (ExportState::Created, Some(_), None) => {
+                    let from = self.exports.iter().find(|(_, e)| e.renamed_to.as_ref() == Some(c));
+                    let k = key(from.map_or(c, |(f, _)| f));
+                    classes.push((c.clone(), k));
+                }
+                (ExportState::Deleted, None, None) => {}
+                (ExportState::Renamed, None, Some(to)) => {
+                    if self.exports.values().filter(|e| e.renamed_to.as_ref() == Some(to)).count() > 1 {
+                        bail!("exports: more than one class is renamed to {to}");
+                    }
+                    if !live(to) {
+                        bail!("exports: {c} is renamed to {to}, which is not live");
+                    }
+                }
+                _ => bail!("exports: {c} has the wrong fields for its state"),
+            }
+        }
+        for m in &self.migrations {
+            // In wrangler's order: deletes, then renames, then new classes.
+            let find = |classes: &[(String, String)], c: &str, what: &str| {
+                classes
+                    .iter()
+                    .position(|(n, _)| n == c)
+                    .ok_or_else(|| anyhow::anyhow!("migrations: {what} class {c} does not exist"))
+            };
+            for c in &m.deleted_classes {
+                classes.remove(find(&classes, c, "deleted")?);
+            }
+            for r in &m.renamed_classes {
+                let i = find(&classes, &r.from, "renamed")?;
+                if find(&classes, &r.to, "").is_ok() {
+                    bail!("migrations: renamed-to class {} already exists", r.to);
+                }
+                classes[i].0.clone_from(&r.to);
+            }
+            for c in m.new_classes.iter().chain(&m.new_sqlite_classes) {
+                if find(&classes, c, "").is_ok() {
+                    bail!("migrations: new class {c} already exists");
+                }
+                classes.push((c.clone(), key(c)));
+            }
+        }
+        Ok(classes)
+    }
+
     /// Fields that only matter to a deploy to Cloudflare, which celeiro
     /// ignores: print them as warnings.
     pub fn ignored(&self) -> Vec<&'static str> {
@@ -282,16 +516,14 @@ impl Wrangler {
             ("upload_source_maps", self.upload_source_maps.is_some()),
             ("logpush", self.logpush.is_some()),
             ("keep_vars", self.keep_vars.is_some()),
-            ("minify", self.minify.is_some()),
         ]
         .into_iter()
         .filter_map(|(f, set)| set.then_some(f))
         .collect()
     }
 
-    /// Whether wrangler and workerd would bundle `main` with esbuild, which
-    /// celeiro does not do: it uploads `main` as one module, as with
-    /// `"no_bundle": true`.
+    /// Whether `main` is bundled with esbuild, as wrangler and workerd do;
+    /// with `"no_bundle": true` it is uploaded as one module.
     pub fn bundles(&self) -> bool {
         self.no_bundle != Some(true)
     }
@@ -320,16 +552,34 @@ impl Wrangler {
     /// compatibility date, from here or from its caller.
     pub fn apply(&self, m: &mut WorkerManifest) -> Result<()> {
         for (field, set) in [
-            ("assets", self.assets.is_some()),
             ("secrets_store_secrets", self.secrets_store_secrets.is_some()),
-            ("exports", self.exports.is_some()),
             ("env", self.env.is_some()),
         ] {
             if set {
                 bail!("{field} is not supported by celeiro yet");
             }
         }
-        let _ = &self.migrations;
+        m.classes = self
+            .do_classes()?
+            .into_iter()
+            .map(|(class, key)| DurableObjectClass { class, key })
+            .collect();
+        m.services = self
+            .services
+            .iter()
+            .map(|s| ServiceBinding {
+                binding: s.binding.clone(),
+                service: s.service.clone(),
+                entrypoint: s.entrypoint.clone(),
+                props: s.props.clone().map(Value::Object),
+            })
+            .collect();
+        m.worker_loaders = self
+            .worker_loaders
+            .iter()
+            .map(|l| WorkerLoaderBinding { binding: l.binding.clone() })
+            .collect();
+        m.version_metadata = self.version_metadata.as_ref().map(|v| v.binding.clone());
         if let Some(d) = &self.compatibility_date {
             m.compatibility_date = d.clone();
         }
@@ -499,23 +749,8 @@ mod tests {
         WorkerManifest {
             name: name.into(),
             version: "v1".into(),
-            hosts: vec![],
             main_module: "worker.js".into(),
-            compatibility_date: String::new(),
-            compatibility_flags: vec![],
-            r2_buckets: vec![],
-            kv_namespaces: vec![],
-            durable_objects: vec![],
-            d1_databases: vec![],
-            queues: vec![],
-            queue_consumers: vec![],
-            crons: vec![],
-            ratelimits: vec![],
-            workflows: vec![],
-            vars: Default::default(),
-            sys: None,
-            labels: Default::default(),
-            secrets: None,
+            ..Default::default()
         }
     }
 
@@ -581,12 +816,72 @@ mod tests {
     fn refuses_what_it_cannot_do() {
         let apply = |s: &str| Wrangler::parse(s).and_then(|w| w.apply(&mut manifest("app")));
         assert!(apply(r#"{"compatibility_date": "2026-12-01", "nope": 1}"#).is_err(), "unknown field");
-        assert!(apply(r#"{"compatibility_date": "2026-12-01", "assets": {"directory": "public"}}"#).is_err());
+        assert!(apply(r#"{"compatibility_date": "2026-12-01", "secrets_store_secrets": []}"#).is_err());
+        assert!(apply(r#"{"compatibility_date": "2026-12-01", "services": [{"binding": "B"}]}"#).is_err(), "no service");
         assert!(apply(
             r#"{"compatibility_date": "2026-12-01", "workflows": [{"binding": "F", "name": "f", "class_name": "F", "script_name": "other"}]}"#
         )
         .is_err());
         let w = Wrangler::parse(r#"{"compatibility_date": "2026-12-01", "routes": ["example.com/api/*"]}"#).unwrap();
         assert!(w.hosts().is_err(), "paths are not routed");
+    }
+
+    #[test]
+    fn services_loaders_and_version_metadata() {
+        let w = Wrangler::parse(
+            r#"{ "compatibility_date": "2026-12-01",
+                 "services": [{ "binding": "API", "service": "backend", "entrypoint": "Api", "props": { "tenant": 7 } },
+                              { "binding": "SELF", "service": "app" }],
+                 "worker_loaders": [{ "binding": "LOADER" }],
+                 "version_metadata": { "binding": "CF_VERSION_METADATA" },
+                 "build": { "command": "npm run build" },
+                 "assets": { "directory": "dist", "binding": "ASSETS", "not_found_handling": "single-page-application" },
+                 "minify": true }"#,
+        )
+        .unwrap();
+        assert_eq!(w.project_fields(), vec!["build", "assets"]);
+        assert!(w.ignored().is_empty());
+        let mut m = manifest("app");
+        w.apply(&mut m).unwrap();
+        assert_eq!(m.services[0].entrypoint.as_deref(), Some("Api"));
+        assert_eq!(m.services[0].props.as_ref().unwrap()["tenant"], 7);
+        assert_eq!(m.worker_loaders[0].binding, "LOADER");
+        assert_eq!(m.version_metadata.as_deref(), Some("CF_VERSION_METADATA"));
+        let a = w.assets.as_ref().unwrap();
+        let c = a.service_config(Some("/*\n  X: y".into()), None, None).unwrap();
+        assert_eq!(c["not_found_handling"], "single-page-application");
+        let bad = Wrangler::parse(r#"{"assets": {"directory": "d", "html_handling": "sideways"}}"#).unwrap();
+        assert!(bad.assets.unwrap().service_config(None, None, None).is_err());
+    }
+
+    #[test]
+    fn classes_from_migrations_and_exports() {
+        let classes = |s: &str| {
+            let mut m = manifest("app");
+            Wrangler::parse(s).and_then(|w| w.apply(&mut m)).map(|()| {
+                m.classes.into_iter().map(|c| (c.class, c.key)).collect::<Vec<_>>()
+            })
+        };
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(
+            classes(r#"{"migrations": [
+                {"tag": "v1", "new_sqlite_classes": ["User", "Room"]},
+                {"tag": "v2", "renamed_classes": [{"from": "Room", "to": "Chat"}]},
+                {"tag": "v3", "deleted_classes": ["User"], "new_classes": ["User"]}]}"#)
+            .unwrap(),
+            vec![pair("Chat", "Room"), pair("User", "User~1")],
+            "a rename keeps its key; a re-created class starts empty"
+        );
+        assert_eq!(
+            classes(r#"{"exports": {
+                "Old": {"type": "durable-object", "state": "renamed", "renamed_to": "New"},
+                "New": {"type": "durable-object", "storage": "sqlite"},
+                "Gone": {"type": "durable-object", "state": "deleted"}}}"#)
+            .unwrap(),
+            vec![pair("New", "Old")]
+        );
+        assert!(classes(r#"{"migrations": [{"deleted_classes": ["X"]}]}"#).is_err());
+        assert!(classes(r#"{"exports": {"A": {"type": "durable-object", "storage": "sqlite"}},
+                            "migrations": [{"new_classes": ["B"]}]}"#).is_err());
     }
 }

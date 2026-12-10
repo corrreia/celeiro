@@ -197,6 +197,7 @@ dependencies = [
  "celeiro-storage",
  "celeiro-sys",
  "clap",
+ "serde_json",
  "tokio",
  "tracing",
  "tracing-subscriber",

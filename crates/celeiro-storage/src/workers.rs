@@ -2,7 +2,9 @@
 //!
 //! Layout:
 //!   workers/<name>/manifest.json               current version pointer + config
-//!   workers/<name>/versions/<version>/<module> uploaded code
+//!   workers/<name>/versions/<version>/<module> uploaded code (main module)
+//!   workers/<name>/versions/<version>/modules/<module>  its other modules
+//!   workers/<name>/versions/<version>/assets/<path>     its static assets
 //!   workers/<name>/versions/<version>/manifest.json  manifest as deployed (for rollback)
 //!   hosts/<host>                               which worker owns a hostname
 //!   secrets/<name>/<id>.json                   a worker's secret values
@@ -19,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Store;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkerManifest {
     pub name: String,
     pub version: String,
@@ -53,6 +55,27 @@ pub struct WorkerManifest {
     /// Workflows this worker defines (a class extending `WorkflowEntrypoint`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workflows: Vec<WorkflowBinding>,
+    /// Service bindings: `env.<binding>` calls another worker (or this one).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<ServiceBinding>,
+    /// Worker Loader bindings: `env.<binding>.get(id, ...)` runs code given
+    /// at runtime.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub worker_loaders: Vec<WorkerLoaderBinding>,
+    /// `env.<binding>` holds this version's id, tag and timestamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_metadata: Option<String>,
+    /// Durable Object classes this worker exports, from its `exports` or
+    /// `migrations`, with their storage keys. Classes only named by a
+    /// binding are keyed by their name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub classes: Vec<DurableObjectClass>,
+    /// Modules besides `main_module`, stored under `modules/`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modules: Vec<Module>,
+    /// Static assets, stored under `assets/`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assets: Option<Assets>,
     /// Plain-text (strings) and JSON (anything else) bindings: wrangler's
     /// `vars`. Part of a version, as on Cloudflare.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -269,6 +292,138 @@ pub fn validate_workflow_name(name: &str) -> Result<()> {
     Ok(())
 }
 
+/// `env.<binding>` is a service binding to `service`, a worker's name, at
+/// its `entrypoint` (the default export when unset), with `props` as
+/// `ctx.props` there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServiceBinding {
+    pub binding: String,
+    pub service: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entrypoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub props: Option<serde_json::Value>,
+}
+
+impl ServiceBinding {
+    pub fn validate(&self) -> Result<()> {
+        validate_binding_name(&self.binding)?;
+        validate_worker_name(&self.service)?;
+        if let Some(e) = &self.entrypoint {
+            validate_binding_name(e).map_err(|_| anyhow::anyhow!("invalid entrypoint {e:?}"))?;
+        }
+        if self.props.as_ref().is_some_and(|p| !p.is_object()) {
+            bail!("service binding {}: props must be an object", self.binding);
+        }
+        Ok(())
+    }
+}
+
+/// `env.<binding>` is a Worker Loader.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerLoaderBinding {
+    pub binding: String,
+}
+
+/// A Durable Object class this worker exports, and the storage key its
+/// objects are kept under (`<worker>-<key>`): its name, or the name it had
+/// before a rename, or `<name>~<n>` when an earlier class used the name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DurableObjectClass {
+    pub class: String,
+    pub key: String,
+}
+
+impl DurableObjectClass {
+    pub fn validate(&self) -> Result<()> {
+        validate_class_name(&self.class)?;
+        let (base, n) = self.key.split_once('~').unwrap_or((&self.key, "1"));
+        if validate_class_name(base).is_err() || n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+            bail!("invalid storage key {:?} for class {}", self.key, self.class);
+        }
+        Ok(())
+    }
+}
+
+/// How workerd reads a module: wrangler's module rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ModuleKind {
+    EsModule,
+    CommonJs,
+    Text,
+    Data,
+    Wasm,
+}
+
+impl ModuleKind {
+    /// wrangler's default rule for a file name.
+    pub fn of(name: &str) -> Option<Self> {
+        Some(match name.rsplit_once('.')?.1 {
+            "js" | "mjs" => Self::EsModule,
+            "cjs" => Self::CommonJs,
+            "wasm" => Self::Wasm,
+            "txt" | "html" | "sql" => Self::Text,
+            "bin" => Self::Data,
+            _ => return None,
+        })
+    }
+}
+
+/// A module besides the main one, by its name as the main module imports it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Module {
+    pub name: String,
+    pub kind: ModuleKind,
+}
+
+/// A worker's static assets, served as Cloudflare does: `config` is
+/// workerd's assets config (`html_handling`, `not_found_handling`,
+/// `run_worker_first`, and the text of `_headers`, `_redirects` and
+/// `.assetsignore`); `binding` the `env` name of the assets, if any.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Assets {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding: Option<String>,
+    pub config: serde_json::Value,
+    /// How many files were uploaded.
+    pub files: usize,
+}
+
+/// The most modules and asset files a version may have, and the largest
+/// asset, as on Cloudflare.
+pub const MAX_MODULES: usize = 256;
+pub const MAX_ASSET_FILES: usize = 20_000;
+pub const MAX_ASSET_BYTES: usize = 25 * 1024 * 1024;
+
+/// A module name or asset path: `/`-separated segments of letters, digits,
+/// `-`, `_`, `.`, `~`, `@`, `+` and spaces, none of them `.` or `..`.
+pub fn validate_file_path(what: &str, p: &str) -> Result<()> {
+    let ok = !p.is_empty()
+        && p.len() <= 512
+        && p.split('/').all(|s| {
+            !s.is_empty()
+                && s != "."
+                && s != ".."
+                && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.~@+ ()[],=!$&'".contains(&b))
+        });
+    if !ok {
+        bail!("invalid {what} {p:?}");
+    }
+    Ok(())
+}
+
+/// What a deploy uploads besides the manifest.
+#[derive(Debug, Default)]
+pub struct Upload {
+    /// The main module.
+    pub code: Bytes,
+    /// The other modules, named as in the manifest.
+    pub modules: Vec<(String, Bytes)>,
+    /// Asset files, by path in the assets directory.
+    pub assets: Vec<(String, Bytes)>,
+}
+
 /// `env.<binding>` sends to the queue `<queue>`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueueBinding {
@@ -392,6 +547,29 @@ impl WorkerManifest {
             self.name, self.version, self.main_module
         )
     }
+
+    /// Where a module besides the main one is stored.
+    pub fn extra_module_key(&self, module: &str) -> String {
+        format!("workers/{}/versions/{}/modules/{module}", self.name, self.version)
+    }
+
+    /// The prefix under which this version's asset files are stored.
+    pub fn assets_prefix(&self) -> String {
+        format!("workers/{}/versions/{}/assets/", self.name, self.version)
+    }
+
+    /// The classes this worker exports, with their storage keys, given the
+    /// classes other workers' bindings (and its own) ask of it.
+    pub fn exported_classes<'a>(&'a self, bound: impl IntoIterator<Item = &'a str>) -> Vec<(&'a str, &'a str)> {
+        let mut out: Vec<(&str, &str)> = self.classes.iter().map(|c| (c.class.as_str(), c.key.as_str())).collect();
+        for c in bound {
+            if !out.iter().any(|(d, _)| *d == c) {
+                out.push((c, c));
+            }
+        }
+        out.sort();
+        out
+    }
 }
 
 /// Worker names end up in S3 keys, file paths and workerd config, so keep them boring.
@@ -510,9 +688,32 @@ fn validate_manifest(m: &WorkerManifest) -> Result<()> {
     validate_worker_name(&m.name)?;
     validate_compatibility_date(&m.compatibility_date)?;
     validate_module_name(&m.main_module)?;
+    validate_files(m)?;
     validate_bindings(m)?;
     validate_hosts(m)?;
     validate_labels(&m.labels)
+}
+
+fn validate_files(m: &WorkerManifest) -> Result<()> {
+    if m.modules.len() > MAX_MODULES {
+        bail!("invalid modules: at most {MAX_MODULES}");
+    }
+    let mut seen = std::collections::HashSet::from([m.main_module.as_str()]);
+    for module in &m.modules {
+        validate_file_path("module name", &module.name)?;
+        if !seen.insert(&module.name) {
+            bail!("module {} is defined twice", module.name);
+        }
+    }
+    if let Some(a) = &m.assets {
+        if !a.config.is_object() {
+            bail!("invalid assets config: not an object");
+        }
+        if a.files > MAX_ASSET_FILES {
+            bail!("invalid assets: at most {MAX_ASSET_FILES} files");
+        }
+    }
+    Ok(())
 }
 
 /// The most a worker's vars may hold, JSON-encoded, as on Cloudflare
@@ -546,7 +747,11 @@ fn validate_bindings(m: &WorkerManifest) -> Result<()> {
         .chain(m.d1_databases.iter().map(|b| (&b.binding, b.validate())))
         .chain(m.queues.iter().map(|b| (&b.binding, b.validate())))
         .chain(m.ratelimits.iter().map(|b| (&b.binding, b.validate())))
-        .chain(m.workflows.iter().map(|b| (&b.binding, b.validate())));
+        .chain(m.workflows.iter().map(|b| (&b.binding, b.validate())))
+        .chain(m.services.iter().map(|b| (&b.binding, b.validate())))
+        .chain(m.worker_loaders.iter().map(|b| (&b.binding, validate_binding_name(&b.binding))))
+        .chain(m.version_metadata.iter().map(|b| (b, validate_binding_name(b))))
+        .chain(m.assets.iter().flat_map(|a| &a.binding).map(|b| (b, validate_binding_name(b))));
     for (name, valid) in names {
         valid?;
         if !seen.insert(name) {
@@ -566,21 +771,31 @@ fn validate_bindings(m: &WorkerManifest) -> Result<()> {
     for c in &m.crons {
         validate_cron(c)?;
     }
+    let mut classes = std::collections::HashSet::new();
+    let mut keys = std::collections::HashSet::new();
+    for c in &m.classes {
+        c.validate()?;
+        if !classes.insert(&c.class) || !keys.insert(&c.key) {
+            bail!("class {} is declared twice, or shares its storage key", c.class);
+        }
+    }
     let mut workflows = std::collections::HashSet::new();
     for w in &m.workflows {
         if !workflows.insert(&w.name) {
             bail!("workflow {} is defined twice", w.name);
         }
-        if m.durable_objects.iter().any(|d| d.worker.is_none() && d.class == w.class) {
+        if m.durable_objects.iter().any(|d| d.worker.is_none() && d.class == w.class)
+            || m.classes.iter().any(|c| c.class == w.class)
+        {
             bail!("class {} can't be both a Durable Object and a Workflow", w.class);
         }
     }
-    // Rate limits and Workflows are reached over JS RPC.
-    if (!m.ratelimits.is_empty() || !m.workflows.is_empty())
+    // Rate limits, Workflows and Worker Loaders are reached over JS RPC.
+    if (!m.ratelimits.is_empty() || !m.workflows.is_empty() || !m.worker_loaders.is_empty())
         && m.compatibility_date.as_str() < "2024-04-03"
         && !m.compatibility_flags.iter().any(|f| f == "rpc")
     {
-        bail!("rate limits and workflows need a compatibility date of 2024-04-03 or later, or the flag rpc");
+        bail!("rate limits, workflows and worker loaders need a compatibility date of 2024-04-03 or later, or the flag rpc");
     }
     Ok(())
 }
@@ -596,6 +811,17 @@ impl Store {
         code: Bytes,
         mode: DeployMode,
     ) -> Result<WorkerManifest> {
+        self.deploy_upload(manifest, Upload { code, ..Default::default() }, mode).await
+    }
+
+    /// Like [`Store::deploy_worker`], with modules and asset files besides
+    /// the main module, which `manifest` must list.
+    pub async fn deploy_upload(
+        &self,
+        manifest: &WorkerManifest,
+        upload: Upload,
+        mode: DeployMode,
+    ) -> Result<WorkerManifest> {
         let name = &manifest.name;
         validate_worker_name(name)?;
         let previous = self.get_worker(name).await?;
@@ -608,12 +834,14 @@ impl Store {
             ))
             .into());
         }
+        check_upload(&manifest, &upload)?;
         if !manifest.workflows.is_empty() {
             self.check_workflow_names(&manifest).await?;
         }
+        self.check_services(&manifest).await?;
         let claimed = self.claim_hosts(name, &manifest.hosts).await?;
         let written = async {
-            self.put(&manifest.module_key(), code).await?;
+            self.put_files(&manifest, upload).await?;
             let json = serde_json::to_vec_pretty(&manifest)?;
             self.put(
                 &format!("workers/{name}/versions/{}/manifest.json", manifest.version),
@@ -734,6 +962,11 @@ impl Store {
             let Some((id, file)) = key.strip_prefix(&base).and_then(|r| r.split_once('/')) else {
                 continue;
             };
+            if file.contains('/') {
+                // modules/ and assets/: not the main module.
+                by_id.entry(id.to_string()).or_default();
+                continue;
+            }
             let entry = by_id.entry(id.to_string()).or_default();
             if file != "manifest.json" {
                 *entry = Some(file.to_string());
@@ -768,6 +1001,69 @@ impl Store {
             Some(raw) => Ok(Some(serde_json::from_slice(&raw)?)),
             None => Ok(None),
         }
+    }
+
+    /// Writes a version's files: the main module last, since its presence is
+    /// what marks a version's code as stored.
+    async fn put_files(&self, manifest: &WorkerManifest, upload: Upload) -> Result<()> {
+        use futures::{StreamExt, TryStreamExt};
+        let files = upload
+            .modules
+            .into_iter()
+            .map(|(n, b)| (manifest.extra_module_key(&n), b))
+            .chain(upload.assets.into_iter().map(|(p, b)| (format!("{}{p}", manifest.assets_prefix()), b)));
+        futures::stream::iter(files)
+            .map(|(key, bytes)| async move { self.put(&key, bytes).await })
+            .buffer_unordered(16)
+            .try_collect::<Vec<()>>()
+            .await?;
+        self.put(&manifest.module_key(), upload.code).await
+    }
+
+    /// Every service binding names this worker or one that is deployed, as
+    /// Cloudflare requires.
+    async fn check_services(&self, manifest: &WorkerManifest) -> Result<()> {
+        for b in &manifest.services {
+            if b.service != manifest.name && self.get_worker(&b.service).await?.is_none() {
+                bail!("service binding {}: worker {} is not deployed", b.binding, b.service);
+            }
+        }
+        Ok(())
+    }
+
+    /// A version's modules besides the main one, by name.
+    pub async fn version_modules(&self, manifest: &WorkerManifest) -> Result<Vec<(String, Bytes)>> {
+        use futures::{StreamExt, TryStreamExt};
+        futures::stream::iter(&manifest.modules)
+            .map(|m| async move {
+                let key = manifest.extra_module_key(&m.name);
+                let b = self.get(&key).await?.with_context(|| format!("{key} is missing"))?;
+                Ok::<_, anyhow::Error>((m.name.clone(), b))
+            })
+            .buffered(16)
+            .try_collect()
+            .await
+    }
+
+    /// A version's asset files, by path.
+    pub async fn version_assets(&self, manifest: &WorkerManifest) -> Result<Vec<(String, Bytes)>> {
+        use futures::{StreamExt, TryStreamExt};
+        if manifest.assets.is_none() {
+            return Ok(Vec::new());
+        }
+        let prefix = manifest.assets_prefix();
+        let keys = self.list(&prefix).await?;
+        let prefix = &prefix;
+        futures::stream::iter(keys)
+            .map(|key| async move {
+                let b = self.get(&key).await?.with_context(|| format!("{key} is missing"))?;
+                let path = key.strip_prefix(prefix.as_str()).unwrap_or(&key).to_string();
+                validate_file_path("asset path", &path)?;
+                Ok::<_, anyhow::Error>((path, b))
+            })
+            .buffer_unordered(16)
+            .try_collect()
+            .await
     }
 
     /// A Workflow's instances live under its name alone, so another worker
@@ -968,11 +1264,40 @@ impl Store {
     }
 }
 
+/// The upload holds exactly the files the manifest names.
+fn check_upload(m: &WorkerManifest, u: &Upload) -> Result<()> {
+    let names: std::collections::BTreeSet<&str> = u.modules.iter().map(|(n, _)| n.as_str()).collect();
+    let listed: std::collections::BTreeSet<&str> = m.modules.iter().map(|x| x.name.as_str()).collect();
+    if names != listed || names.len() != u.modules.len() {
+        bail!("the uploaded modules are not the ones the manifest lists");
+    }
+    match &m.assets {
+        None if !u.assets.is_empty() => bail!("asset files without an assets config"),
+        Some(a) if a.files != u.assets.len() => bail!("the manifest counts {} asset files, the upload has {}", a.files, u.assets.len()),
+        _ => {}
+    }
+    for (p, b) in &u.assets {
+        validate_file_path("asset path", p)?;
+        if b.len() > MAX_ASSET_BYTES {
+            bail!("asset {p}: at most {MAX_ASSET_BYTES} bytes");
+        }
+    }
+    Ok(())
+}
+
 /// The largest secret value, as on Cloudflare.
 const MAX_SECRET_BYTES: usize = 5 * 1024;
 
 fn secrets_key(worker: &str, id: &str) -> String {
     format!("secrets/{worker}/{id}.json")
+}
+
+/// When a version was created, from its UUIDv7 id, in RFC 3339, as
+/// Cloudflare's version metadata gives it.
+pub fn version_timestamp(id: &str) -> Option<String> {
+    let ms = i64::try_from(uuid_v7_ms(id)?).ok()?;
+    let t = chrono::DateTime::from_timestamp_millis(ms)?;
+    Some(t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
 }
 
 /// Milliseconds since the epoch encoded in a UUIDv7.

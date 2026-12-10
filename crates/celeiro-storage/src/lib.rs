@@ -12,7 +12,9 @@ pub mod wrangler;
 pub use bucket::{Bucket, BucketArgs};
 pub use conformance::{CheckResult, run_conformance};
 pub use workers::{
-    Conflict, D1Binding, DeployMode, DurableObjectBinding, KvNamespaceBinding, QueueBinding,
+    Assets, Conflict, D1Binding, DeployMode, DurableObjectBinding, DurableObjectClass, KvNamespaceBinding,
+    MAX_ASSET_BYTES, MAX_ASSET_FILES, MAX_MODULES, Module, ModuleKind, QueueBinding, ServiceBinding, Upload,
+    WorkerLoaderBinding, validate_file_path, version_timestamp,
     QueueConsumer, R2BucketBinding, RateLimitBinding, SecretsRef, SysAccess, WorkerManifest, WorkerVersion,
     WorkflowBinding, parse_label, validate_binding_name, validate_bucket_name, validate_compatibility_date, validate_cron,
     validate_host, validate_labels, validate_worker_name, validate_workflow_name,
