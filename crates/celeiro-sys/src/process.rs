@@ -7,7 +7,6 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
 pub struct ProcessReport {
     /// CPU seconds used by celeiro itself.
     pub celeiro_cpu_s: f64,

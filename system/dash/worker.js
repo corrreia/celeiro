@@ -184,6 +184,10 @@ function render() {
       ...(w.queues ?? []).map((b) => \`<span class="chip">\${esc(b.binding)} → Queue \${esc(b.queue)}</span>\`),
       ...(w.queue_consumers ?? []).map((c) => \`<span class="chip">consumes \${esc(c.queue)}</span>\`),
       ...(w.crons ?? []).map((c) => \`<span class="chip">cron \${esc(c)}</span>\`),
+      ...(w.ratelimits ?? []).map((r) => \`<span class="chip">\${esc(r.binding)} → rate limit \${esc(r.limit)}/\${esc(r.period)}s</span>\`),
+      ...(w.workflows ?? []).map((f) => \`<span class="chip">\${esc(f.binding)} → Workflow \${esc(f.name)}</span>\`),
+      ...Object.keys(w.vars ?? {}).map((k) => \`<span class="chip">\${esc(k)} → var</span>\`),
+      ...(w.secrets?.names ?? []).map((k) => \`<span class="chip">\${esc(k)} → secret</span>\`),
       ...Object.entries(w.labels ?? {}).map(([k, v]) => \`<span class="chip label">\${esc(k)}=\${esc(v)}</span>\`),
       ...(w.sys ? [\`<span class="chip sys">SYS \${esc(w.sys)}</span>\`] : []),
     ].join("");

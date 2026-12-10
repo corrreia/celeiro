@@ -43,12 +43,9 @@ const ACTIVE_WINDOW: Duration = Duration::from_secs(300);
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Series {
     pub n: u64,
-    #[serde(default)]
     pub err: u64,
-    #[serde(default)]
     pub ms: f64,
     /// Cumulative counts per bucket of [`LATENCY_BUCKETS_MS`]; the last is +Inf.
-    #[serde(default)]
     pub b: Vec<u64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub x: BTreeMap<String, f64>,
@@ -93,7 +90,6 @@ pub struct GaugeOut {
 
 /// What the heartbeat publishes. Counters are cumulative since the process started.
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
 pub struct TelemetryReport {
     pub enabled: bool,
     pub spans: u64,
