@@ -658,7 +658,7 @@ impl Store {
                     worker: worker.to_string(),
                     claimed_ms: now_ms(),
                 })?;
-                if let Some((raw, etag)) = self.get_with_etag(&key).await? {
+                if let Some((raw, etag)) = self.get_with_version(&key).await? {
                     let held: HostClaim = serde_json::from_slice(&raw)
                         .with_context(|| format!("reading {key}"))?;
                     if held.worker == worker {
@@ -915,7 +915,7 @@ impl Store {
         // A deploy may replace the manifest meanwhile: start again on its copy.
         for _ in 0..5 {
             let (raw, etag) = self
-                .get_with_etag(&key)
+                .get_with_version(&key)
                 .await?
                 .ok_or_else(|| anyhow::anyhow!("worker {worker} is not deployed"))?;
             let etag = etag.context("store returned no etag")?;

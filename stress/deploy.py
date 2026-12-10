@@ -4,7 +4,7 @@
   deploy.py up [START END]   deploy apps [START, END) (all by default)
   deploy.py down             delete every worker labelled test=stress
 
-Needs CELEIRO_BUCKET and the bucket's credentials (AWS_* or AZURE_*), as the
+Needs CELEIRO_BUCKET and the bucket's credentials (AWS_*, GOOGLE_* or AZURE_*), as the
 CLI does. CELEIRO_BIN names the CLI (default: celeiro on the PATH).
 """
 import json

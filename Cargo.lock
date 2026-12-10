@@ -256,13 +256,18 @@ name = "celeiro-storage"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "bytes",
+ "chrono",
  "clap",
  "futures",
  "object_store",
+ "reqwest",
  "serde",
  "serde_json",
+ "tokio",
  "tracing",
+ "url",
  "uuid",
 ]
 

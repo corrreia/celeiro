@@ -94,7 +94,7 @@ celeiro used to implement the R2 and KV protocols itself, translating to S3.
 Since workerd 1.20261203 those protocols are answered by workerd's own bundled
 Workers, which store everything in the cluster's bucket, so celeiro dropped
 its versions (about 2,500 lines). The bucket's credentials are now given to
-workerd, which reads the same variables as celeiro (`AWS_*` or `AZURE_*`). User code still can't read them: no binding exposes the environment.
+workerd, which reads the same variables as celeiro (`AWS_*`, `GOOGLE_APPLICATION_CREDENTIALS` and `GCE_METADATA_HOST`, or `AZURE_*`). User code still can't read them: no binding exposes the environment.
 
 ## Is "everything in the bucket" the same as Cloudflare?
 

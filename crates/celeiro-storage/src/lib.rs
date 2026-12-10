@@ -1,7 +1,8 @@
-//! Bucket access for celeiro (S3 or Azure Blob): worker code, manifests, host
+//! Bucket access for celeiro (S3, Cloud Storage or Azure Blob): worker code, manifests, host
 //! claims and node heartbeats. The bindings' data and the cluster's leases are workerd's,
 //! under `workerd/` in the same bucket; celeiro never writes there.
 
+mod aws;
 mod bucket;
 mod conformance;
 pub mod workerd;
@@ -28,7 +29,7 @@ use object_store::{ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutPayload,
 /// Outcome of a conditional write.
 #[derive(Debug, PartialEq, Eq)]
 pub enum CondPut {
-    Written { etag: Option<String> },
+    Written { version: Option<String> },
     PreconditionFailed,
 }
 
@@ -36,6 +37,8 @@ pub enum CondPut {
 pub struct Store {
     inner: Arc<dyn ObjectStore>,
     prefix: Path,
+    /// Versions are Cloud Storage generations, not ETags.
+    generations: bool,
 }
 
 impl Store {
@@ -43,6 +46,7 @@ impl Store {
         Ok(Self {
             inner: bucket.object_store()?,
             prefix: Path::from(bucket.prefix()),
+            generations: bucket.is_gcs(),
         })
     }
 
@@ -73,12 +77,18 @@ impl Store {
         }
     }
 
-    /// Returns the object and its etag.
-    pub async fn get_with_etag(&self, key: &str) -> Result<Option<(Bytes, Option<String>)>> {
+    /// The object's version, which `put_if_match` takes: its generation on
+    /// Cloud Storage, which ignores `If-Match` on writes, else its ETag.
+    fn version(&self, e_tag: Option<String>, version: Option<String>) -> Option<String> {
+        if self.generations { version } else { e_tag }
+    }
+
+    /// Returns the object and its version.
+    pub async fn get_with_version(&self, key: &str) -> Result<Option<(Bytes, Option<String>)>> {
         match self.inner.get(&self.key(key)).await {
             Ok(r) => {
-                let etag = r.meta.e_tag.clone();
-                Ok(Some((r.bytes().await?, etag)))
+                let version = self.version(r.meta.e_tag.clone(), r.meta.version.clone());
+                Ok(Some((r.bytes().await?, version)))
             }
             Err(object_store::Error::NotFound { .. }) => Ok(None),
             Err(e) => Err(e).with_context(|| format!("get {key}")),
@@ -131,16 +141,18 @@ impl Store {
             .collect())
     }
 
-    /// Create only if absent (`If-None-Match: *`).
+    /// Create only if absent (`If-None-Match: *`, or generation 0 on Cloud Storage).
     pub async fn put_if_absent(&self, key: &str, data: Bytes) -> Result<CondPut> {
         self.put_mode(key, data, PutMode::Create).await
     }
 
-    /// Replace only if the current etag matches (`If-Match`).
-    pub async fn put_if_match(&self, key: &str, data: Bytes, etag: &str) -> Result<CondPut> {
-        let mode = PutMode::Update(UpdateVersion {
-            e_tag: Some(etag.to_string()),
-            version: None,
+    /// Replace only if the object is still at `version` (from `get_with_version`).
+    pub async fn put_if_match(&self, key: &str, data: Bytes, version: &str) -> Result<CondPut> {
+        let v = Some(version.to_string());
+        let mode = PutMode::Update(if self.generations {
+            UpdateVersion { e_tag: None, version: v }
+        } else {
+            UpdateVersion { e_tag: v, version: None }
         });
         self.put_mode(key, data, mode).await
     }
@@ -155,7 +167,9 @@ impl Store {
             .put_opts(&self.key(key), PutPayload::from(data), opts)
             .await
         {
-            Ok(r) => Ok(CondPut::Written { etag: r.e_tag }),
+            Ok(r) => Ok(CondPut::Written {
+                version: self.version(r.e_tag, r.version),
+            }),
             Err(
                 object_store::Error::AlreadyExists { .. }
                 | object_store::Error::Precondition { .. },

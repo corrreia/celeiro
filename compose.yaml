@@ -1,5 +1,5 @@
 # One celeiro node. The bucket is external: point CELEIRO_BUCKET and its
-# credentials at your store (RustFS, MinIO, R2, AWS, Azure Blob...). Scale with `docker compose up --scale celeiro=N`
+# credentials at your store (RustFS, MinIO, R2, AWS, Cloud Storage, Azure Blob...). Scale with `docker compose up --scale celeiro=N`
 # behind any load balancer — every node is identical.
 services:
   celeiro:

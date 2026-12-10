@@ -9,7 +9,8 @@
 
 Self-hosted Cloudflare Workers: a Rust platform around the real
 [workerd](https://github.com/cloudflare/workerd) runtime, with all state in an
-external S3-compatible store (RustFS, MinIO, R2, AWS, ...) or Azure Blob Storage.
+external S3-compatible store (RustFS, MinIO, R2, AWS, ...), Google Cloud Storage
+or Azure Blob Storage.
 
 > **Experimental.** Celeiro relies on workerd's cluster mode, which workerd
 > itself marks experimental, and pins one workerd release for that reason.
@@ -269,7 +270,7 @@ Smoke tests of a cluster's R2 and KV (workerd's bindings, wired by celeiro):
 | `celeiro-cli` | the `celeiro` binary |
 | `celeiro-router` | public HTTP ingress: Host → workerd unix socket; request stats |
 | `celeiro-runtime` | renders workerd's config, runs/swaps workerd generations in its cluster |
-| `celeiro-storage` | bucket access (S3 or Azure Blob), worker manifests, conformance checks |
+| `celeiro-storage` | bucket access (S3, Cloud Storage or Azure Blob), worker manifests, conformance checks |
 | `celeiro-sys` | the SYS API, node heartbeats, the trace collector and the bucket inventory |
 | `celeiro-ops` | the ops port: `/livez`, `/readyz` and `/metrics` |
 
@@ -279,8 +280,10 @@ Works: deploy / redeploy / rollback / delete with hot reload,
 multiple nodes, workerd crash restart, R2, KV, Durable Objects, D1, Queues,
 Cron, Workflows, rate limits, SYS, a dashboard Worker, health checks and
 Prometheus metrics, on
-S3-compatible stores or Azure Blob Storage (an account key or AKS Workload
-Identity), both reached by workerd natively.
+S3-compatible stores (keys, a keys file, EKS Pod Identity or an ECS task role),
+Google Cloud Storage (a service account key or the metadata server, so GKE
+Workload Identity) or Azure Blob Storage (an account key or AKS Workload
+Identity), all reached by workerd natively, with workerd's variables.
 
 Not yet: multi-module bundles, static assets, WebSockets
 through the router, TLS, Azure VM managed identity (workerd takes only Workload
