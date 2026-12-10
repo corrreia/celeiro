@@ -81,6 +81,22 @@ where the bundled Workers' source is embedded, and the tests of `ids.rs` and
 | Metrics export | The counting half of `telemetry.rs` |
 | Hot reload of deploys | Reconsider generations in `celeiro-runtime` (keep only if per-Worker swaps still need them) |
 
+## Status
+
+Works: deploy / redeploy / rollback / delete with hot reload,
+multiple nodes, workerd crash restart, R2, KV, Durable Objects, D1, Queues,
+Cron, Workflows, rate limits, SYS, a dashboard Worker, health checks and
+Prometheus metrics, on
+S3-compatible stores (keys, a keys file, EKS Pod Identity or an ECS task role),
+Google Cloud Storage (a service account key or the metadata server, so GKE
+Workload Identity) or Azure Blob Storage (an account key or AKS Workload
+Identity), all reached by workerd natively, with workerd's variables.
+
+Not yet: multi-module bundles, static assets, WebSockets
+through the router, TLS, Azure VM managed identity (workerd takes only Workload
+Identity), admission
+control (a burst on cold Durable Objects can overload the store).
+
 ## Next
 
 Ordered by what makes celeiro a platform, not a runtime:

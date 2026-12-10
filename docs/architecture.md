@@ -135,3 +135,14 @@ speed is bounded by your S3.
 `cluster/key`, and `workerd/` (workerd's own
 state: leases, Durable Objects, R2 objects, KV blobs, alarms). Code is written
 before the manifest, so a node never sees a manifest pointing at missing code.
+
+## Crates
+
+| crate | role |
+|---|---|
+| `celeiro-cli` | the `celeiro` binary |
+| `celeiro-router` | public HTTP ingress: Host → workerd unix socket; request stats |
+| `celeiro-runtime` | renders workerd's config, runs/swaps workerd generations in its cluster |
+| `celeiro-storage` | bucket access (S3, Cloud Storage or Azure Blob), worker manifests, conformance checks |
+| `celeiro-sys` | the SYS API, node heartbeats, the trace collector and the bucket inventory |
+| `celeiro-ops` | the ops port: `/livez`, `/readyz` and `/metrics` |

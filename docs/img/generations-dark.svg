@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 290" width="900" height="290" role="img" aria-label="On a deploy a node starts generation 13 on port 7401 beside generation 12 on 7400, switches the router, and generation 12 hands its objects over and exits.">
+<style>
+text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;font-size:13px;fill:#16181d}
+.s{font-size:11.5px;fill:#5d636e}
+.b{font-weight:600}
+.k{fill:#16181d}
+.sm{font-size:11.5px}
+.box{fill:#f6f5f1;stroke:#16181d;stroke-width:1.4}
+.ln{stroke:#16181d;stroke-width:1.4;fill:none}
+.hot{stroke:#f2b705;stroke-width:4;fill:none}
+.mz{fill:#f2b705;stroke:#16181d;stroke-width:1.3}
+.mzs{fill:#f2b705;opacity:.35}
+.ink{fill:#16181d}
+.bar{fill:#16181d;opacity:.14}
+.warn{fill:#f6f5f1;stroke:#f2b705;stroke-width:2.5}
+</style><style>
+text{fill:#ebe8e1}
+.s{fill:#a3a8b1}
+.k{fill:#16181d}
+.sm{font-size:11.5px}
+.box{fill:#1b1e24;stroke:#ebe8e1}
+.ln{stroke:#ebe8e1}
+.mz{stroke:#ebe8e1}
+.ink{fill:#ebe8e1}
+.bar{fill:#ebe8e1;opacity:.18}
+.warn{fill:#1b1e24}
+</style>
+<defs><marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ink" d="M0 0 L10 5 L0 10 z"/></marker><marker id="gh" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#f2b705"/></marker></defs>
+<line class="ln" x1="130" y1="30" x2="880" y2="30" marker-end="url(#g)"/><text x="880" y="22" text-anchor="end" class="s">time</text>
+<text x="20" y="78" class="b">gen 12</text><text x="20" y="96" class="s">port 7400</text><text x="20" y="168" class="b">gen 13</text><text x="20" y="186" class="s">port 7401</text>
+<rect class="bar" x="130" y="62" width="430" height="40" rx="6"/><text x="146" y="87">serving</text>
+<rect class="mzs" x="380" y="152" width="80" height="40" rx="6"/><text x="420" y="177" text-anchor="middle" class="s">starting</text>
+<rect x="460" y="152" width="420" height="40" rx="6" fill="#f2b705"/><text x="560" y="177" class="b k">serving</text>
+<path class="hot" d="M560 102 C 580 130, 600 130, 618 150" marker-end="url(#gh)"/><text x="640" y="128" class="s">objects move</text>
+<g class="ln" stroke-dasharray="3 4" opacity=".7"><line x1="380" y1="40" x2="380" y2="215"/><line x1="460" y1="40" x2="460" y2="235"/><line x1="560" y1="40" x2="560" y2="215"/></g>
+<text x="380" y="230" text-anchor="middle" class="s">deploy: gen 13 starts</text><text x="460" y="252" text-anchor="middle" class="s">holds its lease, router switches</text><text x="575" y="230" class="s">gen 12 hands over, exits</text>
+<text x="880" y="278" text-anchor="end" class="s">next deploy: gen 14 back on 7400</text>
+</svg>

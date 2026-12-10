@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 480" width="980" height="480" role="img" aria-label="Clients reach any of four identical nodes through a load balancer; node A forwards to node B, which leads the object, over TCP 7400/7401; the bucket holds state and leases.">
+<style>
+text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;font-size:13px;fill:#16181d}
+.s{font-size:11.5px;fill:#5d636e}
+.b{font-weight:600}
+.k{fill:#16181d}
+.sm{font-size:11.5px}
+.box{fill:#f6f5f1;stroke:#16181d;stroke-width:1.4}
+.ln{stroke:#16181d;stroke-width:1.4;fill:none}
+.hot{stroke:#f2b705;stroke-width:4;fill:none}
+.mz{fill:#f2b705;stroke:#16181d;stroke-width:1.3}
+.mzs{fill:#f2b705;opacity:.35}
+.ink{fill:#16181d}
+.bar{fill:#16181d;opacity:.14}
+.warn{fill:#f6f5f1;stroke:#f2b705;stroke-width:2.5}
+</style>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ink" d="M0 0 L10 5 L0 10 z"/></marker><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#f2b705"/></marker></defs>
+<g class="ln" opacity=".5"><line x1="445" y1="170" x2="445" y2="260"/><line x1="835" y1="170" x2="835" y2="260"/><line x1="560" y1="315" x2="720" y2="315"/><line x1="560" y1="170" x2="720" y2="260"/><line x1="720" y1="170" x2="560" y2="260"/></g>
+<line class="hot" x1="562" y1="110" x2="712" y2="110" marker-end="url(#ah)"/><text x="640" y="94" text-anchor="middle" class="b">forward to the leader</text><text x="640" y="132" text-anchor="middle" class="s">TCP 7400 / 7401</text>
+<rect class="box" x="20" y="190" width="100" height="56" rx="8"/><text x="70" y="223" text-anchor="middle" class="b">clients</text><line class="ln" x1="120" y1="218" x2="158" y2="218" marker-end="url(#a)"/>
+<rect class="box" x="160" y="190" width="130" height="56" rx="8"/><text x="225" y="215" text-anchor="middle" class="b">load balancer</text><text x="225" y="233" text-anchor="middle" class="s">any node</text>
+<line class="hot" x1="290" y1="210" x2="326" y2="130" marker-end="url(#ah)"/><line class="ln" x1="290" y1="226" x2="328" y2="300" marker-end="url(#a)"/>
+<path class="ln" d="M225 190 V30 H800 V58" marker-end="url(#a)"/><path class="ln" d="M225 246 V390 H800 V372" marker-end="url(#a)"/>
+<rect class="box" x="330" y="60" width="230" height="110" rx="10"/><text x="344" y="88" class="b">node A</text><text x="402" y="88" class="s">192.0.2.11</text><rect class="ln" x="344" y="112" width="88" height="40" rx="6"/><text x="388" y="137" text-anchor="middle">router</text><line class="ln" x1="432" y1="132" x2="452" y2="132" marker-end="url(#a)"/><rect class="ln" x="454" y="112" width="92" height="40" rx="6"/><text x="500" y="137" text-anchor="middle">workerd</text>
+<rect class="box" x="720" y="60" width="230" height="110" rx="10"/><text x="734" y="88" class="b">node B</text><text x="792" y="88" class="s">192.0.2.12</text><rect class="ln" x="734" y="112" width="88" height="40" rx="6"/><text x="778" y="137" text-anchor="middle">router</text><line class="ln" x1="822" y1="132" x2="842" y2="132" marker-end="url(#a)"/><rect class="ln" x="844" y="112" width="92" height="40" rx="6"/><text x="890" y="137" text-anchor="middle">workerd</text>
+<rect class="box" x="330" y="260" width="230" height="110" rx="10"/><text x="344" y="288" class="b">node C</text><text x="402" y="288" class="s">192.0.2.13</text><rect class="ln" x="344" y="312" width="88" height="40" rx="6"/><text x="388" y="337" text-anchor="middle">router</text><line class="ln" x1="432" y1="332" x2="452" y2="332" marker-end="url(#a)"/><rect class="ln" x="454" y="312" width="92" height="40" rx="6"/><text x="500" y="337" text-anchor="middle">workerd</text>
+<rect class="box" x="720" y="260" width="230" height="110" rx="10"/><text x="734" y="288" class="b">node D</text><text x="792" y="288" class="s">192.0.2.14</text><rect class="ln" x="734" y="312" width="88" height="40" rx="6"/><text x="778" y="337" text-anchor="middle">router</text><line class="ln" x1="822" y1="332" x2="842" y2="332" marker-end="url(#a)"/><rect class="ln" x="844" y="312" width="92" height="40" rx="6"/><text x="890" y="337" text-anchor="middle">workerd</text>
+<rect class="mz" x="914" y="70" width="22" height="22" rx="4"/><text x="925" y="106" text-anchor="middle" class="s">leads x</text>
+<g class="ln" stroke-dasharray="4 4"><line x1="445" y1="370" x2="445" y2="405"/><line x1="860" y1="370" x2="860" y2="405"/></g>
+<rect class="box" x="330" y="405" width="620" height="62" rx="10"/><text x="346" y="432" class="b">bucket</text><text x="410" y="432" class="s">all the state, and the only coordination:</text><text x="410" y="454" class="s">nodes/&lt;id&gt;.json: address + lease · do/…/leader.json: who leads each object</text>
+</svg>

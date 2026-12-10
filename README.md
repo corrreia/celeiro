@@ -7,89 +7,68 @@
 
 # celeiro
 
-Self-hosted Cloudflare Workers: a Rust platform around the real
-[workerd](https://github.com/cloudflare/workerd) runtime, with all state in an
-external S3-compatible store (RustFS, MinIO, R2, AWS, ...), Google Cloud Storage
-or Azure Blob Storage.
+Self-hosted Cloudflare Workers on
+[workerd](https://github.com/cloudflare/workerd), with all state in an
+S3-compatible bucket, Google Cloud Storage or Azure Blob Storage.
 
-> **Experimental.** Celeiro relies on workerd's cluster mode, which workerd
-> itself marks experimental, and pins one workerd release for that reason.
-> Not yet for production.
+> **Experimental.** celeiro is built on workerd's cluster mode, which workerd
+> marks experimental, and pins one workerd release.
 
-## How it works
+## Deploys
 
-<p align="center"><img src="docs/img/overview.svg" alt="Clients reach any node through a load balancer; nodes forward a request to the node that owns the object over TCP 7400/7401; all state is in the bucket" width="560"></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/deploys-dark.svg"><img src="docs/img/deploys.svg" alt="Three Worker projects are deployed into the bucket; every node renders the same workerd config from them" width="820"></picture></p>
 
-**Every node is the same, and any node answers any request.** A node is
-celeiro's router (`:8080`, picks the Worker by `Host`) in front of workerd.
-Put as many as you like behind any load balancer or DNS round-robin. There is
-no coordinator.
+A workerd cluster needs the same config on every instance and reads it at
+startup. celeiro stores each Worker's manifest in the bucket and renders one
+config from all of them on every node.
+More: [Scope](docs/scope.md), [Architecture](docs/architecture.md).
 
-**The bucket holds all the state, and is also how nodes coordinate.** Nodes
-register in it, claim Durable Objects in it with conditional writes, and keep
-their leases in it. Deploys are read from it. Nothing else is shared.
+## Nodes
 
-### Almost everything with state is a Durable Object
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/nodes-dark.svg"><img src="docs/img/nodes.svg" alt="Clients reach any of four identical nodes through a load balancer; node A forwards to node B, which leads the object, over TCP 7400/7401" width="820"></picture></p>
 
-<p align="center"><img src="docs/img/durable-objects.svg" alt="KV namespaces, D1 databases, queue shards, workflow instances, cron schedules and your own classes are Durable Objects; all of them commit to the bucket" width="620"></p>
+All nodes run the same config. Each Durable Object runs on one node, and
+requests for it are forwarded there over 7400/7401. Node addresses, leases and
+object leaders are stored in the bucket.
+More: [How the cluster works](docs/cluster.md#nodes).
 
-The storage is workerd's own: its cluster mode and the Workers it bundles for
-each binding. All but R2 are built on Durable Objects, because a Durable
-Object is the one thing in workerd with a single writer and strong
-consistency.
+## Storage
 
-| Binding | What it is underneath |
-|---|---|
-| D1 database | 1 Durable Object |
-| KV namespace | 1 Durable Object (its index); large values are blobs in the bucket |
-| Queue | several Durable Objects (shards) |
-| Workflow | 1 Durable Object per running instance |
-| Cron schedule | 1 Durable Object |
-| R2 bucket | no Durable Object: each R2 object is one object in the bucket, at `<bucket>/<key>` |
-| Your Durable Object classes | 1 per `idFromName()` / `newUniqueId()` |
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/storage-dark.svg"><img src="docs/img/storage.svg" alt="KV, D1, queues, workflows, cron and your own classes are Durable Objects that commit to the bucket; R2 files go straight to the bucket" width="800"></picture></p>
 
-So one D1 database or one KV namespace lives on one node at a time, and its
-throughput is one object's. More nodes add capacity for more objects, not for
-a single hot one.
+KV, D1, Queues, Workflows and cron are workerd's bundled Workers, built on
+Durable Objects. A D1 database or KV namespace is one object, so it runs on
+one node at a time.
+More: [Durable Objects](docs/cluster.md#almost-everything-with-state-is-a-durable-object),
+[Bindings, vars and secrets](docs/bindings.md).
 
-### Nodes talk to each other directly
+## Generations
 
-Each Durable Object runs on one node, its leader. A request that reaches
-another node is forwarded to the leader over TCP **7400/7401**. Any node may
-need to reach any other, so the nodes form a flat mesh:
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/generations-dark.svg"><img src="docs/img/generations.svg" alt="On a deploy a node starts generation 13 on port 7401 beside generation 12 on 7400, switches the router, and generation 12 hands its objects over and exits" width="760"></picture></p>
 
-- **One address per node**, advertised in the bucket (`nodes/<id>.json`).
-  Every node must reach every other at that address, without NAT. Across
-  networks or regions, use a VPN or overlay and advertise its address.
-- **No membership protocol:** no gossip, no consensus, no internal DNS. Nodes
-  find each other, and learn who leads each object, by reading the bucket.
-- **Unencrypted:** that traffic is only authenticated, by a MAC with the
-  cluster key. Keep ports 7400/7401 open to the other nodes only.
+On a deploy, each node starts a new workerd process next to the running one.
+Both are cluster instances during the handoff, so they use different ports:
+generations alternate between 7400 and 7401. Durable Object calls can fail
+with `retryable` during the handoff.
+More: [Generations and the cluster](docs/architecture.md#generations-and-the-cluster).
 
-### The local disk is a working copy
+## Local disk
 
-A Durable Object's SQLite file lives on the local disk of the node that leads
-it. Each commit is written there, then uploaded to the bucket, and only then
-acknowledged. Every workerd process gets its own directory, deleted when the
-process ends, and an object that wakes up elsewhere is restored from the
-bucket. Losing the disk loses no data. A slow disk slows every commit, so use
-fast local storage (NVMe, a Kubernetes `emptyDir`), not network storage.
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/local-disk-dark.svg"><img src="docs/img/local-disk.svg" alt="Code writes to SQLite on the local disk; workerd uploads each commit to the bucket before acknowledging it" width="760"></picture></p>
 
-### Deploys swap workerd, and objects move
+A commit is acknowledged after it is uploaded to the bucket. Each workerd
+process has its own data directory, deleted when it exits. Use fast local
+storage.
+More: [The local disk is a working copy](docs/cluster.md#the-local-disk-is-a-working-copy).
 
-Every node polls the bucket for deploys. On a change it starts a new workerd
-process next to the old one (on the other cluster port), switches the router
-to it, and the old one hands its Durable Objects over before it exits. Calls
-to Durable Objects (KV, D1 and queues included) can fail with a `retryable`
-error while they move: retry them. Under load, this can last a minute or two.
+## Leases
 
-### The store must be fast
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/leases-dark.svg"><img src="docs/img/leases.svg" alt="Each node renews its lease in the bucket; if that is too slow the node leaves the cluster and peers take over its objects after 20 s" width="760"></picture></p>
 
-Leases go through the same bucket as the data, with no priority. If the store
-answers too slowly (multi-second listings, 503s under load), lease renewals
-time out and nodes leave the cluster all at once; celeiro restarts them, and
-peers take over a dead node's objects after its 20 s lease. Use a store with
-low latency close to the nodes.
+Leases use the same bucket as the data. If renewals time out, the node leaves
+the cluster and peers take over its objects after 20 s. The store needs low
+latency.
+More: [The store must be fast](docs/cluster.md#the-store-must-be-fast).
 
 ## Quick start
 
@@ -106,144 +85,13 @@ cargo run -- deploy -c examples/hello --host hello.localhost
 curl -H 'Host: hello.localhost' localhost:8080
 ```
 
-Or with Docker: `docker compose up --build` (reads `.env`).
+Or with Docker: `docker compose up --build` (reads `.env`). On servers:
+[Running nodes](docs/running.md).
 
-## Running nodes
-
-On servers with systemd:
-
-```sh
-# binaries built for Debian trixie glibc, taken from the Docker image
-docker build -t celeiro:dev . && cid=$(docker create celeiro:dev)
-mkdir -p dist && docker cp $cid:/usr/local/bin/celeiro dist/ && docker cp $cid:/usr/local/bin/workerd dist/ && docker rm $cid
-
-deploy/install-node.sh debian@node1 my.env   # repeat per node; all identical
-```
-
-`my.env` holds `CELEIRO_BUCKET` and the bucket's credentials (`.env.example`
-lists every variable). The unit (`deploy/celeiro.service`) runs as user `celeiro`,
-listens on `:8080` and `:8081`, and is restarted by systemd (workerd dies
-with it).
-
-Each node also has an ops port, `:8081`, for load balancers and Prometheus:
-
-- `GET /readyz`: 200 while this node should get requests, 503 while it
-  starts, while no workerd answers (crashed, lost its lease) and while it
-  stops. On a stop signal it answers 503 for `CELEIRO_DRAIN_SECONDS` (5)
-  before stopping, so the load balancer moves away first. For load
-  balancers and Kubernetes readiness probes.
-- `GET /livez`: 200 while the process answers. For liveness probes, never
-  `/readyz`: a node that drains, or whose workerd restarts for a second,
-  would be killed for it.
-- `GET /metrics`: the whole cluster, the same on every node
-  ([docs/metrics.md](docs/metrics.md)). Scrape one address, not every node.
-
-To take a node out of service without stopping it (maintenance, a closer
-look), run `celeiro drain` on it, and `celeiro undrain` to bring it back.
-Requests in flight finish; a restart undrains it. Both go through a unix
-socket in the data dir, so only the node's user and root can use them
-(`docker exec <node> celeiro drain` in a container).
-
-What a node needs:
-
-| | |
-|---|---|
-| Inbound | `:8080` from the load balancer; `:8081` from the load balancer and Prometheus; TCP 7400 and 7401 from the other nodes |
-| Outbound | the store; the internet for Workers' `fetch()` (workerd refuses private addresses) |
-| Disk | fast and local; contents are disposable |
-
-| variable | default | |
-|---|---|---|
-| `CELEIRO_CLUSTER_ADVERTISE` | the address this node reaches the store from | address the other nodes use for this node |
-| `CELEIRO_CLUSTER_PORT` | `7400` | first of the two cluster ports |
-| `CELEIRO_CLUSTER_KEY` | generated into the bucket at `cluster/key` | shared secret, ≥32 bytes |
-| `CELEIRO_CLUSTER_STOP_TIMEOUT` | `8` | seconds a stopping node gets to hand off its objects |
-| `CELEIRO_OPS_LISTEN` | `0.0.0.0:8081` | `/livez`, `/readyz` and `/metrics` |
-| `CELEIRO_DRAIN_SECONDS` | `5` | seconds `/readyz` answers 503 before a stop |
-| `CELEIRO_TRUSTED_PROXIES` | none | load balancers whose `x-forwarded-for` gives `cf-connecting-ip` (addresses or CIDRs, comma-separated); otherwise it is the TCP peer's address |
-
-## Bindings, vars and secrets
-
-A worker is described by its `wrangler.jsonc`, the same file `wrangler` and
-workerd read, so one project runs on all three unchanged:
-
-```jsonc
-{
-  "name": "app",
-  "main": "src/index.js",
-  "no_bundle": true,                    // celeiro uploads main as one module
-  "compatibility_date": "2026-12-01",
-  "routes": [{ "pattern": "app.example.com", "custom_domain": true }],
-  "vars": { "MODE": "production", "LIMITS": { "max": 10 } },
-  "r2_buckets": [{ "binding": "FILES", "bucket_name": "photos" }],
-  "kv_namespaces": [{ "binding": "CACHE", "id": "sessions" }],
-  "d1_databases": [{ "binding": "DB", "database_name": "main", "database_id": "main" }],
-  "durable_objects": { "bindings": [
-    { "name": "ROOMS", "class_name": "ChatRoom" },
-    { "name": "USERS", "class_name": "User", "script_name": "accounts" }  // another worker's class
-  ] },
-  "queues": {
-    "producers": [{ "binding": "JOBS", "queue": "jobs" }],
-    "consumers": [{ "queue": "jobs", "max_batch_size": 10 }]
-  },
-  "triggers": { "crons": ["*/5 * * * *"] },
-  "ratelimits": [{ "name": "LIMITER", "namespace_id": "api", "simple": { "limit": 100, "period": 60 } }],
-  "workflows": [{ "binding": "SIGNUP", "name": "signup", "class_name": "SignupFlow" }]
-}
-```
-
-```sh
-celeiro deploy                          # reads ./wrangler.jsonc
-celeiro deploy -c path/to/project --host app.internal --label owner=42
-printf %s "$TOKEN" | celeiro secret put API_TOKEN --name app
-```
-
-Field by field, the config means what it means to workerd
-(`crates/celeiro-storage/src/wrangler.rs` says where celeiro differs): a KV
-namespace is its `id`, an R2 bucket its `bucket_name`, a D1 database its
-`database_id`, each falling back to the binding name. Settings for deploys to
-Cloudflare (`observability`, `account_id`, ...) are ignored with a warning;
-unknown fields are errors. Hosts come from `--host` and from `routes` entries
-that are custom domains or bare hostnames. Not supported yet: `assets`,
-`secrets_store_secrets`, `exports`, environments (`env`), wrangler.toml, and
-bundling: `main` is uploaded as one ES module, as with `"no_bundle": true`
-(celeiro warns when a config leaves it out).
-
-**Vars** are part of a version, as on Cloudflare: strings become text
-bindings, anything else JSON. **Secrets** belong to the worker, not a version:
-deploys and rollbacks keep them, `celeiro secret put` (or SYS) changes them
-without a deploy, and every node restarts the worker's generation with the new
-value. Their values are kept in the bucket at `secrets/<worker>/`, never in a
-manifest, and reach workerd through its environment, never its config file.
-Whoever can read the bucket can read them, as they can the code.
-
-Each is the real Cloudflare API. R2 buckets, KV namespaces, D1 databases and
-queues are shared by name across workers. Differences worth knowing:
-
-- **Durable Objects:** a node that stops hands its objects to peers first. A
-  node that *crashes* leaves them unreachable until its 20 s lease expires;
-  calls fail fast with a `retryable` error meanwhile (see `examples/demo`).
-- **KV** caches reads on each node for `cacheTtl` (default 60 s), like
-  Cloudflare: a write is seen at once on the node that made it, elsewhere
-  within the TTL.
-- **R2** objects are plain objects at `workerd/services/r2/<bucket>/<key>`,
-  readable with any S3 tool. On an S3 store, `complete()` needs its parts in
-  ascending order.
-- **D1:** one transaction per call; `BEGIN`/`SAVEPOINT`/`ATTACH` are refused,
-  as on D1.
-- **Queues:** at least once, with retries, delays and dead letter queues.
-- **Cron** fires once per occurrence, however many nodes run.
-- **Workflows** survive restarts and node failures: completed steps are not
-  run again and sleeps keep their deadline. Names are unique in the cluster;
-  `schedules` and another worker's Workflow (`script_name`) are not supported,
-  as in workerd.
-- **Rate limits** count in memory on each node, like Cloudflare's per
-  location: with N nodes, a key can get up to N × `limit` calls per period.
-- Rate limits and Workflows are called over JS RPC: compatibility date
-  2024-04-03 or later.
-
-Smoke tests of a cluster's R2 and KV (workerd's bindings, wired by celeiro):
-`examples/r2-test` and `examples/kv-test` (see headers).
+A Worker is deployed from its own `wrangler.jsonc`, with Durable Objects, D1,
+KV, R2, Queues, cron, Workflows, rate limits, vars and secrets. Not supported
+yet: `assets`, `secrets_store_secrets`, `exports`, `env`, `wrangler.toml`,
+bundling. See [Bindings, vars and secrets](docs/bindings.md).
 
 ## Commands
 
@@ -256,39 +104,20 @@ Smoke tests of a cluster's R2 and KV (workerd's bindings, wired by celeiro):
 | `celeiro drain` / `celeiro undrain` | on a node: stop or resume asking for traffic (`/readyz`) |
 | `celeiro bucket-check` | conformance check of the bucket |
 
-## More
+## Docs
 
-- [Scope](docs/scope.md): what celeiro is for, what it leaves to workerd, and what comes next
-- [Architecture](docs/architecture.md): what workerd does and what celeiro adds
-- [SYS](docs/sys.md): celeiro's API for system Workers (the dashboard)
-- [Metrics](docs/metrics.md): what `/metrics` exports, and its costs
-- [Names, hosts and labels](docs/naming.md): for platforms serving several users
-- `stress/`: a load test with hundreds of apps using every binding
-
-| crate | role |
+| | |
 |---|---|
-| `celeiro-cli` | the `celeiro` binary |
-| `celeiro-router` | public HTTP ingress: Host → workerd unix socket; request stats |
-| `celeiro-runtime` | renders workerd's config, runs/swaps workerd generations in its cluster |
-| `celeiro-storage` | bucket access (S3, Cloud Storage or Azure Blob), worker manifests, conformance checks |
-| `celeiro-sys` | the SYS API, node heartbeats, the trace collector and the bucket inventory |
-| `celeiro-ops` | the ops port: `/livez`, `/readyz` and `/metrics` |
+| [Scope](docs/scope.md) | goals, non-goals, workerd couplings, status |
+| [Architecture](docs/architecture.md) | components, generations, bucket layout, crates |
+| [How the cluster works](docs/cluster.md) | nodes, storage, local disk, deploys, leases |
+| [Running nodes](docs/running.md) | systemd, ops port, ports, variables |
+| [Bindings, vars and secrets](docs/bindings.md) | `wrangler.jsonc` fields and per-binding differences |
+| [SYS](docs/sys.md) | API for system Workers |
+| [Metrics](docs/metrics.md) | `/metrics` series |
+| [Naming](docs/naming.md) | names, hosts and labels |
 
-## Status
-
-Works: deploy / redeploy / rollback / delete with hot reload,
-multiple nodes, workerd crash restart, R2, KV, Durable Objects, D1, Queues,
-Cron, Workflows, rate limits, SYS, a dashboard Worker, health checks and
-Prometheus metrics, on
-S3-compatible stores (keys, a keys file, EKS Pod Identity or an ECS task role),
-Google Cloud Storage (a service account key or the metadata server, so GKE
-Workload Identity) or Azure Blob Storage (an account key or AKS Workload
-Identity), all reached by workerd natively, with workerd's variables.
-
-Not yet: multi-module bundles, static assets, WebSockets
-through the router, TLS, Azure VM managed identity (workerd takes only Workload
-Identity), admission
-control (a burst on cold Durable Objects can overload the store).
+`stress/` has a load test with hundreds of apps using every binding.
 
 ## License
 
