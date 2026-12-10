@@ -1,7 +1,7 @@
 # SYS: celeiro's own API, for system Workers
 
 The dashboard is an ordinary Worker. What makes them special is a
-`sys` grant, which only the CLI (S3 credentials) can give:
+`sys` grant, which only the CLI, with the bucket's credentials, can give:
 
 ```sh
 celeiro deploy -c system/dash --host dash.celeiro.example.com --sys admin
