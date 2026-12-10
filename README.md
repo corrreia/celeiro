@@ -214,6 +214,7 @@ Conformance suites: `examples/r2-test` and `examples/kv-test` (see headers).
 
 ## More
 
+- [Scope](docs/scope.md): what celeiro is for, what it leaves to workerd, and what comes next
 - [Architecture](docs/architecture.md): what workerd does and what celeiro adds
 - [SYS](docs/sys.md): celeiro's API for system Workers (the dashboard)
 - [Metrics](docs/metrics.md): what `/metrics` exports, and its costs
