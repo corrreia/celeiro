@@ -5,12 +5,13 @@
 mod conformance;
 pub mod workerd;
 mod workers;
+pub mod wrangler;
 
 pub use conformance::{CheckResult, run_conformance};
 pub use workers::{
     Conflict, D1Binding, DeployMode, DurableObjectBinding, KvNamespaceBinding, QueueBinding,
-    QueueConsumer, R2BucketBinding, RateLimitBinding, SysAccess, WorkerManifest, WorkerVersion,
-    WorkflowBinding, parse_label, validate_binding_name, validate_bucket_name, validate_cron,
+    QueueConsumer, R2BucketBinding, RateLimitBinding, SecretsRef, SysAccess, WorkerManifest, WorkerVersion,
+    WorkflowBinding, parse_label, validate_binding_name, validate_bucket_name, validate_compatibility_date, validate_cron,
     validate_host, validate_labels, validate_worker_name, validate_workflow_name,
 };
 

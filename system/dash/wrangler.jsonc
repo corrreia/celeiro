@@ -1,0 +1,7 @@
+// celeiro deploy -c system/dash --host dash.celeiro.example.com --sys admin
+{
+  "name": "dash",
+  "main": "worker.js",
+  "no_bundle": true,
+  "compatibility_date": "2026-12-01"
+}

@@ -2,8 +2,7 @@
 // /api/state and works out rates from the difference between polls, so the
 // dashboard itself keeps no state.
 //
-//   celeiro deploy system/dash/worker.js --name dash \
-//     --host dash.celeiro.example.com --sys admin
+//   celeiro deploy -c system/dash --host dash.celeiro.example.com --sys admin
 //
 // No login yet: anyone who can reach the host can roll back or delete
 // workers. Keep it on a trusted network.

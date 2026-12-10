@@ -47,24 +47,26 @@ ACTIONS = {b: {k: w for p in PROFILES.values() if p[1] and b in p[1] for k, w in
            for b in ["d1", "kv", "r2", "do", "queue", "workflow", "ratelimit"]}
 
 
-def flags(name, bindings):
-    f = []
+def config(name, bindings):
+    """The app's wrangler config: the same fields wrangler.jsonc has."""
+    c = {"compatibility_date": "2026-12-01"}
     for b in bindings:
         if b == "kv":
-            f += ["--kv", f"KV={P}-kv-{random.randrange(POOLS['kv'])}"]
+            c["kv_namespaces"] = [{"binding": "KV", "id": f"{P}-kv-{random.randrange(POOLS['kv'])}"}]
         elif b == "d1":
-            f += ["--d1", f"DB={P}-db-{random.randrange(POOLS['d1'])}"]
+            c["d1_databases"] = [{"binding": "DB", "database_id": f"{P}-db-{random.randrange(POOLS['d1'])}"}]
         elif b == "r2":
-            f += ["--r2", f"FILES={P}-r2-{random.randrange(POOLS['r2'])}"]
+            c["r2_buckets"] = [{"binding": "FILES", "bucket_name": f"{P}-r2-{random.randrange(POOLS['r2'])}"}]
         elif b == "do":
-            f += ["--do", "COUNTER=Counter"]
+            c["durable_objects"] = {"bindings": [{"name": "COUNTER", "class_name": "Counter"}]}
         elif b == "queue":
-            f += ["--queue", f"JOBS={P}-q-{random.randrange(POOLS['queue'])}"]
+            c.setdefault("queues", {})["producers"] = [{"binding": "JOBS", "queue": f"{P}-q-{random.randrange(POOLS['queue'])}"}]
         elif b == "workflow":
-            f += ["--workflow", f"FLOW={name}-flow:Flow"]
+            c["workflows"] = [{"binding": "FLOW", "name": f"{name}-flow", "class_name": "Flow"}]
         elif b == "ratelimit":
-            f += ["--ratelimit", f"LIMIT={name}:{random.choice([5, 20, 100])}/{random.choice([10, 60])}"]
-    return f
+            c["ratelimits"] = [{"name": "LIMIT", "namespace_id": name,
+                                "simple": {"limit": random.choice([5, 20, 100]), "period": random.choice([10, 60])}}]
+    return c
 
 
 if a.peers:
@@ -80,9 +82,9 @@ for i in range(a.n):
         bindings = random.sample(list(ACTIONS), random.randint(2, 5))
         acts = {k: w for b in bindings for k, w in ACTIONS[b].items()}
     app = {"name": name, "host": f"{name}.{a.domain}", "profile": profile, "bindings": bindings,
-           "acts": {**BASE, **acts}, "flags": flags(name, bindings)}
+           "acts": {**BASE, **acts}, "config": config(name, bindings)}
     if ("d1" in bindings or "kv" in bindings) and random.random() < 0.1:
-        app["flags"] += ["--cron", random.choice(["* * * * *", "*/2 * * * *", "*/5 * * * *", "0 * * * *"])]
+        app["config"]["triggers"] = {"crons": [random.choice(["* * * * *", "*/2 * * * *", "*/5 * * * *", "0 * * * *"])]}
     apps.append(app)
 
 # Each queue gets a consumer, preferring pipeline apps; each dead letter queue too.
@@ -90,13 +92,14 @@ consumers = [x for x in apps if x["profile"] == "pipeline"] + [x for x in apps i
 for qi in range(POOLS["queue"] + POOLS["dlq"]):
     c = consumers[qi % len(consumers)]
     if qi < POOLS["queue"]:
-        spec = f"{P}-q-{qi},max_batch_size=25,max_batch_timeout=2,max_retries=2,dead_letter_queue={P}-q-dlq-{qi % POOLS['dlq']}"
+        spec = {"queue": f"{P}-q-{qi}", "max_batch_size": 25, "max_batch_timeout": 2, "max_retries": 2,
+                "dead_letter_queue": f"{P}-q-dlq-{qi % POOLS['dlq']}"}
     else:
-        spec = f"{P}-q-dlq-{qi - POOLS['queue']},max_batch_size=50,max_batch_timeout=5"
-    c["flags"] += ["--consume", spec]
+        spec = {"queue": f"{P}-q-dlq-{qi - POOLS['queue']}", "max_batch_size": 50, "max_batch_timeout": 5}
+    c["config"].setdefault("queues", {}).setdefault("consumers", []).append(spec)
 
 json.dump(apps, open(a.out, "w"), indent=1)
 print(a.n, "apps:", dict(Counter(x["profile"] for x in apps)))
 print("bindings:", dict(Counter(b for x in apps for b in x["bindings"])),
-      "crons:", sum("--cron" in x["flags"] for x in apps),
-      "consumers:", sum(x["flags"].count("--consume") for x in apps))
+      "crons:", sum("triggers" in x["config"] for x in apps),
+      "consumers:", sum(len(x["config"].get("queues", {}).get("consumers", [])) for x in apps))

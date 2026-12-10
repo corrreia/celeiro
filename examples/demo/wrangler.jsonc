@@ -1,0 +1,19 @@
+// The same file runs on workerd (`workerd serve --experimental wrangler.jsonc`)
+// and on celeiro:
+//   celeiro deploy -c examples/demo --host demo.celeiro.example.com --host <node-ip> ...
+{
+  "name": "demo",
+  "main": "worker.js",
+  "no_bundle": true,
+  "compatibility_date": "2026-12-01",
+  "durable_objects": { "bindings": [{ "name": "VISITS", "class_name": "Visits" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Visits"] }],
+  "d1_databases": [{ "binding": "DB", "database_name": "demo", "database_id": "demo" }],
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "demo-files" }],
+  "kv_namespaces": [{ "binding": "KV", "id": "demo" }],
+  "queues": {
+    "producers": [{ "binding": "UPLOADS", "queue": "demo-uploads" }],
+    "consumers": [{ "queue": "demo-uploads" }]
+  },
+  "triggers": { "crons": ["* * * * *"] }
+}

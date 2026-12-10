@@ -5,6 +5,7 @@
 //!   workers/<name>/versions/<version>/<module> uploaded code
 //!   workers/<name>/versions/<version>/manifest.json  manifest as deployed (for rollback)
 //!   hosts/<host>                               which worker owns a hostname
+//!   secrets/<name>/<id>.json                   a worker's secret values
 //!   nodes/<node>.json                          node heartbeat + stats
 //!
 //! Code is written before the manifest, so a node never sees a manifest
@@ -52,6 +53,10 @@ pub struct WorkerManifest {
     /// Workflows this worker defines (a class extending `WorkflowEntrypoint`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workflows: Vec<WorkflowBinding>,
+    /// Plain-text (strings) and JSON (anything else) bindings: wrangler's
+    /// `vars`. Part of a version, as on Cloudflare.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub vars: BTreeMap<String, serde_json::Value>,
     /// Access to celeiro's own API as `env.SYS`. Only granted by whoever holds
     /// the S3 credentials (the CLI); deploys made through SYS keep a worker's
     /// existing grant and can never add one.
@@ -61,6 +66,10 @@ pub struct WorkerManifest {
     /// owner, a project). Like `sys`, they follow the worker, not a version.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub labels: BTreeMap<String, String>,
+    /// Secret text bindings (`wrangler secret put`). Like labels, they follow
+    /// the worker, not a version: deploys and rollbacks keep them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secrets: Option<SecretsRef>,
 }
 
 /// What a deploy may do when the name is taken.
@@ -134,28 +143,9 @@ pub struct KvNamespaceBinding {
 }
 
 impl KvNamespaceBinding {
-    /// Parses `BINDING=namespace`.
-    pub fn parse(s: &str) -> Result<Self> {
-        let (binding, namespace) = s
-            .split_once('=')
-            .with_context(|| format!("expected BINDING=namespace, got {s:?}"))?;
-        let b = Self {
-            binding: binding.to_string(),
-            namespace: namespace.to_string(),
-        };
-        b.validate()?;
-        Ok(b)
-    }
-
     pub fn validate(&self) -> Result<()> {
         validate_binding_name(&self.binding)?;
-        // Same naming rule as buckets.
-        validate_bucket_name(&self.namespace).map_err(|_| {
-            anyhow::anyhow!(
-                "invalid namespace name {:?}: use 3-63 chars of a-z, 0-9 and '-'",
-                self.namespace
-            )
-        })
+        validate_store_name("KV namespace", &self.namespace)
     }
 }
 
@@ -168,33 +158,15 @@ pub struct R2BucketBinding {
 }
 
 impl R2BucketBinding {
-    /// Parses `BINDING=bucket`.
-    pub fn parse(s: &str) -> Result<Self> {
-        let (binding, bucket) = s
-            .split_once('=')
-            .with_context(|| format!("expected BINDING=bucket, got {s:?}"))?;
-        let b = Self {
-            binding: binding.to_string(),
-            bucket: bucket.to_string(),
-        };
-        b.validate()?;
-        Ok(b)
-    }
-
     pub fn validate(&self) -> Result<()> {
         validate_binding_name(&self.binding)?;
         validate_bucket_name(&self.bucket)
     }
 }
 
-fn split_binding<'a>(s: &'a str, what: &str) -> Result<(&'a str, &'a str)> {
-    s.split_once('=')
-        .with_context(|| format!("expected BINDING={what}, got {s:?}"))
-}
-
 /// `env.<binding>` is the Durable Object namespace of `class`, exported by
-/// `worker` (this worker when unset). Each class gets one namespace,
-/// `<worker>-<class>`, shared by every worker bound to it.
+/// `worker` (this worker when unset). Each class gets one namespace, shared
+/// by every worker bound to it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DurableObjectBinding {
     pub binding: String,
@@ -204,26 +176,9 @@ pub struct DurableObjectBinding {
 }
 
 impl DurableObjectBinding {
-    /// Parses `BINDING=Class` or `BINDING=Class@worker`.
-    pub fn parse(s: &str) -> Result<Self> {
-        let (binding, target) = split_binding(s, "Class[@worker]")?;
-        let (class, worker) = match target.split_once('@') {
-            Some((c, w)) => (c, Some(w.to_string())),
-            None => (target, None),
-        };
-        let b = Self {
-            binding: binding.into(),
-            class: class.into(),
-            worker,
-        };
-        b.validate()?;
-        Ok(b)
-    }
-
     pub fn validate(&self) -> Result<()> {
         validate_binding_name(&self.binding)?;
-        validate_binding_name(&self.class)
-            .map_err(|_| anyhow::anyhow!("invalid class name {:?}", self.class))?;
+        validate_class_name(&self.class)?;
         if let Some(w) = &self.worker {
             validate_worker_name(w)?;
         }
@@ -244,19 +199,9 @@ pub struct D1Binding {
 }
 
 impl D1Binding {
-    pub fn parse(s: &str) -> Result<Self> {
-        let (binding, database) = split_binding(s, "database")?;
-        let b = Self {
-            binding: binding.into(),
-            database: database.into(),
-        };
-        b.validate()?;
-        Ok(b)
-    }
-
     pub fn validate(&self) -> Result<()> {
         validate_binding_name(&self.binding)?;
-        validate_resource_name("database", &self.database)
+        validate_store_name("D1 database", &self.database)
     }
 }
 
@@ -271,35 +216,9 @@ pub struct RateLimitBinding {
 }
 
 impl RateLimitBinding {
-    /// Parses `BINDING=namespace:limit/period`, e.g. `LIMITER=api:100/60`.
-    pub fn parse(s: &str) -> Result<Self> {
-        let (binding, rest) = split_binding(s, "namespace:limit/period")?;
-        let bad = || anyhow::anyhow!("expected BINDING=namespace:limit/period, got {s:?}");
-        let (namespace, rate) = rest.split_once(':').ok_or_else(bad)?;
-        let (limit, period) = rate.split_once('/').ok_or_else(bad)?;
-        let b = Self {
-            binding: binding.into(),
-            namespace: namespace.into(),
-            limit: limit.parse().map_err(|_| bad())?,
-            period: period.parse().map_err(|_| bad())?,
-        };
-        b.validate()?;
-        Ok(b)
-    }
-
     pub fn validate(&self) -> Result<()> {
         validate_binding_name(&self.binding)?;
-        let ok = (1..=64).contains(&self.namespace.len())
-            && self
-                .namespace
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-        if !ok {
-            bail!(
-                "invalid rate limit namespace {:?}: use 1-64 chars of letters, digits, '-' and '_'",
-                self.namespace
-            );
-        }
+        validate_store_name("rate limit namespace", &self.namespace)?;
         if self.limit == 0 {
             bail!("rate limit {}: limit must be at least 1", self.binding);
         }
@@ -318,29 +237,19 @@ pub struct WorkflowBinding {
     pub binding: String,
     pub name: String,
     pub class: String,
+    /// `limits.steps`: the most steps an instance may run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<u32>,
+    /// `default_retention`, as `{ "success": …, "error": … }`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention: Option<serde_json::Value>,
 }
 
 impl WorkflowBinding {
-    /// Parses `BINDING=name:Class`, e.g. `SIGNUP=signup:SignupFlow`.
-    pub fn parse(s: &str) -> Result<Self> {
-        let (binding, rest) = split_binding(s, "name:Class")?;
-        let (name, class) = rest
-            .split_once(':')
-            .with_context(|| format!("expected BINDING=name:Class, got {s:?}"))?;
-        let b = Self {
-            binding: binding.into(),
-            name: name.into(),
-            class: class.into(),
-        };
-        b.validate()?;
-        Ok(b)
-    }
-
     pub fn validate(&self) -> Result<()> {
         validate_binding_name(&self.binding)?;
         validate_workflow_name(&self.name)?;
-        validate_binding_name(&self.class)
-            .map_err(|_| anyhow::anyhow!("invalid class name {:?}", self.class))
+        validate_class_name(&self.class)
     }
 }
 
@@ -368,16 +277,6 @@ pub struct QueueBinding {
 }
 
 impl QueueBinding {
-    pub fn parse(s: &str) -> Result<Self> {
-        let (binding, queue) = split_binding(s, "queue")?;
-        let b = Self {
-            binding: binding.into(),
-            queue: queue.into(),
-        };
-        b.validate()?;
-        Ok(b)
-    }
-
     pub fn validate(&self) -> Result<()> {
         validate_binding_name(&self.binding)?;
         validate_resource_name("queue", &self.queue)
@@ -405,36 +304,6 @@ pub struct QueueConsumer {
 }
 
 impl QueueConsumer {
-    /// Parses `queue[,max_batch_size=N,max_batch_timeout=S,max_retries=N,
-    /// retry_delay=S,max_concurrency=N,dead_letter_queue=name]`.
-    pub fn parse(s: &str) -> Result<Self> {
-        let mut parts = s.split(',');
-        let mut c = QueueConsumer {
-            queue: parts.next().unwrap_or_default().to_string(),
-            ..Default::default()
-        };
-        for kv in parts {
-            let (k, v) = kv
-                .split_once('=')
-                .with_context(|| format!("expected setting=value, got {kv:?}"))?;
-            let n = || {
-                v.parse::<u32>()
-                    .with_context(|| format!("{k} must be a whole number, got {v:?}"))
-            };
-            match k {
-                "max_batch_size" => c.max_batch_size = Some(n()?),
-                "max_batch_timeout" => c.max_batch_timeout = Some(n()?),
-                "max_retries" => c.max_retries = Some(n()?),
-                "retry_delay" => c.retry_delay = Some(n()?),
-                "max_concurrency" => c.max_concurrency = Some(n()?),
-                "dead_letter_queue" => c.dead_letter_queue = Some(v.to_string()),
-                _ => bail!("unknown queue consumer setting {k:?}"),
-            }
-        }
-        c.validate()?;
-        Ok(c)
-    }
-
     pub fn validate(&self) -> Result<()> {
         validate_resource_name("queue", &self.queue)?;
         if let Some(d) = &self.dead_letter_queue {
@@ -442,6 +311,16 @@ impl QueueConsumer {
         }
         Ok(())
     }
+}
+
+/// The worker's secrets: their names, and the id of the object in the bucket
+/// holding their values (`secrets/<worker>/<id>.json`). Values never appear
+/// in a manifest, so nothing that reads manifests (SYS read grants, `celeiro
+/// list`, the dashboard) sees them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretsRef {
+    pub id: String,
+    pub names: Vec<String>,
 }
 
 /// Cron expressions in Cloudflare's dialect; workerd's cron Worker checks the
@@ -461,6 +340,22 @@ pub fn validate_cron(expr: &str) -> Result<()> {
 fn validate_resource_name(kind: &str, name: &str) -> Result<()> {
     validate_bucket_name(name)
         .map_err(|_| anyhow::anyhow!("invalid {kind} name {name:?}: use 3-63 chars of a-z, 0-9 and '-'"))
+}
+
+/// The name of a KV namespace, D1 database or rate limit namespace. workerd
+/// hashes it into a Durable Object id, so it is never a path: 1-64 chars of
+/// letters, digits, '-' and '_' (wrangler's binding-name fallback included).
+fn validate_store_name(kind: &str, name: &str) -> Result<()> {
+    let ok = (1..=64).contains(&name.len())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
+    if !ok {
+        bail!("invalid {kind} {name:?}: use 1-64 chars of letters, digits, '-' and '_'");
+    }
+    Ok(())
+}
+
+fn validate_class_name(name: &str) -> Result<()> {
+    validate_binding_name(name).map_err(|_| anyhow::anyhow!("invalid class name {name:?}"))
 }
 
 /// Bindings become JS property names on `env`.
@@ -597,21 +492,55 @@ fn validate_module_name(name: &str) -> Result<()> {
     Ok(())
 }
 
+/// `YYYY-MM-DD`. There is no default: a Worker's behaviour depends on it.
+pub fn validate_compatibility_date(d: &str) -> Result<()> {
+    let b = d.as_bytes();
+    let ok = b.len() == 10
+        && b.iter()
+            .enumerate()
+            .all(|(i, c)| if i == 4 || i == 7 { *c == b'-' } else { c.is_ascii_digit() });
+    if !ok {
+        bail!("invalid or missing compatibility date {d:?}: set compatibility_date (YYYY-MM-DD)");
+    }
+    Ok(())
+}
+
 /// Everything a deploy or rollback checks before writing.
 fn validate_manifest(m: &WorkerManifest) -> Result<()> {
     validate_worker_name(&m.name)?;
+    validate_compatibility_date(&m.compatibility_date)?;
     validate_module_name(&m.main_module)?;
     validate_bindings(m)?;
     validate_hosts(m)?;
     validate_labels(&m.labels)
 }
 
+/// The most a worker's vars may hold, JSON-encoded, as on Cloudflare
+/// (64 vars of up to 5 KiB each).
+const MAX_VARS: usize = 64;
+const MAX_VAR_BYTES: usize = 5 * 1024;
+
 fn validate_bindings(m: &WorkerManifest) -> Result<()> {
     let mut seen = std::collections::HashSet::new();
+    if m.vars.len() > MAX_VARS {
+        bail!("invalid vars: at most {MAX_VARS}");
+    }
+    for (k, v) in &m.vars {
+        let len = match v {
+            serde_json::Value::String(s) => s.len(),
+            other => other.to_string().len(),
+        };
+        if len > MAX_VAR_BYTES {
+            bail!("invalid var {k}: at most {MAX_VAR_BYTES} bytes");
+        }
+    }
+    let secrets = m.secrets.iter().flat_map(|s| s.names.iter());
     let names = m
-        .r2_buckets
-        .iter()
-        .map(|b| (&b.binding, b.validate()))
+        .vars
+        .keys()
+        .map(|k| (k, validate_binding_name(k)))
+        .chain(secrets.map(|k| (k, validate_binding_name(k))))
+        .chain(m.r2_buckets.iter().map(|b| (&b.binding, b.validate())))
         .chain(m.kv_namespaces.iter().map(|b| (&b.binding, b.validate())))
         .chain(m.durable_objects.iter().map(|b| (&b.binding, b.validate())))
         .chain(m.d1_databases.iter().map(|b| (&b.binding, b.validate())))
@@ -658,15 +587,21 @@ fn validate_bindings(m: &WorkerManifest) -> Result<()> {
 
 impl Store {
     /// Stores the code and makes it the live version. Hostnames are claimed
-    /// first, so a deploy never takes a host another worker serves.
+    /// first, so a deploy never takes a host another worker serves. The
+    /// worker's secrets are kept, whatever `manifest` says. Returns the
+    /// manifest as it went live.
     pub async fn deploy_worker(
         &self,
         manifest: &WorkerManifest,
         code: Bytes,
         mode: DeployMode,
-    ) -> Result<()> {
-        validate_manifest(manifest)?;
+    ) -> Result<WorkerManifest> {
         let name = &manifest.name;
+        validate_worker_name(name)?;
+        let previous = self.get_worker(name).await?;
+        let mut manifest = manifest.clone();
+        manifest.secrets = previous.as_ref().and_then(|p| p.secrets.clone());
+        validate_manifest(&manifest)?;
         if mode == DeployMode::Create && !self.list(&format!("workers/{name}/")).await?.is_empty() {
             return Err(Conflict(format!(
                 "worker {name} exists or existed: a new worker needs a name never used before"
@@ -674,13 +609,12 @@ impl Store {
             .into());
         }
         if !manifest.workflows.is_empty() {
-            self.check_workflow_names(manifest).await?;
+            self.check_workflow_names(&manifest).await?;
         }
-        let previous = self.get_worker(name).await?;
         let claimed = self.claim_hosts(name, &manifest.hosts).await?;
         let written = async {
             self.put(&manifest.module_key(), code).await?;
-            let json = serde_json::to_vec_pretty(manifest)?;
+            let json = serde_json::to_vec_pretty(&manifest)?;
             self.put(
                 &format!("workers/{name}/versions/{}/manifest.json", manifest.version),
                 json.clone().into(),
@@ -710,7 +644,7 @@ impl Store {
                 .collect();
             self.release_hosts(name, &dropped).await;
         }
-        Ok(())
+        Ok(manifest)
     }
 
     /// Takes `hosts/<host>` for `worker`, atomically. Returns the hosts newly
@@ -817,8 +751,7 @@ impl Store {
         Ok(out)
     }
 
-    /// The manifest a version was deployed with. Versions uploaded before
-    /// per-version manifests existed are rebuilt from the current manifest.
+    /// The manifest a version was deployed with.
     pub async fn version_manifest(
         &self,
         name: &str,
@@ -828,29 +761,13 @@ impl Store {
         if version.is_empty() || !version.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
             bail!("invalid version id {version:?}");
         }
-        if let Some(raw) = self
+        match self
             .get(&format!("workers/{name}/versions/{version}/manifest.json"))
             .await?
         {
-            return Ok(Some(serde_json::from_slice(&raw)?));
+            Some(raw) => Ok(Some(serde_json::from_slice(&raw)?)),
+            None => Ok(None),
         }
-        let Some(v) = self
-            .list_versions(name)
-            .await?
-            .into_iter()
-            .find(|v| v.id == version)
-        else {
-            return Ok(None);
-        };
-        let (Some(main_module), Some(current)) = (v.main_module, self.get_worker(name).await?)
-        else {
-            return Ok(None);
-        };
-        Ok(Some(WorkerManifest {
-            version: v.id,
-            main_module,
-            ..current
-        }))
     }
 
     /// A Workflow's instances live under its name alone, so another worker
@@ -882,11 +799,17 @@ impl Store {
         self.get(&m.module_key()).await
     }
 
-    /// Make an existing manifest live again (rollback/forward). Code is already stored.
-    pub async fn activate(&self, manifest: &WorkerManifest) -> Result<()> {
-        validate_manifest(manifest)?;
+    /// Make an existing manifest live again (rollback/forward). Code is
+    /// already stored. The worker's secrets are kept, as by a deploy.
+    pub async fn activate(&self, manifest: &WorkerManifest) -> Result<WorkerManifest> {
+        let name = &manifest.name;
+        validate_worker_name(name)?;
+        let previous = self.get_worker(name).await?;
+        let mut manifest = manifest.clone();
+        manifest.secrets = previous.as_ref().and_then(|p| p.secrets.clone());
+        validate_manifest(&manifest)?;
         if !manifest.workflows.is_empty() {
-            self.check_workflow_names(manifest).await?;
+            self.check_workflow_names(&manifest).await?;
         }
         if self.get(&manifest.module_key()).await?.is_none() {
             bail!(
@@ -895,10 +818,8 @@ impl Store {
                 manifest.version
             );
         }
-        let name = &manifest.name;
-        let previous = self.get_worker(name).await?;
         let claimed = self.claim_hosts(name, &manifest.hosts).await?;
-        let json = serde_json::to_vec_pretty(manifest)?;
+        let json = serde_json::to_vec_pretty(&manifest)?;
         if let Err(e) = self.put(&format!("workers/{name}/manifest.json"), json.into()).await {
             self.release_hosts(name, &claimed).await;
             return Err(e);
@@ -908,7 +829,7 @@ impl Store {
                 prev.hosts.into_iter().filter(|h| !manifest.hosts.contains(h)).collect();
             self.release_hosts(name, &dropped).await;
         }
-        Ok(())
+        Ok(manifest)
     }
 
     pub async fn list_workers(&self) -> Result<Vec<WorkerManifest>> {
@@ -952,9 +873,9 @@ impl Store {
         })
     }
 
-    /// Takes the worker off every node and frees its hostnames. Its versions
-    /// and Durable Objects stay, so the name is never handed to a new worker
-    /// by a create-only deploy.
+    /// Takes the worker off every node, frees its hostnames and deletes its
+    /// secrets. Its versions and Durable Objects stay, so the name is never
+    /// handed to a new worker by a create-only deploy.
     pub async fn delete_worker(&self, name: &str) -> Result<()> {
         validate_worker_name(name)?;
         let previous = self.get_worker(name).await?;
@@ -962,8 +883,96 @@ impl Store {
         if let Some(prev) = previous {
             self.release_hosts(name, &prev.hosts).await;
         }
+        for key in self.list(&format!("secrets/{name}/")).await? {
+            self.delete(&key).await?;
+        }
         Ok(())
     }
+
+    /// The values of a worker's secrets, by name.
+    pub async fn secret_values(&self, manifest: &WorkerManifest) -> Result<BTreeMap<String, String>> {
+        let Some(r) = &manifest.secrets else {
+            return Ok(BTreeMap::new());
+        };
+        let raw = self
+            .get(&secrets_key(&manifest.name, &r.id))
+            .await?
+            .with_context(|| format!("secrets of {} are missing", manifest.name))?;
+        Ok(serde_json::from_slice(&raw)?)
+    }
+
+    /// Sets (`Some`) or deletes (`None`) one of a live worker's secrets. The
+    /// values are rewritten under a new id and the live manifest pointed at
+    /// them, so every node starts a new generation with them. Returns the
+    /// names the worker now has.
+    pub async fn set_secret(&self, worker: &str, name: &str, value: Option<&str>) -> Result<Vec<String>> {
+        validate_worker_name(worker)?;
+        validate_binding_name(name)?;
+        if value.is_some_and(|v| v.len() > MAX_SECRET_BYTES) {
+            bail!("invalid secret {name}: at most {MAX_SECRET_BYTES} bytes");
+        }
+        let key = format!("workers/{worker}/manifest.json");
+        // A deploy may replace the manifest meanwhile: start again on its copy.
+        for _ in 0..5 {
+            let (raw, etag) = self
+                .get_with_etag(&key)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("worker {worker} is not deployed"))?;
+            let etag = etag.context("store returned no etag")?;
+            let mut manifest: WorkerManifest = serde_json::from_slice(&raw)?;
+            let mut values = self.secret_values(&manifest).await?;
+            let old = manifest.secrets.as_ref().map(|r| r.id.clone());
+            match value {
+                Some(v) => values.insert(name.to_string(), v.to_string()),
+                None => {
+                    if values.remove(name).is_none() {
+                        bail!("invalid secret {name}: worker {worker} has none of that name");
+                    }
+                    None
+                }
+            };
+            manifest.secrets = (!values.is_empty()).then(|| SecretsRef {
+                id: uuid::Uuid::now_v7().to_string(),
+                names: values.keys().cloned().collect(),
+            });
+            validate_manifest(&manifest)?;
+            if let Some(r) = &manifest.secrets {
+                self.put(&secrets_key(worker, &r.id), serde_json::to_vec(&values)?.into())
+                    .await?;
+            }
+            let json = serde_json::to_vec_pretty(&manifest)?;
+            match self.put_if_match(&key, json.into(), &etag).await? {
+                crate::CondPut::Written { .. } => {
+                    // Keep the values just replaced: a deploy that read the
+                    // manifest before this change still points at them.
+                    let keep: Vec<String> = [old, manifest.secrets.map(|r| r.id)]
+                        .into_iter()
+                        .flatten()
+                        .map(|id| secrets_key(worker, &id))
+                        .collect();
+                    for k in self.list(&format!("secrets/{worker}/")).await? {
+                        if !keep.contains(&k) {
+                            self.delete(&k).await?;
+                        }
+                    }
+                    return Ok(values.into_keys().collect());
+                }
+                crate::CondPut::PreconditionFailed => {
+                    if let Some(r) = &manifest.secrets {
+                        self.delete(&secrets_key(worker, &r.id)).await?;
+                    }
+                }
+            }
+        }
+        Err(Conflict(format!("worker {worker} kept changing; try again")).into())
+    }
+}
+
+/// The largest secret value, as on Cloudflare.
+const MAX_SECRET_BYTES: usize = 5 * 1024;
+
+fn secrets_key(worker: &str, id: &str) -> String {
+    format!("secrets/{worker}/{id}.json")
 }
 
 /// Milliseconds since the epoch encoded in a UUIDv7.
@@ -1007,28 +1016,22 @@ mod tests {
         }
         assert!(validate_module_name("worker.js").is_ok());
         assert!(validate_module_name("../x.js").is_err());
-        assert!(R2BucketBinding::parse("MY_BUCKET=photos-1").is_ok());
-        for bad in [
-            "photos",
-            "1X=photos",
-            "X=ab",
-            "X=Photos",
-            "X=-ab",
-            "X-Y=abc",
-        ] {
-            assert!(R2BucketBinding::parse(bad).is_err(), "{bad}");
-            assert!(KvNamespaceBinding::parse(bad).is_err(), "{bad}");
+        let r2 = |b: &str, n: &str| R2BucketBinding { binding: b.into(), bucket: n.into() }.validate();
+        assert!(r2("MY_BUCKET", "photos-1").is_ok());
+        for (b, n) in [("1X", "photos"), ("X", "ab"), ("X", "Photos"), ("X", "-ab"), ("X-Y", "abc")] {
+            assert!(r2(b, n).is_err(), "{b}={n}");
         }
-        assert!(KvNamespaceBinding::parse("CACHE=sessions").is_ok());
-        let d = DurableObjectBinding::parse("ROOMS=ChatRoom@chat").unwrap();
-        assert_eq!((d.class.as_str(), d.owner("x")), ("ChatRoom", "chat"));
-        assert_eq!(DurableObjectBinding::parse("C=Counter").unwrap().owner("me"), "me");
-        assert!(DurableObjectBinding::parse("C=1x").is_err());
-        assert!(D1Binding::parse("DB=main-db").is_ok());
-        assert!(QueueBinding::parse("JOBS=Jobs").is_err());
-        let c = QueueConsumer::parse("jobs,max_batch_size=5,dead_letter_queue=jobs-dlq").unwrap();
-        assert_eq!((c.max_batch_size, c.dead_letter_queue.as_deref()), (Some(5), Some("jobs-dlq")));
-        assert!(QueueConsumer::parse("jobs,nope=1").is_err());
+        let kv = |n: &str| KvNamespaceBinding { binding: "KV".into(), namespace: n.into() }.validate();
+        for ok in ["sessions", "SESSIONS", "0f2ac74b498b48028cb68387c421e279", "a_b-c"] {
+            assert!(kv(ok).is_ok(), "{ok}");
+        }
+        for bad in ["", "a/b", "a.b", &"x".repeat(65)] {
+            assert!(kv(bad).is_err(), "{bad}");
+        }
+        let d = DurableObjectBinding { binding: "ROOMS".into(), class: "ChatRoom".into(), worker: Some("chat".into()) };
+        assert_eq!((d.validate().is_ok(), d.owner("x")), (true, "chat"));
+        assert!(DurableObjectBinding { binding: "C".into(), class: "1x".into(), worker: None }.validate().is_err());
+        assert!(QueueBinding { binding: "JOBS".into(), queue: "Jobs".into() }.validate().is_err());
         assert!(validate_cron("*/5 * * * *").is_ok());
         assert!(validate_cron("\"; rm").is_err());
         assert_eq!(

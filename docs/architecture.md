@@ -48,7 +48,8 @@ Queues, Cron and Workflows on top. So celeiro ships no storage code of its own.
 
 | Responsibility | Crate | Why workerd doesn't do it |
 |---|---|---|
-| Deploys, versions, rollback | `celeiro-storage`, `celeiro-cli` | workerd's own deploys (`workerd deploy`) are read only at startup |
+| Deploys, versions, rollback, from a worker's own `wrangler.jsonc` | `celeiro-storage`, `celeiro-cli` | workerd's own deploys (`workerd deploy`) are read only at startup, and can't have bindings yet |
+| Secrets per worker, kept across deploys | `celeiro-storage`, `celeiro-runtime` | workerd reads secrets from its environment; something has to put them there on every node |
 | Turning manifests into one workerd config, identical on every node; zero-downtime reloads; crash restarts | `celeiro-runtime` | workerd reads a config file once |
 | Public HTTP: Host → Worker, `cf-connecting-ip`, `cf-celeiro-node` | `celeiro-router` | workerd binds fixed sockets per config |
 | SYS: celeiro's own API (server, the `env.SYS` JS wrapper, read/admin grants) | `celeiro-sys`, `celeiro-runtime/src/sys.js` | Cloudflare has no such binding |
@@ -122,16 +123,16 @@ speed is bounded by your S3.
 
 | workerd feature | Notes |
 |---|---|
-| Workflows | `/workerd/workflows.js` ships; needs a `--workflow` binding |
-| Rate limiting, Secrets Store | `/workerd/ratelimit.js`, `/workerd/secrets-store.js` ship |
+| Secrets Store | `/workerd/secrets-store.js` ships; per-Worker secrets (`celeiro secret`) are text bindings from the environment instead |
 | Cache API | `cache` services; in a cluster, shared across instances |
-| Tracing / logs | `WORKERD_OTEL=1` writes OTLP to the bucket, or to a collector |
+| Tracing / logs | celeiro counts workerd's spans; exporting them to a collector of yours is not wired |
 | Static assets | `assets` services |
 
 ## Bucket layout
 
 `workers/<name>/manifest.json` (pointer), `workers/<name>/versions/<version>/`
 (code and manifest), `hosts/<host>` (which worker owns a hostname),
-`nodes/<node>.json` (heartbeats), `cluster/key`, and `workerd/` (workerd's own
+`nodes/<node>.json` (heartbeats), `secrets/<worker>/` (secret values),
+`cluster/key`, and `workerd/` (workerd's own
 state: leases, Durable Objects, R2 objects, KV blobs, alarms). Code is written
 before the manifest, so a node never sees a manifest pointing at missing code.

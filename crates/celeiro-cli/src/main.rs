@@ -5,10 +5,10 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use celeiro_router::{RouteTable, SharedRoutes, Stats};
-use celeiro_runtime::{ClusterConfig, DEFAULT_COMPATIBILITY_DATE, RuntimeConfig};
+use celeiro_runtime::{ClusterConfig, RuntimeConfig};
+use celeiro_storage::wrangler::Wrangler;
 use celeiro_storage::{
-    CondPut, D1Binding, DurableObjectBinding, KvNamespaceBinding, QueueBinding, QueueConsumer,
-    R2BucketBinding, RateLimitBinding, S3Args, S3Target, Store, DeployMode, parse_label, SysAccess, WorkerManifest, WorkflowBinding, validate_cron,
+    CondPut, DeployMode, S3Args, S3Target, Store, SysAccess, WorkerManifest, parse_label,
     validate_worker_name,
 };
 use clap::{Parser, Subcommand};
@@ -66,52 +66,31 @@ enum Cmd {
         #[command(flatten)]
         cluster: ClusterArgs,
     },
-    /// Upload a worker (single ES module) and make it live on every node.
+    /// Upload a worker and make it live on every node. Its bindings, vars
+    /// and compatibility settings come from its wrangler.jsonc, the file
+    /// workerd and wrangler read; flags override it, as with `wrangler deploy`.
     Deploy {
         #[command(flatten)]
         s3: S3Args,
-        /// Path to the worker's ES module entrypoint.
-        script: PathBuf,
+        /// The worker's ES module. Defaults to `main` in the config.
+        script: Option<PathBuf>,
+        /// The wrangler.jsonc or wrangler.json, or a directory holding one.
+        /// Defaults to the current directory's, if it has one.
+        #[arg(long, short = 'c')]
+        config: Option<PathBuf>,
+        /// The worker's name. Defaults to `name` in the config.
         #[arg(long)]
-        name: String,
-        /// Hostname to route to this worker (repeatable).
-        #[arg(long = "host", required = true)]
+        name: Option<String>,
+        /// Hostname to route to this worker (repeatable), besides the custom
+        /// domains in the config's `routes`.
+        #[arg(long = "host")]
         hosts: Vec<String>,
-        #[arg(long, default_value = DEFAULT_COMPATIBILITY_DATE)]
-        compatibility_date: String,
+        /// Overrides `compatibility_date`.
+        #[arg(long)]
+        compatibility_date: Option<String>,
+        /// Added to `compatibility_flags` (repeatable).
         #[arg(long = "compatibility-flag")]
         compatibility_flags: Vec<String>,
-        /// R2 bucket binding as BINDING=bucket (repeatable).
-        #[arg(long = "r2", value_parser = R2BucketBinding::parse)]
-        r2_buckets: Vec<R2BucketBinding>,
-        /// KV namespace binding as BINDING=namespace (repeatable).
-        #[arg(long = "kv", value_parser = KvNamespaceBinding::parse)]
-        kv_namespaces: Vec<KvNamespaceBinding>,
-        /// Durable Object namespace as BINDING=Class, or BINDING=Class@worker
-        /// for a class another worker exports (repeatable).
-        #[arg(long = "do", value_parser = DurableObjectBinding::parse)]
-        durable_objects: Vec<DurableObjectBinding>,
-        /// D1 database binding as BINDING=database (repeatable).
-        #[arg(long = "d1", value_parser = D1Binding::parse)]
-        d1_databases: Vec<D1Binding>,
-        /// Queue producer binding as BINDING=queue (repeatable).
-        #[arg(long = "queue", value_parser = QueueBinding::parse)]
-        queues: Vec<QueueBinding>,
-        /// Consume a queue with this worker's queue() handler:
-        /// queue[,max_batch_size=N,max_batch_timeout=S,max_retries=N,retry_delay=S,
-        /// max_concurrency=N,dead_letter_queue=name] (repeatable).
-        #[arg(long = "consume", value_parser = QueueConsumer::parse)]
-        queue_consumers: Vec<QueueConsumer>,
-        /// Cron expression for this worker's scheduled() handler, in UTC (repeatable).
-        #[arg(long = "cron")]
-        crons: Vec<String>,
-        /// Rate limit as BINDING=namespace:limit/period, period 10 or 60
-        /// seconds; counts are per node (repeatable).
-        #[arg(long = "ratelimit", value_parser = RateLimitBinding::parse)]
-        ratelimits: Vec<RateLimitBinding>,
-        /// Workflow this worker defines, as BINDING=name:Class (repeatable).
-        #[arg(long = "workflow", value_parser = WorkflowBinding::parse)]
-        workflows: Vec<WorkflowBinding>,
         /// Give the worker celeiro's own API as `env.SYS` (read or admin).
         #[arg(long, value_enum)]
         sys: Option<SysAccess>,
@@ -122,6 +101,12 @@ enum Cmd {
         /// Only create: fail if a worker of this name exists or ever existed.
         #[arg(long)]
         new: bool,
+    },
+    /// A worker's secrets: text bindings whose values only the worker sees.
+    /// Like `wrangler secret`; they follow the worker across deploys.
+    Secret {
+        #[command(subcommand)]
+        cmd: SecretCmd,
     },
     /// On a node: stop asking for traffic (/readyz answers 503) until
     /// `celeiro undrain` or a restart. Requests in flight finish.
@@ -153,6 +138,36 @@ enum Cmd {
     S3Check {
         #[command(flatten)]
         s3: S3Args,
+    },
+}
+
+#[derive(Subcommand)]
+enum SecretCmd {
+    /// Set a secret, reading its value from stdin (one trailing newline is
+    /// dropped). Every node restarts the worker's generation with it.
+    Put {
+        #[command(flatten)]
+        s3: S3Args,
+        /// The secret's binding name, e.g. API_KEY.
+        key: String,
+        /// The worker.
+        #[arg(long)]
+        name: String,
+    },
+    /// Delete a secret.
+    Delete {
+        #[command(flatten)]
+        s3: S3Args,
+        key: String,
+        #[arg(long)]
+        name: String,
+    },
+    /// List a worker's secret names (never their values).
+    List {
+        #[command(flatten)]
+        s3: S3Args,
+        #[arg(long)]
+        name: String,
     },
 }
 
@@ -352,27 +367,34 @@ async fn main() -> Result<()> {
         Cmd::Deploy {
             s3,
             script,
+            config,
             name,
             hosts,
             compatibility_date,
             compatibility_flags,
-            r2_buckets,
-            kv_namespaces,
-            durable_objects,
-            d1_databases,
-            queues,
-            queue_consumers,
-            crons,
-            ratelimits,
-            workflows,
             sys,
             labels,
             new,
         } => {
+            let cfg = match config {
+                Some(path) => Some(Wrangler::load(&path)?),
+                None => {
+                    let here = std::env::current_dir()?;
+                    let found = ["wrangler.jsonc", "wrangler.json"].iter().any(|f| here.join(f).is_file());
+                    found.then(|| Wrangler::load(&here)).transpose()?
+                }
+            };
+            let name = name
+                .or_else(|| cfg.as_ref().and_then(|(c, _)| c.name.clone()))
+                .context("no worker name: set `name` in the config or pass --name")?;
             validate_worker_name(&name)?;
-            for c in &crons {
-                validate_cron(c)?;
-            }
+            let script = match script {
+                Some(s) => s,
+                None => {
+                    let (c, dir) = cfg.as_ref().context("no script: pass one, or a config with `main`")?;
+                    dir.join(c.main.as_ref().context("no script: the config has no `main`")?)
+                }
+            };
             let code = tokio::fs::read(&script)
                 .await
                 .with_context(|| format!("reading {}", script.display()))?;
@@ -381,6 +403,15 @@ async fn main() -> Result<()> {
                 .and_then(|n| n.to_str())
                 .context("script path has no file name")?
                 .to_string();
+            let mut all_hosts: Vec<String> = Vec::new();
+            for h in hosts.iter().map(|h| h.to_ascii_lowercase()).chain(
+                cfg.as_ref().map(|(c, _)| c.hosts()).transpose()?.into_iter().flatten(),
+            ) {
+                if !all_hosts.contains(&h) {
+                    all_hosts.push(h);
+                }
+            }
+            anyhow::ensure!(!all_hosts.is_empty(), "no hostname: pass --host or add a custom domain to `routes`");
             let store = Store::connect(&s3.resolve().await?)?;
             let mut all_labels = match new {
                 true => Default::default(),
@@ -393,27 +424,49 @@ async fn main() -> Result<()> {
                     all_labels.insert(k, v);
                 }
             }
-            let manifest = WorkerManifest {
+            let mut manifest = WorkerManifest {
                 name,
                 version: uuid::Uuid::now_v7().to_string(),
-                hosts: hosts.iter().map(|h| h.to_ascii_lowercase()).collect(),
+                hosts: all_hosts,
                 main_module,
-                compatibility_date,
-                compatibility_flags,
-                r2_buckets,
-                kv_namespaces,
-                durable_objects,
-                d1_databases,
-                queues,
-                queue_consumers,
-                crons,
-                ratelimits,
-                workflows,
+                compatibility_date: String::new(),
+                compatibility_flags: Vec::new(),
+                r2_buckets: Vec::new(),
+                kv_namespaces: Vec::new(),
+                durable_objects: Vec::new(),
+                d1_databases: Vec::new(),
+                queues: Vec::new(),
+                queue_consumers: Vec::new(),
+                crons: Vec::new(),
+                ratelimits: Vec::new(),
+                workflows: Vec::new(),
+                vars: Default::default(),
                 sys,
                 labels: all_labels,
+                secrets: None,
             };
+            if let Some((c, _)) = &cfg {
+                for field in c.ignored() {
+                    eprintln!("warning: ignoring `{field}`: it only applies to deploys to Cloudflare");
+                }
+                if c.bundles() {
+                    eprintln!(
+                        "warning: celeiro does not bundle: {} is uploaded as one module (set \"no_bundle\": true to say so)",
+                        manifest.main_module
+                    );
+                }
+                c.apply(&mut manifest)?;
+            }
+            if let Some(d) = compatibility_date {
+                manifest.compatibility_date = d;
+            }
+            for f in compatibility_flags {
+                if !manifest.compatibility_flags.contains(&f) {
+                    manifest.compatibility_flags.push(f);
+                }
+            }
             let mode = if new { DeployMode::Create } else { DeployMode::Upsert };
-            store.deploy_worker(&manifest, code.into(), mode).await?;
+            let manifest = store.deploy_worker(&manifest, code.into(), mode).await?;
             println!(
                 "deployed {} version {} → {}",
                 manifest.name,
@@ -422,6 +475,35 @@ async fn main() -> Result<()> {
             );
             Ok(())
         }
+        Cmd::Secret { cmd } => match cmd {
+            SecretCmd::Put { s3, key, name } => {
+                let mut value = String::new();
+                std::io::Read::read_to_string(&mut std::io::stdin(), &mut value)?;
+                let value = value.strip_suffix('\n').unwrap_or(&value);
+                let value = value.strip_suffix('\r').unwrap_or(value);
+                let store = Store::connect(&s3.resolve().await?)?;
+                store.set_secret(&name, &key, Some(value)).await?;
+                println!("set secret {key} of {name}");
+                Ok(())
+            }
+            SecretCmd::Delete { s3, key, name } => {
+                let store = Store::connect(&s3.resolve().await?)?;
+                store.set_secret(&name, &key, None).await?;
+                println!("deleted secret {key} of {name}");
+                Ok(())
+            }
+            SecretCmd::List { s3, name } => {
+                let store = Store::connect(&s3.resolve().await?)?;
+                let m = store
+                    .get_worker(&name)
+                    .await?
+                    .with_context(|| format!("worker {name} is not deployed"))?;
+                for n in m.secrets.iter().flat_map(|r| &r.names) {
+                    println!("{n}");
+                }
+                Ok(())
+            }
+        },
         Cmd::List { s3, labels } => {
             let mut workers = Store::connect(&s3.resolve().await?)?.list_workers().await?;
             workers.retain(|w| labels.iter().all(|(k, v)| w.labels.get(k) == Some(v)));
@@ -458,6 +540,8 @@ async fn main() -> Result<()> {
                             .iter()
                             .map(|f| format!("{}→workflow:{}:{}", f.binding, f.name, f.class)),
                     )
+                    .chain(w.vars.keys().map(|k| format!("{k}→var")))
+                    .chain(w.secrets.iter().flat_map(|r| &r.names).map(|k| format!("{k}→secret")))
                     .chain(w.sys.map(|a| format!("SYS→{}", a.as_str())))
                     .chain(w.labels.iter().map(|(k, v)| format!("{k}={v}")))
                     .collect();

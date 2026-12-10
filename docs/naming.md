@@ -5,7 +5,7 @@ names, hostnames, and the names of KV namespaces, D1 databases, R2 buckets
 and queues are global. Two workers binding KV `main` share its data. A
 platform serving several users on top of celeiro owns the naming: it deploys
 each user's worker and resources under generated names (`w-7f3k9q2m`,
-`kv-9d1x…`, as Cloudflare does with ids), refuses `Class@worker` bindings to
+`kv-9d1x…`, as Cloudflare does with ids), refuses Durable Object bindings with a `script_name` naming
 other users' workers, and never hands out `SYS`. Celeiro gives it three
 guarantees:
 

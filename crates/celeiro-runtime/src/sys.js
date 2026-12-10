@@ -27,8 +27,20 @@ class Sys {
       versions: (name) => call("GET", `${w(name)}/versions`),
       /** Source of a version, as a string. */
       code: (name, version) => call("GET", `${w(name)}/versions/${encodeURIComponent(version)}/code`, undefined, true, "text"),
-      /** Upload and activate a new version: { code, hosts, main_module?, compatibility_date?, compatibility_flags?, r2_buckets?, kv_namespaces? }. Admin. */
+      /**
+       * Upload and activate a new version: { code, config, hosts?, main_module?, labels?, create? },
+       * where config is the worker's wrangler.jsonc as an object (compatibility_date, bindings, vars).
+       * Admin.
+       */
       deploy: (name, spec) => call("PUT", w(name), spec),
+      /** A worker's secrets: names only, values are never returned. */
+      secrets: Object.freeze({
+        list: (name) => call("GET", `${w(name)}/secrets`),
+        /** Set a secret. Admin. */
+        put: (name, key, value) => call("PUT", `${w(name)}/secrets/${encodeURIComponent(key)}`, { value }),
+        /** Delete a secret. Admin. */
+        delete: (name, key) => call("DELETE", `${w(name)}/secrets/${encodeURIComponent(key)}`),
+      }),
       /** Make a stored version live again. Admin. */
       rollback: (name, version) => call("POST", `${w(name)}/rollback`, { version }),
       /** Stop serving a worker everywhere (its versions stay stored). Admin. */

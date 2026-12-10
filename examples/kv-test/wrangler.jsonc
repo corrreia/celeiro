@@ -1,0 +1,11 @@
+// celeiro deploy -c examples/kv-test --host kv-test.localhost
+{
+  "name": "kv-test",
+  "main": "worker.js",
+  "no_bundle": true,
+  "compatibility_date": "2026-12-01",
+  "kv_namespaces": [
+    { "binding": "KV", "id": "kv-test" },
+    { "binding": "OTHER", "id": "kv-test-other" }
+  ]
+}

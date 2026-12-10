@@ -100,7 +100,7 @@ set -a; . ./.env; set +a
 cargo run -- s3-check                 # verify the backend (incl. conditional writes)
 CELEIRO_WORKERD_BIN=./bin/workerd cargo run -- serve
 
-cargo run -- deploy examples/hello/worker.js --name hello --host hello.localhost
+cargo run -- deploy -c examples/hello --host hello.localhost
 curl -H 'Host: hello.localhost' localhost:8080
 ```
 
@@ -160,21 +160,60 @@ What a node needs:
 | `CELEIRO_DRAIN_SECONDS` | `5` | seconds `/readyz` answers 503 before a stop |
 | `CELEIRO_TRUSTED_PROXIES` | none | load balancers whose `x-forwarded-for` gives `cf-connecting-ip` (addresses or CIDRs, comma-separated); otherwise it is the TCP peer's address |
 
-## Bindings
+## Bindings, vars and secrets
+
+A worker is described by its `wrangler.jsonc`, the same file `wrangler` and
+workerd read, so one project runs on all three unchanged:
+
+```jsonc
+{
+  "name": "app",
+  "main": "src/index.js",
+  "no_bundle": true,                    // celeiro uploads main as one module
+  "compatibility_date": "2026-12-01",
+  "routes": [{ "pattern": "app.example.com", "custom_domain": true }],
+  "vars": { "MODE": "production", "LIMITS": { "max": 10 } },
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "photos" }],
+  "kv_namespaces": [{ "binding": "CACHE", "id": "sessions" }],
+  "d1_databases": [{ "binding": "DB", "database_name": "main", "database_id": "main" }],
+  "durable_objects": { "bindings": [
+    { "name": "ROOMS", "class_name": "ChatRoom" },
+    { "name": "USERS", "class_name": "User", "script_name": "accounts" }  // another worker's class
+  ] },
+  "queues": {
+    "producers": [{ "binding": "JOBS", "queue": "jobs" }],
+    "consumers": [{ "queue": "jobs", "max_batch_size": 10 }]
+  },
+  "triggers": { "crons": ["*/5 * * * *"] },
+  "ratelimits": [{ "name": "LIMITER", "namespace_id": "api", "simple": { "limit": 100, "period": 60 } }],
+  "workflows": [{ "binding": "SIGNUP", "name": "signup", "class_name": "SignupFlow" }]
+}
+```
 
 ```sh
-celeiro deploy worker.js --name app --host app.example.com \
-  --r2 FILES=photos \                 # R2 bucket
-  --kv CACHE=sessions \               # KV namespace
-  --do ROOMS=ChatRoom \               # Durable Object class exported by this worker
-  --do USERS=User@accounts \          # ...or by another worker
-  --d1 DB=main \                      # D1 database
-  --queue JOBS=jobs \                 # send to a queue
-  --consume jobs,max_batch_size=10 \  # receive it in queue()
-  --cron "*/5 * * * *" \              # scheduled(), UTC, Cloudflare's dialect
-  --ratelimit LIMITER=api:100/60 \    # 100 calls per key per 60 s (or 10 s)
-  --workflow SIGNUP=signup:SignupFlow # a Workflow, steps in this worker's class
+celeiro deploy                          # reads ./wrangler.jsonc
+celeiro deploy -c path/to/project --host app.internal --label owner=42
+printf %s "$TOKEN" | celeiro secret put API_TOKEN --name app
 ```
+
+Field by field, the config means what it means to workerd
+(`crates/celeiro-storage/src/wrangler.rs` says where celeiro differs): a KV
+namespace is its `id`, an R2 bucket its `bucket_name`, a D1 database its
+`database_id`, each falling back to the binding name. Settings for deploys to
+Cloudflare (`observability`, `account_id`, ...) are ignored with a warning;
+unknown fields are errors. Hosts come from `--host` and from `routes` entries
+that are custom domains or bare hostnames. Not supported yet: `assets`,
+`secrets_store_secrets`, `exports`, environments (`env`), wrangler.toml, and
+bundling: `main` is uploaded as one ES module, as with `"no_bundle": true`
+(celeiro warns when a config leaves it out).
+
+**Vars** are part of a version, as on Cloudflare: strings become text
+bindings, anything else JSON. **Secrets** belong to the worker, not a version:
+deploys and rollbacks keep them, `celeiro secret put` (or SYS) changes them
+without a deploy, and every node restarts the worker's generation with the new
+value. Their values are kept in the bucket at `secrets/<worker>/`, never in a
+manifest, and reach workerd through its environment, never its config file.
+Whoever can read the bucket can read them, as they can the code.
 
 Each is the real Cloudflare API. R2 buckets, KV namespaces, D1 databases and
 queues are shared by name across workers. Differences worth knowing:
@@ -201,14 +240,16 @@ queues are shared by name across workers. Differences worth knowing:
 - Rate limits and Workflows are called over JS RPC: compatibility date
   2024-04-03 or later.
 
-Conformance suites: `examples/r2-test` and `examples/kv-test` (see headers).
+Smoke tests of a cluster's R2 and KV (workerd's bindings, wired by celeiro):
+`examples/r2-test` and `examples/kv-test` (see headers).
 
 ## Commands
 
 | | |
 |---|---|
 | `celeiro serve` | run a node: router on `:8080`, ops on `:8081`, workerd; polls the bucket for deploys |
-| `celeiro deploy <script> --name N --host H... [bindings]` | upload a single ES module worker |
+| `celeiro deploy [script] [-c wrangler.jsonc] [--name N] [--host H...]` | upload a worker, its bindings and vars from its wrangler config |
+| `celeiro secret put\|delete\|list --name N` | a worker's secrets (value of `put` on stdin) |
 | `celeiro list [--label k=v]` / `celeiro delete <name>` | manage workers |
 | `celeiro drain` / `celeiro undrain` | on a node: stop or resume asking for traffic (`/readyz`) |
 | `celeiro s3-check` | conformance check of the store |
@@ -241,7 +282,7 @@ Cron, Workflows, rate limits, SYS, a dashboard Worker, health checks and
 Prometheus metrics, on
 S3-compatible stores or Azure Blob Storage.
 
-Not yet: multi-module bundles, wrangler config, secrets and vars, WebSockets
+Not yet: multi-module bundles, static assets, WebSockets
 through the router, TLS, Azure Entra ID (managed identity) auth, admission
 control (a burst on cold Durable Objects can overload the store).
 

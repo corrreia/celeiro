@@ -1,0 +1,8 @@
+// celeiro deploy -c examples/hello --host hello.localhost
+{
+  "name": "hello",
+  "main": "worker.js",
+  "no_bundle": true,
+  "compatibility_date": "2026-12-01",
+  "vars": { "GREETING": "from celeiro" }
+}

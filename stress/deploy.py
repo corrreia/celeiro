@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 
 cli = os.environ.get("CELEIRO_BIN", "celeiro")
@@ -27,8 +28,11 @@ if sys.argv[1] == "up":
         apps = apps[int(sys.argv[2]):int(sys.argv[3])]
     t0, bad = time.time(), 0
     for a in apps:
-        r = run("deploy", os.path.join(here, "app.js"), "--name", a["name"], "--host", a["host"],
-                "--label", "test=stress", "--label", f"profile={a['profile']}", *a["flags"])
+        with tempfile.NamedTemporaryFile("w", suffix=".json") as cfg:
+            json.dump(a["config"], cfg)
+            cfg.flush()
+            r = run("deploy", os.path.join(here, "app.js"), "--config", cfg.name, "--name", a["name"],
+                    "--host", a["host"], "--label", "test=stress", "--label", f"profile={a['profile']}")
         if r.returncode:
             bad += 1
             print(a["name"], "failed:", (r.stderr or r.stdout).strip().splitlines()[-1][:300], flush=True)
