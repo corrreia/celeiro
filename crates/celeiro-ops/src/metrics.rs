@@ -826,9 +826,8 @@ fn traces(m: &mut Exposition, n: &NodeReport, node: &Labels, user: &HashSet<&str
     let mut active: BTreeMap<String, f64> =
         [("false".to_string(), 0.0), ("true".to_string(), 0.0)].into();
     for g in &t.gauges {
-        match g.f.as_str() {
-            "do_active" => *active.entry(system(&g.l)).or_default() += g.v,
-            _ => {}
+        if g.f == "do_active" {
+            *active.entry(system(&g.l)).or_default() += g.v;
         }
     }
     for (sys, v) in active {

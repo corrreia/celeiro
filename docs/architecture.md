@@ -56,7 +56,6 @@ Queues, Cron and Workflows on top. So celeiro ships no storage code of its own.
 | Node heartbeats and request stats | `celeiro-router`, `celeiro-sys` | workerd has no metrics of this kind |
 | Counting workerd's traces (invocations, KV/R2/D1/queue calls) into metrics; storage per database, namespace and bucket | `celeiro-sys` | workerd exports spans (`tracing.otlp`) but keeps no counters |
 | Cluster settings: address, ports, key (generated into the bucket) | `celeiro-cli` | — |
-| Azure Blob Storage: an S3 endpoint on loopback answered with Azure's native, atomic calls | `celeiro-azure` | workerd's cluster speaks S3 and GCS only |
 | Packaging: Docker image, systemd unit | `Dockerfile`, `deploy/` | — |
 
 SYS is the one binding where celeiro writes the JS API, because Cloudflare has
@@ -94,8 +93,8 @@ Objects lived on one machine's disk, and there was no D1 or Queues backend.
 celeiro used to implement the R2 and KV protocols itself, translating to S3.
 Since workerd 1.20261203 those protocols are answered by workerd's own bundled
 Workers, which store everything in the cluster's bucket, so celeiro dropped
-its versions (about 2,500 lines). The S3 credentials are now given to
-workerd. User code still can't read them: no binding exposes the environment.
+its versions (about 2,500 lines). The bucket's credentials are now given to
+workerd, which reads the same variables as celeiro (`AWS_*` or `AZURE_*`). User code still can't read them: no binding exposes the environment.
 
 ## Is "everything in the bucket" the same as Cloudflare?
 

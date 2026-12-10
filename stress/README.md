@@ -38,7 +38,7 @@ app in ten with D1 or KV has a cron trigger.
 ```sh
 cd stress
 python3 plan.py 300 --domain celeiro.example.com
-export CELEIRO_S3_ENDPOINT=... CELEIRO_S3_BUCKET=... CELEIRO_S3_ACCESS_KEY_ID=... CELEIRO_S3_SECRET_ACCESS_KEY=...
+export CELEIRO_BUCKET=s3://... AWS_ENDPOINT_URL=... AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=...
 python3 deploy.py up 0 100                 # in stages, watching memory
 echo 100 > active                          # how many apps load.py drives
 python3 load.py --nodes 192.0.2.1:8080,192.0.2.2:8080 --duration 7200 > load.log &

@@ -95,10 +95,10 @@ low latency close to the nodes.
 ```sh
 ./scripts/fetch-workerd.sh            # pinned workerd into ./bin
 git submodule update --init --depth 1 # optional: its source, in third_party/workerd
-cp .env.example .env                  # point at your S3 (bucket must exist)
+cp .env.example .env                  # point at your bucket (it must exist)
 set -a; . ./.env; set +a
 
-cargo run -- s3-check                 # verify the backend (incl. conditional writes)
+cargo run -- bucket-check             # verify the bucket (incl. conditional writes)
 CELEIRO_WORKERD_BIN=./bin/workerd cargo run -- serve
 
 cargo run -- deploy -c examples/hello --host hello.localhost
@@ -116,11 +116,11 @@ On servers with systemd:
 docker build -t celeiro:dev . && cid=$(docker create celeiro:dev)
 mkdir -p dist && docker cp $cid:/usr/local/bin/celeiro dist/ && docker cp $cid:/usr/local/bin/workerd dist/ && docker rm $cid
 
-deploy/install-node.sh debian@node1 my-s3.env   # repeat per node; all identical
+deploy/install-node.sh debian@node1 my.env   # repeat per node; all identical
 ```
 
-`my-s3.env` holds the `CELEIRO_S3_*` variables (`.env.example` lists every
-variable). The unit (`deploy/celeiro.service`) runs as user `celeiro`,
+`my.env` holds `CELEIRO_BUCKET` and the bucket's credentials (`.env.example`
+lists every variable). The unit (`deploy/celeiro.service`) runs as user `celeiro`,
 listens on `:8080` and `:8081`, and is restarted by systemd (workerd dies
 with it).
 
@@ -253,7 +253,7 @@ Smoke tests of a cluster's R2 and KV (workerd's bindings, wired by celeiro):
 | `celeiro secret put\|delete\|list --name N` | a worker's secrets (value of `put` on stdin) |
 | `celeiro list [--label k=v]` / `celeiro delete <name>` | manage workers |
 | `celeiro drain` / `celeiro undrain` | on a node: stop or resume asking for traffic (`/readyz`) |
-| `celeiro s3-check` | conformance check of the store |
+| `celeiro bucket-check` | conformance check of the bucket |
 
 ## More
 
@@ -261,7 +261,6 @@ Smoke tests of a cluster's R2 and KV (workerd's bindings, wired by celeiro):
 - [Architecture](docs/architecture.md): what workerd does and what celeiro adds
 - [SYS](docs/sys.md): celeiro's API for system Workers (the dashboard)
 - [Metrics](docs/metrics.md): what `/metrics` exports, and its costs
-- [Azure Blob Storage](docs/azure.md): running on Azure instead of S3
 - [Names, hosts and labels](docs/naming.md): for platforms serving several users
 - `stress/`: a load test with hundreds of apps using every binding
 
@@ -270,10 +269,9 @@ Smoke tests of a cluster's R2 and KV (workerd's bindings, wired by celeiro):
 | `celeiro-cli` | the `celeiro` binary |
 | `celeiro-router` | public HTTP ingress: Host → workerd unix socket; request stats |
 | `celeiro-runtime` | renders workerd's config, runs/swaps workerd generations in its cluster |
-| `celeiro-storage` | S3 access, worker manifests, conformance checks |
+| `celeiro-storage` | bucket access (S3 or Azure Blob), worker manifests, conformance checks |
 | `celeiro-sys` | the SYS API, node heartbeats, the trace collector and the bucket inventory |
 | `celeiro-ops` | the ops port: `/livez`, `/readyz` and `/metrics` |
-| `celeiro-azure` | S3 endpoint on loopback backed by Azure Blob Storage |
 
 ## Status
 
@@ -281,10 +279,12 @@ Works: deploy / redeploy / rollback / delete with hot reload,
 multiple nodes, workerd crash restart, R2, KV, Durable Objects, D1, Queues,
 Cron, Workflows, rate limits, SYS, a dashboard Worker, health checks and
 Prometheus metrics, on
-S3-compatible stores or Azure Blob Storage.
+S3-compatible stores or Azure Blob Storage (an account key or AKS Workload
+Identity), both reached by workerd natively.
 
 Not yet: multi-module bundles, static assets, WebSockets
-through the router, TLS, Azure Entra ID (managed identity) auth, admission
+through the router, TLS, Azure VM managed identity (workerd takes only Workload
+Identity), admission
 control (a burst on cold Durable Objects can overload the store).
 
 ## License

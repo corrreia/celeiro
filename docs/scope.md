@@ -34,7 +34,6 @@ clustering of Durable Objects) is workerd's, used as is. See
 | Tenancy | Host ownership, names that can't inherit state, labels, quotas | No account model upstream |
 | Control plane | SYS API with grants, dashboard, auth | Cloudflare-side concept, not in workerd |
 | Operations | Per-Worker and per-resource metrics, storage inventory, drain | workerd exports spans, keeps no counters |
-| Azure Blob Storage | `celeiro-azure` S3 shim | Native since workerd 1.20261209 (`az://`); the shim is due for removal |
 | Packaging | Docker image, systemd, install scripts | Node supervision is left to the operator |
 
 ## Non-goals
@@ -71,7 +70,6 @@ where the bundled Workers' source is embedded, and the tests of `ids.rs` and
 | `crates/celeiro-sys/src/ids.rs` | How workerd derives a Durable Object's path in the bucket | workerd exposes per-object listing or storage usage |
 | `crates/celeiro-sys/src/inventory.rs` | Bucket layout under `workerd/` | Same as above |
 | `crates/celeiro-sys/src/telemetry.rs` | Span names and attributes (`kv_*`, `cloudflare.outcome`, ...) | workerd exports metrics, not only spans |
-| `crates/celeiro-azure` | workerd's S3 dialect for conditional writes | Met in 1.20261209: remove once `celeiro-storage` reads Azure itself |
 
 ## What to delete when upstream ships
 
@@ -81,7 +79,6 @@ where the bundled Workers' source is embedded, and the tests of `ids.rs` and
 | Config files with bindings work in cluster mode | Hand-written capnp for bindings in `config.rs`, and `wrangler.rs` if workerd's translation can be called per Worker |
 | Per-object storage stats | `ids.rs`, most of `inventory.rs` |
 | Metrics export | The counting half of `telemetry.rs` |
-| Azure Blob backend | `celeiro-azure` |
 | Hot reload of deploys | Reconsider generations in `celeiro-runtime` (keep only if per-Worker swaps still need them) |
 
 ## Next

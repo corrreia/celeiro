@@ -12,7 +12,6 @@ celeiro-storage = { path = "crates/celeiro-storage" }
 celeiro-runtime = { path = "crates/celeiro-runtime" }
 celeiro-router = { path = "crates/celeiro-router" }
 celeiro-sys = { path = "crates/celeiro-sys" }
-celeiro-azure = { path = "crates/celeiro-azure" }
 celeiro-ops = { path = "crates/celeiro-ops" }
 
 anyhow = "1"
@@ -23,7 +22,7 @@ futures = "0.3"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server", "client"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
-object_store = { version = "0.14", features = ["aws"] }
+object_store = { version = "0.14", features = ["aws", "azure"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }

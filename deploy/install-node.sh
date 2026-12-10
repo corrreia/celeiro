@@ -3,7 +3,7 @@
 #   deploy/install-node.sh <user@host> <env-file> [bin-dir]
 # bin-dir must contain `celeiro` and `workerd` built for the target's glibc
 # (e.g. extracted from the Docker image: see README). The env file holds the
-# CELEIRO_S3_* settings and is installed as /etc/celeiro/env (mode 600).
+# CELEIRO_BUCKET and its credentials and is installed as /etc/celeiro/env (mode 600).
 set -euo pipefail
 host=$1 envfile=$2 bindir=${3:-dist}
 here=$(cd "$(dirname "$0")" && pwd)
