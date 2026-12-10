@@ -59,7 +59,7 @@ pub struct Stats {
     pub health: AtomicU64,
 }
 
-/// Whether this node should get traffic, as `/healthz` and the heartbeat say it.
+/// Whether this node should get traffic, as `/readyz` and the heartbeat say it.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Health {

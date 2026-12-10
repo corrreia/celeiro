@@ -20,7 +20,7 @@ pub struct NodeReport {
     /// Seconds between heartbeats, so readers can judge staleness.
     pub interval_s: u64,
     pub generation: u64,
-    /// Whether the node should get traffic (what its `/healthz` says).
+    /// Whether the node should get traffic (what its `/readyz` says).
     #[serde(default)]
     pub health: Health,
     pub workers_loaded: u64,

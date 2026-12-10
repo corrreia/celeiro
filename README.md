@@ -125,12 +125,22 @@ with it).
 
 Each node also has an ops port, `:8081`, for load balancers and Prometheus:
 
-- `GET /healthz`: 200 while this node should get requests, 503 while it
+- `GET /readyz`: 200 while this node should get requests, 503 while it
   starts, while no workerd answers (crashed, lost its lease) and while it
   stops. On a stop signal it answers 503 for `CELEIRO_DRAIN_SECONDS` (5)
-  before stopping, so the load balancer moves away first.
+  before stopping, so the load balancer moves away first. For load
+  balancers and Kubernetes readiness probes.
+- `GET /livez`: 200 while the process answers. For liveness probes, never
+  `/readyz`: a node that drains, or whose workerd restarts for a second,
+  would be killed for it.
 - `GET /metrics`: the whole cluster, the same on every node
   ([docs/metrics.md](docs/metrics.md)). Scrape one address, not every node.
+
+To take a node out of service without stopping it (maintenance, a closer
+look), run `celeiro drain` on it, and `celeiro undrain` to bring it back.
+Requests in flight finish; a restart undrains it. Both go through a unix
+socket in the data dir, so only the node's user and root can use them
+(`docker exec <node> celeiro drain` in a container).
 
 What a node needs:
 
@@ -146,8 +156,8 @@ What a node needs:
 | `CELEIRO_CLUSTER_PORT` | `7400` | first of the two cluster ports |
 | `CELEIRO_CLUSTER_KEY` | generated into the bucket at `cluster/key` | shared secret, ≥32 bytes |
 | `CELEIRO_CLUSTER_STOP_TIMEOUT` | `8` | seconds a stopping node gets to hand off its objects |
-| `CELEIRO_OPS_LISTEN` | `0.0.0.0:8081` | `/healthz` and `/metrics` |
-| `CELEIRO_DRAIN_SECONDS` | `5` | seconds `/healthz` answers 503 before a stop |
+| `CELEIRO_OPS_LISTEN` | `0.0.0.0:8081` | `/livez`, `/readyz` and `/metrics` |
+| `CELEIRO_DRAIN_SECONDS` | `5` | seconds `/readyz` answers 503 before a stop |
 
 ## Bindings
 
@@ -199,6 +209,7 @@ Conformance suites: `examples/r2-test` and `examples/kv-test` (see headers).
 | `celeiro serve` | run a node: router on `:8080`, ops on `:8081`, workerd; polls the bucket for deploys |
 | `celeiro deploy <script> --name N --host H... [bindings]` | upload a single ES module worker |
 | `celeiro list [--label k=v]` / `celeiro delete <name>` | manage workers |
+| `celeiro drain` / `celeiro undrain` | on a node: stop or resume asking for traffic (`/readyz`) |
 | `celeiro s3-check` | conformance check of the store |
 
 ## More
@@ -217,7 +228,7 @@ Conformance suites: `examples/r2-test` and `examples/kv-test` (see headers).
 | `celeiro-runtime` | renders workerd's config, runs/swaps workerd generations in its cluster |
 | `celeiro-storage` | S3 access, worker manifests, conformance checks |
 | `celeiro-sys` | the SYS API, node heartbeats, the trace collector and the bucket inventory |
-| `celeiro-ops` | the ops port: `/healthz` and `/metrics` |
+| `celeiro-ops` | the ops port: `/livez`, `/readyz` and `/metrics` |
 | `celeiro-azure` | S3 endpoint on loopback backed by Azure Blob Storage |
 
 ## Status

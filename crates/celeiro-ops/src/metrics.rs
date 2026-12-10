@@ -475,7 +475,7 @@ fn node_health(m: &mut Exposition, n: &NodeReport, node: &Labels) {
     m.add(
         "celeiro_node_serving",
         "gauge",
-        "1 if the node asks for traffic (its /healthz answers 200).",
+        "1 if the node asks for traffic (its /readyz answers 200).",
         node,
         f(n.health.serving()),
     );

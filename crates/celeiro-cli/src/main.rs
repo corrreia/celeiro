@@ -33,11 +33,11 @@ enum Cmd {
         s3: S3Args,
         #[arg(long, env = "CELEIRO_LISTEN", default_value = "0.0.0.0:8080")]
         listen: SocketAddr,
-        /// /healthz (this node) and /metrics (the whole cluster), for load
+        /// /livez and /readyz (this node), /metrics (the whole cluster), for load
         /// balancers and Prometheus. Keep it off the public internet.
         #[arg(long, env = "CELEIRO_OPS_LISTEN", default_value = "0.0.0.0:8081")]
         ops_listen: SocketAddr,
-        /// Seconds between a stop signal and the stop itself, while /healthz
+        /// Seconds between a stop signal and the stop itself, while /readyz
         /// answers 503 so load balancers stop sending requests. 0 to skip.
         #[arg(long, env = "CELEIRO_DRAIN_SECONDS", default_value_t = 5)]
         drain_seconds: u64,
@@ -118,6 +118,18 @@ enum Cmd {
         /// Only create: fail if a worker of this name exists or ever existed.
         #[arg(long)]
         new: bool,
+    },
+    /// On a node: stop asking for traffic (/readyz answers 503) until
+    /// `celeiro undrain` or a restart. Requests in flight finish.
+    Drain {
+        /// The running node's data dir.
+        #[arg(long, env = "CELEIRO_DATA_DIR", default_value = ".celeiro")]
+        data_dir: PathBuf,
+    },
+    /// On a node: ask for traffic again after `celeiro drain`.
+    Undrain {
+        #[arg(long, env = "CELEIRO_DATA_DIR", default_value = ".celeiro")]
+        data_dir: PathBuf,
     },
     /// List deployed workers.
     List {
@@ -284,6 +296,7 @@ async fn main() -> Result<()> {
             let sys_read_socket = data_dir.join("sys-read.sock");
             let sys_admin_socket = data_dir.join("sys-admin.sock");
             let telemetry_socket = telemetry.then(|| data_dir.join("telemetry.sock"));
+            let control_socket = data_dir.join("ops.sock");
             let collector = Arc::new(celeiro_sys::Telemetry::default());
             let cfg = RuntimeConfig {
                 workerd_bin,
@@ -304,7 +317,7 @@ async fn main() -> Result<()> {
                     draining.start();
                     stats.set_health(celeiro_router::Health::Draining);
                     if drain_seconds > 0 {
-                        tracing::info!(seconds = drain_seconds, "draining: /healthz answers 503");
+                        tracing::info!(seconds = drain_seconds, "draining: /readyz answers 503");
                         tokio::select! {
                             _ = tokio::time::sleep(Duration::from_secs(drain_seconds)) => {}
                             _ = shutdown_signal() => tracing::info!("second signal: not waiting"),
@@ -317,7 +330,8 @@ async fn main() -> Result<()> {
             tokio::select! {
                 r = celeiro_runtime::run(cfg, store.clone(), routes.clone(), stats.clone(), ready_tx, shutdown) => r,
                 r = celeiro_router::serve(listen, routes, node_name.clone(), stats.clone(), ready_rx.clone()) => r,
-                r = celeiro_ops::watch_health(stats.clone(), draining, ready_rx) => r,
+                r = celeiro_ops::watch_health(stats.clone(), draining.clone(), ready_rx.clone()) => r,
+                r = celeiro_ops::serve_control(&control_socket, stats.clone(), draining, ready_rx, node_name.clone()) => r,
                 r = celeiro_ops::serve(ops_listen, store.clone(), stats.clone(), node_name.clone()) => r,
                 r = celeiro_sys::serve(&sys_read_socket, store.clone(), false) => r,
                 r = celeiro_sys::serve(&sys_admin_socket, store.clone(), true) => r,
@@ -457,6 +471,8 @@ async fn main() -> Result<()> {
             println!("deleted {name}");
             Ok(())
         }
+        Cmd::Drain { data_dir } => control(&data_dir, "/drain").await,
+        Cmd::Undrain { data_dir } => control(&data_dir, "/undrain").await,
         Cmd::S3Check { s3 } => {
             let results = celeiro_storage::run_conformance(&Store::connect(&s3.resolve().await?)?).await?;
             let mut failed = 0;
@@ -481,6 +497,28 @@ async fn main() -> Result<()> {
 }
 
 /// SIGINT or SIGTERM (what `docker stop` and systemd send).
+/// Asks the node running from `data_dir` to drain or undrain, through its
+/// control socket, and prints what its /readyz now says.
+async fn control(data_dir: &std::path::Path, path: &str) -> Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let socket = data_dir.join("ops.sock");
+    let mut s = tokio::net::UnixStream::connect(&socket).await.with_context(|| {
+        format!("no node is running from {} (is CELEIRO_DATA_DIR set as for `celeiro serve`?)", data_dir.display())
+    })?;
+    s.write_all(format!("POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes())
+        .await?;
+    let mut raw = String::new();
+    s.read_to_string(&mut raw).await?;
+    let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+    anyhow::ensure!(
+        head.starts_with("HTTP/1.1 200") || head.starts_with("HTTP/1.1 503"),
+        "the node refused: {}",
+        head.lines().next().unwrap_or("")
+    );
+    print!("{body}");
+    Ok(())
+}
+
 async fn shutdown_signal() {
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .expect("SIGTERM handler");
