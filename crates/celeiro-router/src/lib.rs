@@ -1,12 +1,17 @@
 //! Public HTTP ingress. Every node runs this and accepts any request: the
 //! Host header picks a worker, and the request is proxied to the local
 //! workerd socket serving it.
+//!
+//! The client's address reaches the worker as `cf-connecting-ip`, as on
+//! Cloudflare. It is the TCP peer's, unless the peer is one of the operator's
+//! trusted proxies ([`TrustedProxies`]): then it is the last address in
+//! `x-forwarded-for` that no trusted proxy added.
 
 pub mod stats;
 pub use stats::{Health, LATENCY_BUCKETS_MS, Stats, WorkerStats};
 
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -83,11 +88,101 @@ fn normalize_host(host: &str) -> String {
 /// Header telling the worker which node served the request.
 pub const NODE_HEADER: &str = "cf-celeiro-node";
 
+/// The load balancers and proxies in front of the nodes, whose
+/// `x-forwarded-for` is believed. Empty by default: then a client can't
+/// choose its own `cf-connecting-ip`.
+#[derive(Debug, Clone, Default)]
+pub struct TrustedProxies(Vec<(IpAddr, u8)>);
+
+impl TrustedProxies {
+    /// Parses a comma-separated list of addresses and CIDR ranges, e.g.
+    /// `10.0.0.0/8,192.168.1.10,fd00::/8`.
+    pub fn parse(s: &str) -> Result<Self> {
+        let mut out = Vec::new();
+        for part in s.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            let (ip, bits) = match part.split_once('/') {
+                Some((ip, bits)) => (ip, Some(bits)),
+                None => (part, None),
+            };
+            let ip: IpAddr = ip
+                .parse()
+                .map_err(|_| anyhow::anyhow!("invalid trusted proxy {part:?}"))?;
+            let max = if ip.is_ipv4() { 32 } else { 128 };
+            let bits = match bits {
+                Some(b) => b
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|b| *b <= max)
+                    .ok_or_else(|| anyhow::anyhow!("invalid prefix length in {part:?}"))?,
+                None => max,
+            };
+            out.push((ip, bits));
+        }
+        Ok(Self(out))
+    }
+
+    fn contains(&self, ip: IpAddr) -> bool {
+        let ip = canonical(ip);
+        self.0.iter().any(|(net, bits)| match (canonical(*net), ip) {
+            (IpAddr::V4(n), IpAddr::V4(a)) => prefix(&n.octets(), &a.octets(), *bits),
+            (IpAddr::V6(n), IpAddr::V6(a)) => prefix(&n.octets(), &a.octets(), *bits),
+            _ => false,
+        })
+    }
+
+    /// The client's address for a request from `peer` with these
+    /// `x-forwarded-for` values.
+    fn client(&self, peer: IpAddr, forwarded: &[&str]) -> IpAddr {
+        if !self.contains(peer) {
+            return peer;
+        }
+        let hops = forwarded
+            .iter()
+            .flat_map(|v| v.split(','))
+            .map(str::trim)
+            .collect::<Vec<_>>();
+        let mut client = peer;
+        for hop in hops.iter().rev() {
+            match hop.parse::<IpAddr>() {
+                Ok(ip) => {
+                    client = ip;
+                    if !self.contains(ip) {
+                        break;
+                    }
+                }
+                // Garbage a client wrote: stop at the last good address.
+                Err(_) => break,
+            }
+        }
+        client
+    }
+}
+
+/// An IPv4-mapped IPv6 address as IPv4, as dual-stack sockets report them.
+fn canonical(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
+        v4 => v4,
+    }
+}
+
+fn prefix(net: &[u8], addr: &[u8], bits: u8) -> bool {
+    let (whole, rest) = ((bits / 8) as usize, bits % 8);
+    if net[..whole] != addr[..whole] {
+        return false;
+    }
+    rest == 0 || {
+        let mask = 0xffu8 << (8 - rest);
+        net[whole] & mask == addr[whole] & mask
+    }
+}
+
 pub async fn serve(
     addr: SocketAddr,
     routes: SharedRoutes,
     node: String,
     stats: Arc<Stats>,
+    trusted: Arc<TrustedProxies>,
     mut ready: tokio::sync::watch::Receiver<bool>,
 ) -> Result<()> {
     let node = HeaderValue::from_str(&node).unwrap_or(HeaderValue::from_static("unknown"));
@@ -102,9 +197,10 @@ pub async fn serve(
         let routes = routes.clone();
         let node = node.clone();
         let stats = stats.clone();
+        let trusted = trusted.clone();
         tokio::spawn(async move {
             let svc = service_fn(move |req| {
-                handle(req, routes.clone(), peer, node.clone(), stats.clone())
+                handle(req, routes.clone(), peer, node.clone(), stats.clone(), trusted.clone())
             });
             let conn = hyper::server::conn::http1::Builder::new()
                 .serve_connection(TokioIo::new(stream), svc);
@@ -121,6 +217,7 @@ async fn handle(
     peer: SocketAddr,
     node: HeaderValue,
     stats: Arc<Stats>,
+    trusted: Arc<TrustedProxies>,
 ) -> Result<Response<Body>, hyper::Error> {
     let started = Instant::now();
     let host = req
@@ -141,7 +238,14 @@ async fn handle(
         ));
     };
 
-    if let Ok(ip) = HeaderValue::from_str(&peer.ip().to_string()) {
+    let forwarded: Vec<&str> = req
+        .headers()
+        .get_all("x-forwarded-for")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .collect();
+    let client = trusted.client(peer.ip(), &forwarded);
+    if let Ok(ip) = HeaderValue::from_str(&canonical(client).to_string()) {
         req.headers_mut().insert("cf-connecting-ip", ip);
     }
     req.headers_mut().insert(NODE_HEADER, node);
@@ -196,6 +300,24 @@ mod tests {
         assert_eq!(normalize_host("Hello.Localhost:8080"), "hello.localhost");
         assert_eq!(normalize_host("example.com"), "example.com");
         assert_eq!(normalize_host("[::1]:80"), "[::1]");
+    }
+
+    #[test]
+    fn client_address_behind_trusted_proxies() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let none = TrustedProxies::default();
+        assert_eq!(none.client(ip("10.0.0.5"), &["6.6.6.6"]), ip("10.0.0.5"), "untrusted peer");
+        let t = TrustedProxies::parse("10.0.0.0/8, 192.168.1.10").unwrap();
+        assert_eq!(t.client(ip("10.1.2.3"), &["1.2.3.4"]), ip("1.2.3.4"));
+        // A client's own header comes first; the proxy appends the real peer.
+        assert_eq!(t.client(ip("10.1.2.3"), &["6.6.6.6, 1.2.3.4"]), ip("1.2.3.4"));
+        assert_eq!(t.client(ip("10.1.2.3"), &["1.2.3.4", "192.168.1.10"]), ip("1.2.3.4"));
+        assert_eq!(t.client(ip("10.1.2.3"), &[]), ip("10.1.2.3"));
+        assert_eq!(t.client(ip("10.1.2.3"), &["nonsense"]), ip("10.1.2.3"));
+        assert_eq!(t.client(ip("::ffff:10.1.2.3"), &["1.2.3.4"]), ip("1.2.3.4"));
+        assert_eq!(t.client(ip("11.0.0.1"), &["1.2.3.4"]), ip("11.0.0.1"));
+        assert!(TrustedProxies::parse("10.0.0.0/33").is_err());
+        assert!(TrustedProxies::parse("fd00::/8").unwrap().contains(ip("fd12::1")));
     }
 
     #[test]

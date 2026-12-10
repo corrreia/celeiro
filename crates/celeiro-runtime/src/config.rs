@@ -11,6 +11,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use anyhow::{Result, bail};
+use celeiro_storage::workerd::{bundled_unique_key, class_unique_key, workflow_namespace_key};
 use celeiro_storage::{SysAccess, WorkerManifest, WorkflowBinding};
 use serde_json::json;
 
@@ -76,11 +77,6 @@ fn with_props(service: &str, props: serde_json::Value) -> String {
     )
 }
 
-/// Where a Workflow's instances live, cluster-wide: workerd's key for them.
-pub fn workflow_namespace_key(workflow: &str) -> String {
-    format!("miniflare-workflows-{workflow}")
-}
-
 fn workflows_engine(worker: &str) -> String {
     format!("{WORKFLOWS}:{worker}")
 }
@@ -100,12 +96,6 @@ fn owned<'a>(m: &'a WorkerManifest, owner: &BTreeMap<&str, &str>) -> Vec<&'a Wor
         .iter()
         .filter(|wf| owner.get(wf.name.as_str()) == Some(&m.name.as_str()))
         .collect()
-}
-
-/// Durable Object namespace key of a user class. Bundled Workers use
-/// `celeiro.<x>`, which no worker name can produce.
-fn unique_key(worker: &str, class: &str) -> String {
-    format!("{worker}-{class}")
 }
 
 pub fn render(workers: &[LocalWorker<'_>], paths: RenderPaths<'_>) -> Result<String> {
@@ -407,7 +397,7 @@ pub fn render(workers: &[LocalWorker<'_>], paths: RenderPaths<'_>) -> Result<Str
                         format!(
                             "(className = {}, uniqueKey = {}, enableSql = true)",
                             q(c),
-                            q(&unique_key(&m.name, c))
+                            q(&class_unique_key(&m.name, c))
                         )
                     })
                     .collect();
@@ -511,7 +501,7 @@ fn bundled(
         Some(c) => format!(
             "  durableObjectNamespaces = [(className = {}, uniqueKey = {}, enableSql = true)],\n  durableObjectStorage = (localDisk = {}),\n",
             q(c),
-            q(&format!("celeiro.{module}")),
+            q(&bundled_unique_key(module)),
             q(DO_STORAGE)
         ),
         None => String::new(),

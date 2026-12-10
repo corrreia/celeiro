@@ -56,11 +56,15 @@ this before advertising multi-tenancy to strangers.
 
 ## Couplings to workerd internals
 
-Pinned to one workerd release. Re-check each row on every bump.
+Pinned to one workerd release. Re-check each row on every bump:
+`scripts/check-workerd.sh` looks for each name below in the pinned binary,
+where the bundled Workers' source is embedded, and the tests of `ids.rs` and
+`inventory.rs` cover the bucket layout.
 
 | Where | Depends on | Exit when |
 |---|---|---|
 | `crates/celeiro-runtime/src/config.rs` | Bundled Worker paths, props and DO class names (`KVNamespace`, `D1Database`, `QueueShard`, `Schedule`) | Upstream wires bindings from config (`wrangler.json` / `worker.config.json`) in cluster mode; render that instead of capnp |
+| `crates/celeiro-storage/src/workerd.rs` | Names both sides compute: `queues.js` shard names (`<queue>#<n>`, 1024 shards), the Workflows namespace key (`miniflare-workflows-<name>`) | Same as `ids.rs` |
 | `crates/celeiro-sys/src/ids.rs` | How workerd derives a Durable Object's path in the bucket | workerd exposes per-object listing or storage usage |
 | `crates/celeiro-sys/src/inventory.rs` | Bucket layout under `workerd/` | Same as above |
 | `crates/celeiro-sys/src/telemetry.rs` | Span names and attributes (`kv_*`, `cloudflare.outcome`, ...) | workerd exports metrics, not only spans |

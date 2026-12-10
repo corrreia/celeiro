@@ -49,6 +49,10 @@ enum Cmd {
         /// How often to check S3 for deploys, in seconds.
         #[arg(long, env = "CELEIRO_POLL_INTERVAL", default_value_t = 2)]
         poll_interval: u64,
+        /// Load balancers and proxies whose `x-forwarded-for` is believed for
+        /// `cf-connecting-ip`, as addresses or CIDR ranges, comma-separated.
+        #[arg(long, env = "CELEIRO_TRUSTED_PROXIES", default_value = "", value_parser = celeiro_router::TrustedProxies::parse)]
+        trusted_proxies: celeiro_router::TrustedProxies,
         /// Name of this node, passed to workers as `cf-celeiro-node`. Defaults to the hostname.
         #[arg(long, env = "CELEIRO_NODE_NAME")]
         node_name: Option<String>,
@@ -264,6 +268,7 @@ async fn main() -> Result<()> {
             data_dir,
             workerd_bin,
             poll_interval,
+            trusted_proxies,
             node_name,
             heartbeat_interval,
             telemetry,
@@ -329,7 +334,7 @@ async fn main() -> Result<()> {
             let (ready_tx, ready_rx) = tokio::sync::watch::channel(false);
             tokio::select! {
                 r = celeiro_runtime::run(cfg, store.clone(), routes.clone(), stats.clone(), ready_tx, shutdown) => r,
-                r = celeiro_router::serve(listen, routes, node_name.clone(), stats.clone(), ready_rx.clone()) => r,
+                r = celeiro_router::serve(listen, routes, node_name.clone(), stats.clone(), Arc::new(trusted_proxies), ready_rx.clone()) => r,
                 r = celeiro_ops::watch_health(stats.clone(), draining.clone(), ready_rx.clone()) => r,
                 r = celeiro_ops::serve_control(&control_socket, stats.clone(), draining, ready_rx, node_name.clone()) => r,
                 r = celeiro_ops::serve(ops_listen, store.clone(), stats.clone(), node_name.clone()) => r,

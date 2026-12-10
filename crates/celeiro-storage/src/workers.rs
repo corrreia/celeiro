@@ -717,7 +717,6 @@ impl Store {
     /// claimed, to release if the deploy then fails.
     async fn claim_hosts(&self, worker: &str, hosts: &[String]) -> Result<Vec<String>> {
         let mut newly = Vec::new();
-        let mut live: Option<Vec<WorkerManifest>> = None;
         let result = async {
             for host in hosts {
                 let key = format!("hosts/{host}");
@@ -725,8 +724,6 @@ impl Store {
                     worker: worker.to_string(),
                     claimed_ms: now_ms(),
                 })?;
-                // Workers deployed before claims existed hold hosts without
-                // one: check them before the first claim of a host.
                 if let Some((raw, etag)) = self.get_with_etag(&key).await? {
                     let held: HostClaim = serde_json::from_slice(&raw)
                         .with_context(|| format!("reading {key}"))?;
@@ -749,16 +746,6 @@ impl Store {
                         }
                     }
                     continue;
-                }
-                if live.is_none() {
-                    live = Some(self.list_workers().await?);
-                }
-                if let Some(other) = live
-                    .iter()
-                    .flatten()
-                    .find(|m| m.name != worker && m.hosts.contains(host))
-                {
-                    bail!(Conflict(format!("host {host} belongs to worker {}", other.name)));
                 }
                 match self.put_if_absent(&key, claim.into()).await? {
                     crate::CondPut::Written { .. } => newly.push(host.clone()),

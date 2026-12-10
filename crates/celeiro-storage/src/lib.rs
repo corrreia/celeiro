@@ -1,7 +1,9 @@
-//! S3 access for celeiro. S3 is the source of truth for everything a node
-//! needs: worker code, manifests, and (later) binding data and leases.
+//! S3 access for celeiro: worker code, manifests, host claims and node
+//! heartbeats. The bindings' data and the cluster's leases are workerd's,
+//! under `workerd/` in the same bucket; celeiro never writes there.
 
 mod conformance;
+pub mod workerd;
 mod workers;
 
 pub use conformance::{CheckResult, run_conformance};

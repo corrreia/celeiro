@@ -12,7 +12,7 @@
 //!
 //! Families:
 //!   cluster    celeiro_resources, celeiro_resource_storage_bytes (what is deployed)
-//!   nodes      celeiro_node_*, celeiro_process_*, celeiro_machine_*
+//!   nodes      celeiro_node_*, celeiro_process_*
 //!   requests   celeiro_requests_total, celeiro_request_duration_seconds (the router)
 //!   workerd    celeiro_invocations_*, celeiro_kv_operations_*, celeiro_r2_*,
 //!              celeiro_d1_*, celeiro_queue_*, celeiro_cron_runs_*, celeiro_do_*,
@@ -576,50 +576,6 @@ fn node_health(m: &mut Exposition, n: &NodeReport, node: &Labels) {
         "Running workerd processes (two while a generation swaps).",
         node,
         p.workerd_processes as f64,
-    );
-    m.add(
-        "celeiro_machine_cpus",
-        "gauge",
-        "CPUs of the node's machine.",
-        node,
-        p.machine_cpus as f64,
-    );
-    let mc = "celeiro_machine_cpu_seconds_total";
-    m.add(
-        mc,
-        "counter",
-        "The machine's CPU time, all cores.",
-        &with(node, &[("mode", "busy")]),
-        p.machine_cpu_busy_s,
-    );
-    m.add(
-        mc,
-        "counter",
-        "The machine's CPU time, all cores.",
-        &with(node, &[("mode", "idle")]),
-        p.machine_cpu_idle_s,
-    );
-    let mem = "celeiro_machine_memory_bytes";
-    m.add(
-        mem,
-        "gauge",
-        "The machine's memory.",
-        &with(node, &[("kind", "total")]),
-        p.machine_memory_total_bytes as f64,
-    );
-    m.add(
-        mem,
-        "gauge",
-        "The machine's memory.",
-        &with(node, &[("kind", "available")]),
-        p.machine_memory_available_bytes as f64,
-    );
-    m.add(
-        "celeiro_machine_load1",
-        "gauge",
-        "The machine's one-minute load average.",
-        node,
-        p.machine_load1,
     );
 }
 
