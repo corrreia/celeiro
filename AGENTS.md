@@ -1,0 +1,67 @@
+# AGENTS.md
+
+celeiro runs many Workers, owned by many people, on one workerd cluster: a
+self-hosted "Workers for Platforms". workerd's cluster mode runs one
+application per cluster; celeiro renders one workerd config from many
+deployed Workers and swaps it with no downtime. Rust, in `crates/`.
+
+## The rule: workerd first
+
+Everything workerd does (the runtime, bindings, storage, clustering of
+Durable Objects, reading `wrangler.jsonc`, bundling) celeiro does through
+workerd, the way workerd does it. celeiro adds only what workerd lacks: many
+Workers per cluster, host routing, the SYS API, metrics, the dashboard.
+
+- Before choosing a name, storage key, path or the meaning of a config
+  field, find workerd's and use it exactly. Data must sit where plain
+  workerd would look for it. Read the source at the pinned tag
+  (`v` + `WORKERD_VERSION` in `scripts/fetch-workerd.sh`):
+  `git clone --depth 1 --branch v<WORKERD_VERSION> https://github.com/cloudflare/workerd`.
+  The wrangler reader is `src/workerd/server/cli/wrangler.rs`.
+- Never re-implement a Cloudflare binding; wire workerd's bundled Workers.
+- Every dependency on workerd internals is listed in
+  [docs/scope.md](docs/scope.md#couplings-to-workerd-internals). Add yours
+  there.
+- workerd's website docs lag the pinned source; trust the source.
+
+The full rule, goals and non-goals: [docs/scope.md](docs/scope.md).
+
+## Layout
+
+| Path | What |
+|---|---|
+| `crates/celeiro-cli` | the `celeiro` binary; `deploy` builds, bundles and uploads a project |
+| `crates/celeiro-runtime` | renders workerd's config (`config.rs`), runs and swaps generations |
+| `crates/celeiro-storage` | bucket access, Worker manifests (`workers.rs`), `wrangler.jsonc` reader (`wrangler.rs`), names shared with workerd (`workerd.rs`) |
+| `crates/celeiro-router` | Host → Worker ingress, WebSockets included |
+| `crates/celeiro-sys` | SYS API, node heartbeats, traces, bucket inventory |
+| `crates/celeiro-ops` | `/livez`, `/readyz`, `/metrics` |
+| `system/dash` | the dashboard Worker |
+| `examples/` | small Workers to deploy |
+
+## Working on it
+
+```sh
+./scripts/fetch-workerd.sh               # pinned workerd into ./bin
+cargo test && cargo clippy --all-targets # both must be clean
+```
+
+After bumping `WORKERD_VERSION`, run `./scripts/check-workerd.sh`.
+Running a cluster locally: the README's Quick start and
+[docs/running.md](docs/running.md).
+
+The repository is public: no credentials, private addresses or hostnames in
+commits.
+
+## Docs
+
+| File | What |
+|---|---|
+| [docs/scope.md](docs/scope.md) | the rule, goals, workerd couplings, status, next |
+| [docs/architecture.md](docs/architecture.md) | who does what, crates |
+| [docs/cluster.md](docs/cluster.md) | nodes, Durable Objects, generations, leases |
+| [docs/bindings.md](docs/bindings.md) | what a `wrangler.jsonc` can use, and how deploy builds it |
+| [docs/sys.md](docs/sys.md) | the SYS API |
+| [docs/metrics.md](docs/metrics.md) | every `/metrics` series |
+| [docs/naming.md](docs/naming.md) | the shared namespace: Worker names, hosts, labels |
+| [docs/running.md](docs/running.md) | running nodes |

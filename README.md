@@ -74,7 +74,6 @@ More: [The store must be fast](docs/cluster.md#the-store-must-be-fast).
 
 ```sh
 ./scripts/fetch-workerd.sh            # pinned workerd into ./bin
-git submodule update --init --depth 1 # optional: its source, in third_party/workerd
 cp .env.example .env                  # point at your bucket (it must exist)
 set -a; . ./.env; set +a
 

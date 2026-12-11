@@ -23,6 +23,10 @@ clustering of Durable Objects) is workerd's, used as is. See
    below, with what replaces it upstream.
 4. **Contribute what is generic.** A feature any workerd user would want goes
    upstream as a PR, not into celeiro.
+5. **Same names, same data.** Where celeiro names or stores something workerd
+   also names (Durable Object keys, store paths, what a wrangler field means,
+   how `main` is bundled), it uses workerd's choice exactly, so moving a
+   Worker to plain workerd moves its data with it.
 
 ## Goals (celeiro's own work)
 
@@ -56,8 +60,8 @@ this before advertising multi-tenancy to strangers.
 ## Couplings to workerd internals
 
 Pinned to one workerd release. Re-check each row on every bump:
-The pinned workerd's source is the `third_party/workerd` submodule, at the
-same tag as `scripts/fetch-workerd.sh`; bump both together.
+Read workerd's source at the pinned tag (`v` + `WORKERD_VERSION` in
+`scripts/fetch-workerd.sh`), not its website, which lags.
 `scripts/check-workerd.sh` looks for each name below in the pinned binary,
 where the bundled Workers' source is embedded, and the tests of `ids.rs` and
 `inventory.rs` cover the bucket layout.
