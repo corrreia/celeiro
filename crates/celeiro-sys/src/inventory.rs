@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use bytes::Bytes;
 use celeiro_storage::workerd::{
-    QUEUE_SHARDS, bundled_unique_key, class_unique_key, queue_shard_name, workflow_namespace_key,
+    CRON_CLASS, D1_CLASS, KV_CLASS, QUEUE_SHARDS, QUEUES_CLASS, class_unique_key, queue_shard_name, workflow_namespace_key,
 };
 use celeiro_storage::{CondPut, Store, WorkerManifest};
 use serde::Serialize;
@@ -241,28 +241,28 @@ pub fn scan(workers: &[WorkerManifest], keys: &[(String, u64)]) -> Inventory {
             .collect()
     };
     let (d1_key, kv_key, queues_key) = (
-        bundled_unique_key("d1"),
-        bundled_unique_key("kv"),
-        bundled_unique_key("queues"),
+        D1_CLASS,
+        KV_CLASS,
+        QUEUES_CLASS,
     );
     let mut namespaces: HashMap<String, Namespace> = HashMap::new();
     namespaces.insert(
-        namespace_hash(&d1_key),
+        namespace_hash(d1_key),
         Namespace {
-            names: Some(by_name(&d1_key, &d1)),
+            names: Some(by_name(d1_key, &d1)),
             owner: None,
             kind: Kind::D1,
         },
     );
     namespaces.insert(
-        namespace_hash(&kv_key),
+        namespace_hash(kv_key),
         Namespace {
-            names: Some(by_name(&kv_key, &kv)),
+            names: Some(by_name(kv_key, &kv)),
             owner: None,
             kind: Kind::Kv,
         },
     );
-    let queues_key_ref = queues_key.as_str();
+    let queues_key_ref = queues_key;
     let shards: HashMap<String, String> = queues
         .iter()
         .flat_map(|q| {
@@ -275,7 +275,7 @@ pub fn scan(workers: &[WorkerManifest], keys: &[(String, u64)]) -> Inventory {
         })
         .collect();
     namespaces.insert(
-        namespace_hash(&queues_key),
+        namespace_hash(queues_key),
         Namespace {
             names: Some(shards),
             owner: None,
@@ -283,7 +283,7 @@ pub fn scan(workers: &[WorkerManifest], keys: &[(String, u64)]) -> Inventory {
         },
     );
     namespaces.insert(
-        namespace_hash(&bundled_unique_key("cron")),
+        namespace_hash(CRON_CLASS),
         Namespace {
             names: None,
             owner: None,
@@ -388,7 +388,7 @@ pub fn scan(workers: &[WorkerManifest], keys: &[(String, u64)]) -> Inventory {
         scanned_ms: now_ms(),
         took_ms: 0,
         areas,
-        d1: named(Kind::D1, &d1, &|n| vec![object_id(&d1_key, n)]),
+        d1: named(Kind::D1, &d1, &|n| vec![object_id(d1_key, n)]),
         kv: named(Kind::Kv, &kv, &none),
         queues: named(Kind::Queues, &queues, &none),
         r2: r2
@@ -480,12 +480,12 @@ mod tests {
         };
         let keys: Vec<(String, u64)> = vec![
             ("workers/demo/manifest.json".into(), 10),
-            (obj("celeiro.d1", "demo", "snapshot/a"), 100),
-            (obj("celeiro.d1", "demo", "log/b"), 20),
-            (obj("celeiro.d1", "gone", "snapshot/a"), 7),
-            (obj("celeiro.kv", "demo", "snapshot/a"), 30),
-            (obj("celeiro.queues", "jobs#3", "snapshot/a"), 5),
-            (obj("celeiro.queues", "jobs#9", "snapshot/a"), 6),
+            (obj("D1Database", "demo", "snapshot/a"), 100),
+            (obj("D1Database", "demo", "log/b"), 20),
+            (obj("D1Database", "gone", "snapshot/a"), 7),
+            (obj("KVNamespace", "demo", "snapshot/a"), 30),
+            (obj("QueueShard", "jobs#3", "snapshot/a"), 5),
+            (obj("QueueShard", "jobs#9", "snapshot/a"), 6),
             (obj("demo-Visits", "all", "snapshot/a"), 40),
             (obj("demo-Visits", "other", "snapshot/a"), 2),
             (obj("old-Thing", "x", "snapshot/a"), 9),
@@ -522,7 +522,7 @@ mod tests {
             }
         );
         assert_eq!(inv.d1[0].durable_objects, 1);
-        assert_eq!(inv.d1[0].ids, vec![object_id("celeiro.d1", "demo")]);
+        assert_eq!(inv.d1[0].ids, vec![object_id("D1Database", "demo")]);
         assert_eq!(inv.kv[0].usage.bytes, 30);
         assert_eq!(
             (inv.queues[0].durable_objects, inv.queues[0].usage.bytes),

@@ -6,12 +6,15 @@
 //! Everything here is a coupling to workerd internals, listed in
 //! `docs/scope.md`: re-check it on every workerd bump.
 
-/// The storage key (`uniqueKey`) of a bundled Worker's Durable Object class,
-/// e.g. `celeiro.kv`. No worker name contains a '.', so no user class can
-/// produce one.
-pub fn bundled_unique_key(module: &str) -> String {
-    format!("celeiro.{module}")
-}
+/// The Durable Object classes of workerd's bundled Workers. Their storage
+/// key (`uniqueKey`) is the class name, as workerd's wrangler reader sets it
+/// (`server/cli/wrangler.rs`), so their objects are where workerd itself
+/// would keep them. A user class's key is `<worker>-<class>`, which always
+/// has a '-', so none can be one of these.
+pub const D1_CLASS: &str = "D1Database";
+pub const KV_CLASS: &str = "KVNamespace";
+pub const QUEUES_CLASS: &str = "QueueShard";
+pub const CRON_CLASS: &str = "Schedule";
 
 /// The storage key of a Durable Object class `class` that `worker` exports.
 /// Class names have no '-', so the pair is recoverable.

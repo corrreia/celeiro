@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use anyhow::{Result, bail};
-use celeiro_storage::workerd::{bundled_unique_key, class_unique_key, workflow_namespace_key};
+use celeiro_storage::workerd::{CRON_CLASS, D1_CLASS, KV_CLASS, QUEUES_CLASS, class_unique_key, workflow_namespace_key};
 use celeiro_storage::{ModuleKind, SysAccess, WorkerManifest, WorkflowBinding, version_timestamp};
 use serde_json::json;
 
@@ -190,7 +190,7 @@ pub fn render(workers: &[LocalWorker<'_>], paths: RenderPaths<'_>) -> Result<Str
             KV,
             "kv",
             &[],
-            Some("KVNamespace"),
+            Some(KV_CLASS),
             &[
                 "(name = \"SHARD\", durableObjectNamespace = \"KVNamespace\")".into(),
                 format!("(name = \"BLOBS\", service = {})", q(&blobs)),
@@ -206,7 +206,7 @@ pub fn render(workers: &[LocalWorker<'_>], paths: RenderPaths<'_>) -> Result<Str
             D1,
             "d1",
             &[],
-            Some("D1Database"),
+            Some(D1_CLASS),
             &["(name = \"DATABASE\", durableObjectNamespace = \"D1Database\")".into()],
         )?;
     }
@@ -252,7 +252,7 @@ pub fn render(workers: &[LocalWorker<'_>], paths: RenderPaths<'_>) -> Result<Str
             QUEUES,
             "queues",
             &["service_binding_extra_handlers"],
-            Some("QueueShard"),
+            Some(QUEUES_CLASS),
             &bindings,
         )?;
     }
@@ -274,7 +274,7 @@ pub fn render(workers: &[LocalWorker<'_>], paths: RenderPaths<'_>) -> Result<Str
             CRON,
             "cron",
             &["service_binding_extra_handlers"],
-            Some("Schedule"),
+            Some(CRON_CLASS),
             &bindings,
         )?;
     }
@@ -605,7 +605,7 @@ fn bundled(
         Some(c) => format!(
             "  durableObjectNamespaces = [(className = {}, uniqueKey = {}, enableSql = true)],\n  durableObjectStorage = (localDisk = {}),\n",
             q(c),
-            q(&bundled_unique_key(module)),
+            q(c),
             q(DO_STORAGE)
         ),
         None => String::new(),
@@ -802,7 +802,7 @@ mod tests {
             r#"(name = "CONSUMERS", json = "{\"jobs\":{\"consumer\":\"app\",\"maxRetries\":5}}")"#,
             r#"(name = "CRONS", json = "{\"app\":[\"*/5 * * * *\"]}")"#,
             r#"bundled = "/workerd/d1.js""#,
-            r#"uniqueKey = "celeiro.queues""#,
+            r#"(className = "QueueShard", uniqueKey = "QueueShard""#,
             r#"(name = "GREETING", text = "hi \"there\"")"#,
             r#"(name = "LIMITS", json = "{\"max\":3}")"#,
         ] {
