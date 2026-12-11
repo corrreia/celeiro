@@ -90,7 +90,7 @@ Or with Docker: `docker compose up --build` (reads `.env`). On servers:
 A Worker is deployed from its own `wrangler.jsonc`, built and bundled as
 wrangler does, with Durable Objects, D1, KV, R2, Queues, cron, Workflows, rate
 limits, service bindings, Worker Loaders, static assets, vars and secrets. Not
-supported yet: `secrets_store_secrets`, `env`, `wrangler.toml`. See
+supported yet: `env`, `wrangler.toml`; probably never: `secrets_store_secrets`. See
 [Bindings, vars and secrets](docs/bindings.md).
 
 ## Commands
@@ -99,7 +99,7 @@ supported yet: `secrets_store_secrets`, `env`, `wrangler.toml`. See
 |---|---|
 | `celeiro serve` | run a node: router on `:8080`, ops on `:8081`, workerd; polls the bucket for deploys |
 | `celeiro deploy [script] [-c wrangler.jsonc] [--name N] [--host H...]` | upload a worker, its bindings and vars from its wrangler config |
-| `celeiro secret put\|delete\|list --name N` | a worker's secrets (value of `put` on stdin) |
+| `celeiro secret put\|delete\|list --name N` | a worker's secrets (value of `put` on stdin), sealed under `CELEIRO_KMS` ([running](docs/running.md#secrets)) |
 | `celeiro list [--label k=v]` / `celeiro delete <name>` | manage workers |
 | `celeiro drain` / `celeiro undrain` | on a node: stop or resume asking for traffic (`/readyz`) |
 | `celeiro bucket-check` | conformance check of the bucket |

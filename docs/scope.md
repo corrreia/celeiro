@@ -36,6 +36,7 @@ clustering of Durable Objects) is workerd's, used as is. See
 | Per-Worker lifecycle | Deploy, version, rollback, delete, with no downtime | `workerd deploy` refuses Workers with KV, R2, D1, Queues, crons or Workflows (yet) and is read only at startup, all instances in lockstep; celeiro writes those bindings into the node config instead |
 | Ingress | Host → Worker routing, TLS, WebSockets | workerd ignores `routes`; it is not an ingress |
 | Tenancy | Host ownership, names that can't inherit state, labels, quotas | No account model upstream |
+| Secrets at rest | Workers' secrets sealed in the bucket under a KMS key (`kms.rs`) | workerd keeps no secret: it reads them from its environment, which `workerd deploy` deployments may not read at all (`server/cluster/compose.rs`) |
 | Control plane | SYS API with grants, dashboard, auth | Cloudflare-side concept, not in workerd |
 | Operations | Per-Worker and per-resource metrics, storage inventory, drain | workerd exports spans, keeps no counters |
 | Packaging | Docker image, systemd, install scripts | Node supervision is left to the operator |
@@ -96,10 +97,13 @@ S3-compatible stores (keys, a keys file, EKS Pod Identity or an ECS task role),
 Google Cloud Storage (a service account key or the metadata server, so GKE
 Workload Identity) or Azure Blob Storage (an account key or AKS Workload
 Identity), all reached by workerd natively, with workerd's variables.
+Secrets sealed at rest under a KMS key (local, AWS KMS, Cloud KMS or Key
+Vault; the cloud ones tested only against local stand-ins of their APIs).
 
 Not yet: TLS, Azure VM managed identity (workerd takes only Workload
 Identity), admission
-control (a burst on cold Durable Objects can overload the store).
+control (a burst on cold Durable Objects can overload the store), changing
+`CELEIRO_KMS` once secrets are sealed.
 
 ## Next
 
@@ -107,10 +111,11 @@ Ordered by what makes celeiro a platform, not a runtime:
 
 1. ~~Secrets and vars per Worker.~~ Done: `vars` are text/JSON bindings,
    secrets are `fromEnvironment` bindings fed by each node, as workerd's own
-   reader does for the Secrets Store.
+   reader does for the Secrets Store, and sealed at rest under a KMS key.
 2. ~~Accept the same `wrangler.jsonc` workerd reads.~~ Done for the fields
    celeiro can serve (`crates/celeiro-storage/src/wrangler.rs`);
-   `secrets_store_secrets` and environments are refused.
+   `secrets_store_secrets` (one value per name across every owner) and
+   environments are refused.
 3. ~~Multi-module bundles (and bundling `main`, as wrangler and workerd do).~~
    Done, with `build.command`, `assets`, `services`, `worker_loaders`,
    `exports` and `version_metadata`.

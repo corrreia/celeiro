@@ -226,11 +226,18 @@ async fn start_generation(
     let sock_dir = dir.join("s");
     tokio::fs::create_dir_all(&sock_dir).await?;
 
-    // Secret values go to workerd's environment, never to disk.
+    // Secret values go to workerd's environment, never to disk. A worker
+    // whose secrets cannot be read or unsealed runs with them null (workerd's
+    // value for an unset variable) rather than keep every worker down.
     let mut secret_env = Vec::new();
     for w in workers.iter().filter(|w| w.secrets.is_some()) {
-        for (name, value) in store.secret_values(w).await? {
-            secret_env.push((config::secret_env(&w.name, &name), value));
+        match store.secret_values(w).await {
+            Ok(values) => {
+                for (name, value) in values {
+                    secret_env.push((config::secret_env(&w.name, &name), value));
+                }
+            }
+            Err(e) => tracing::error!(worker = %w.name, error = %format!("{e:#}"), "secrets unreadable; the worker runs with them null"),
         }
     }
 

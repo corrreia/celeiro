@@ -6,6 +6,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use celeiro_router::{RouteTable, SharedRoutes, Stats};
 use celeiro_runtime::{ClusterConfig, RuntimeConfig};
+use celeiro_storage::kms::KmsArgs;
 use celeiro_storage::wrangler::Wrangler;
 use celeiro_storage::{
     CondPut, DeployMode, Bucket, BucketArgs, Module, Store, SysAccess, Upload, WorkerManifest,
@@ -67,6 +68,8 @@ enum Cmd {
         telemetry: bool,
         #[command(flatten)]
         cluster: ClusterArgs,
+        #[command(flatten)]
+        kms: KmsArgs,
     },
     /// Upload a worker and make it live on every node. Its bindings, vars
     /// and compatibility settings come from its wrangler.jsonc, the file
@@ -152,6 +155,8 @@ enum SecretCmd {
     Put {
         #[command(flatten)]
         bucket: BucketArgs,
+        #[command(flatten)]
+        kms: KmsArgs,
         /// The secret's binding name, e.g. API_KEY.
         key: String,
         /// The worker.
@@ -162,6 +167,8 @@ enum SecretCmd {
     Delete {
         #[command(flatten)]
         bucket: BucketArgs,
+        #[command(flatten)]
+        kms: KmsArgs,
         key: String,
         #[arg(long)]
         name: String,
@@ -276,6 +283,7 @@ async fn main() -> Result<()> {
             heartbeat_interval,
             telemetry,
             cluster,
+            kms,
         } => {
             let node_name = node_name
                 .or_else(|| {
@@ -294,7 +302,12 @@ async fn main() -> Result<()> {
             );
             let stats = Arc::new(Stats::default());
             let bucket = bucket.resolve()?;
-            let store = Store::connect(&bucket)?;
+            let kms = kms.resolve()?;
+            match &kms {
+                Some(k) => tracing::info!(kms = %k, "secrets are sealed with this KMS's key"),
+                None => tracing::warn!("CELEIRO_KMS is unset: workers' sealed secrets will be null"),
+            }
+            let store = Store::connect(&bucket)?.with_kms(kms);
             let routes: SharedRoutes =
                 Arc::new(arc_swap::ArcSwap::from_pointee(RouteTable::default()));
             let data_dir = std::path::absolute(&data_dir)?;
@@ -475,18 +488,18 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Secret { cmd } => match cmd {
-            SecretCmd::Put { bucket, key, name } => {
+            SecretCmd::Put { bucket, kms, key, name } => {
                 let mut value = String::new();
                 std::io::Read::read_to_string(&mut std::io::stdin(), &mut value)?;
                 let value = value.strip_suffix('\n').unwrap_or(&value);
                 let value = value.strip_suffix('\r').unwrap_or(value);
-                let store = Store::connect(&bucket.resolve()?)?;
+                let store = Store::connect(&bucket.resolve()?)?.with_kms(kms.resolve()?);
                 store.set_secret(&name, &key, Some(value)).await?;
                 println!("set secret {key} of {name}");
                 Ok(())
             }
-            SecretCmd::Delete { bucket, key, name } => {
-                let store = Store::connect(&bucket.resolve()?)?;
+            SecretCmd::Delete { bucket, kms, key, name } => {
+                let store = Store::connect(&bucket.resolve()?)?.with_kms(kms.resolve()?);
                 store.set_secret(&name, &key, None).await?;
                 println!("deleted secret {key} of {name}");
                 Ok(())

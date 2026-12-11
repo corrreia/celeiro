@@ -5,6 +5,8 @@
 mod aws;
 mod bucket;
 mod conformance;
+mod cloud;
+pub mod kms;
 pub mod workerd;
 mod workers;
 pub mod wrangler;
@@ -41,6 +43,8 @@ pub struct Store {
     prefix: Path,
     /// Versions are Cloud Storage generations, not ETags.
     generations: bool,
+    /// Seals and opens secrets; None until `with_kms`.
+    keyring: Option<Arc<kms::Keyring>>,
 }
 
 impl Store {
@@ -49,6 +53,7 @@ impl Store {
             inner: bucket.object_store()?,
             prefix: Path::from(bucket.prefix()),
             generations: bucket.is_gcs(),
+            keyring: None,
         })
     }
 

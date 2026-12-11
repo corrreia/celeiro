@@ -47,7 +47,7 @@ Cloudflare (`observability`, `account_id`, ...) are ignored with a warning;
 unknown fields are errors. Hosts come from `--host` and from `routes` entries
 that are custom domains or bare hostnames; a worker with none is reached only
 through service bindings. Not supported yet:
-`secrets_store_secrets`, environments (`env`) and wrangler.toml.
+environments (`env`) and wrangler.toml; the Secrets Store probably never.
 
 `celeiro deploy` builds like wrangler: it runs `build.command`, then bundles
 `main` with esbuild and the flags workerd's own reader uses (`minify` is
@@ -76,7 +76,25 @@ deploys and rollbacks keep them, `celeiro secret put` (or SYS) changes them
 without a deploy, and every node restarts the worker's generation with the new
 value. Their values are kept in the bucket at `secrets/<worker>/`, never in a
 manifest, and reach workerd through its environment, never its config file.
-Whoever can read the bucket can read them, as they can the code.
+Two workers can each have a `TOKEN` of their own.
+
+**Secrets are sealed at rest.** Their values sit in the bucket sealed with
+AES-256-GCM under the cluster's data key, at `secrets/key.json`, itself sealed
+by a master key that never leaves the KMS `CELEIRO_KMS` names
+([running](running.md#secrets)). Reading a secret takes the bucket and the KMS:
+a copy of the bucket alone holds none. Each value is sealed with the worker it
+belongs to, so one moved to another worker does not open. A node unseals the
+data key once and keeps it in memory; whoever runs `celeiro secret put` needs
+the same KMS access as a node. A worker whose secrets do not open runs with
+them `null` and the node logs an error; `celeiro secret put` starts them over.
+Secrets written before sealing are read as they are, with a warning, and
+sealed by their next change (the clear copy goes at the change after that).
+
+**The Secrets Store (`secrets_store_secrets`) is probably never going to be
+supported.** workerd
+gives a secret name one value in every store, so in a cluster shared by many
+owners any worker could read any other's by naming it. A secret shared by
+several workers is set on each.
 
 Each is the real Cloudflare API. R2 buckets, KV namespaces, D1 databases and
 queues are shared by name across workers. Differences worth knowing:

@@ -29,7 +29,8 @@
 //! - `build.command`, bundling with esbuild and `assets` are the CLI's
 //!   (`celeiro deploy`), which reads the project's files: a config sent
 //!   through SYS can have none of them.
-//! - Not supported yet: `secrets_store_secrets`, environments (`env`).
+//! - Not supported yet: environments (`env`). Probably never:
+//!   `secrets_store_secrets` (one value per name across every owner).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -598,13 +599,13 @@ impl Wrangler {
     /// `m.name` must already be the Worker's name. A deploy then requires a
     /// compatibility date, from here or from its caller.
     pub fn apply(&self, m: &mut WorkerManifest) -> Result<()> {
-        for (field, set) in [
-            ("secrets_store_secrets", self.secrets_store_secrets.is_some()),
-            ("env", self.env.is_some()),
-        ] {
-            if set {
-                bail!("{field} is not supported by celeiro yet");
-            }
+        // workerd gives a Secrets Store name one value in every store: in a
+        // cluster of many owners, any worker could read any other's.
+        if self.secrets_store_secrets.is_some() {
+            bail!("secrets_store_secrets is probably never going to be supported by celeiro; use `celeiro secret put`");
+        }
+        if self.env.is_some() {
+            bail!("env is not supported by celeiro yet");
         }
         m.classes = self
             .do_classes()?

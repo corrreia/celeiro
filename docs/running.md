@@ -49,6 +49,24 @@ What a node needs:
 | `CELEIRO_CLUSTER_KEY` | generated into the bucket at `cluster/key` | shared secret, ≥32 bytes |
 | `CELEIRO_CLUSTER_STOP_TIMEOUT` | `8` | seconds a stopping node gets to hand off its objects |
 | `CELEIRO_OPS_LISTEN` | `0.0.0.0:8081` | `/livez`, `/readyz` and `/metrics` |
+| `CELEIRO_KMS` | none | the KMS whose key seals workers' secrets ([below](#secrets)); without it they are `null` |
 | `CELEIRO_DRAIN_SECONDS` | `5` | seconds `/readyz` answers 503 before a stop |
 | `CELEIRO_TRUSTED_PROXIES` | none | load balancers whose `x-forwarded-for` gives `cf-connecting-ip` (addresses or CIDRs, comma-separated); otherwise it is the TCP peer's address |
 
+## Secrets
+
+Workers' secrets sit in the bucket sealed by the cluster's data key
+(`secrets/key.json`), which the KMS's master key seals in turn
+([bindings](bindings.md)). The first `celeiro secret put` creates the data
+key. Nodes and whoever runs `celeiro secret put` set the same `CELEIRO_KMS`:
+
+| `CELEIRO_KMS` | Master key | Access needed |
+|---|---|---|
+| `local` | `CELEIRO_KMS_KEY`: 32 bytes in base64 (`openssl rand -base64 32`), the same everywhere | none; for development, or with the key from your own secret store |
+| `aws-kms://<region>/<key>` | an AWS KMS key by id, ARN or `alias/...`; `AWS_ENDPOINT_URL_KMS` for another endpoint | `kms:Encrypt` and `kms:Decrypt` on the key, through the bucket's key sources |
+| `gcp-kms://projects/<p>/locations/<l>/keyRings/<r>/cryptoKeys/<k>` | a Cloud KMS key | `roles/cloudkms.cryptoKeyEncrypterDecrypter`, through the bucket's token sources |
+| `azure-keyvault-key://<vault>/<key>` | an RSA key in Key Vault (RSA-OAEP-256) | wrap and unwrap on the key (Key Vault Crypto User), with `AZURE_CLIENT_ID`/`AZURE_TENANT_ID` and `AZURE_CLIENT_SECRET` or Workload Identity, else the VM's managed identity |
+
+Losing the master key loses every secret. Changing `CELEIRO_KMS` once the data
+key exists is not supported yet: the data key stays sealed by the KMS that
+made it.

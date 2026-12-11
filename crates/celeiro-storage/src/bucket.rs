@@ -75,7 +75,7 @@ enum Backend {
 
 /// Where S3 keys come from, in workerd's order of precedence.
 #[derive(Debug, Clone, PartialEq)]
-enum AwsKeys {
+pub(crate) enum AwsKeys {
     File(String),
     Fixed {
         key_id: String,
@@ -84,6 +84,51 @@ enum AwsKeys {
     },
     /// The container credentials endpoint the environment names.
     Container,
+}
+
+impl AwsKeys {
+    /// The keys `env` names, as workerd finds them.
+    pub(crate) fn from_env(env: &impl Fn(&str) -> Option<String>) -> Result<Self> {
+        Ok(if let Some(path) = env("AWS_CREDENTIALS_FILE") {
+            AwsKeys::File(path)
+        } else if let Some(key_id) = env("AWS_ACCESS_KEY_ID") {
+            AwsKeys::Fixed {
+                key_id,
+                secret: env("AWS_SECRET_ACCESS_KEY").context("set AWS_SECRET_ACCESS_KEY")?,
+                token: env("AWS_SESSION_TOKEN"),
+            }
+        } else if Container::from_env(&|k| env(k))?.is_some() {
+            AwsKeys::Container
+        } else {
+            bail!(
+                "set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY or AWS_CREDENTIALS_FILE, \
+                 or run on EKS with a Pod Identity association or on ECS with a task role"
+            );
+        })
+    }
+
+    /// A provider of these keys; `vars` holds the container endpoint's settings.
+    pub(crate) fn provider(&self, vars: &[(String, String)]) -> Result<Arc<dyn CredentialProvider<Credential = AwsCredential>>> {
+        Ok(match self {
+            AwsKeys::File(path) => Arc::new(KeysFile::new(path.into())?),
+            AwsKeys::Fixed { key_id, secret, token } => Arc::new(StaticCredentialProvider::new(AwsCredential {
+                key_id: key_id.clone(),
+                secret_key: secret.clone(),
+                token: token.clone(),
+            })),
+            AwsKeys::Container => {
+                let var = |k: &str| vars.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+                Arc::new(Container::from_env(&var)?.context("no container credentials endpoint")?)
+            }
+        })
+    }
+}
+
+/// The variables a credential source may read, as set in `var`.
+pub(crate) fn credential_vars(var: &impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
+    VARS.iter()
+        .filter_map(|k| Some((k.to_string(), var(k).map(|v| v.trim().to_string()).filter(|v| !v.is_empty())?)))
+        .collect()
 }
 
 /// AKS Workload Identity.
@@ -137,22 +182,7 @@ impl Bucket {
         let prefix = prefix.trim_matches('/').to_string();
         let (scheme, backend) = match scheme {
             "s3" => {
-                let keys = if let Some(path) = env("AWS_CREDENTIALS_FILE") {
-                    AwsKeys::File(path)
-                } else if let Some(key_id) = env("AWS_ACCESS_KEY_ID") {
-                    AwsKeys::Fixed {
-                        key_id,
-                        secret: need("AWS_SECRET_ACCESS_KEY")?,
-                        token: env("AWS_SESSION_TOKEN"),
-                    }
-                } else if Container::from_env(&|k| env(k))?.is_some() {
-                    AwsKeys::Container
-                } else {
-                    bail!(
-                        "set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY or AWS_CREDENTIALS_FILE, \
-                         or run on EKS with a Pod Identity association or on ECS with a task role"
-                    );
-                };
+                let keys = AwsKeys::from_env(&env)?;
                 let backend = Backend::S3 {
                     endpoint: env("AWS_ENDPOINT_URL"),
                     region: env("AWS_REGION").unwrap_or_else(|| "us-east-1".into()),
@@ -245,20 +275,7 @@ impl Bucket {
                 region,
                 keys,
             } => {
-                let credentials: Arc<dyn CredentialProvider<Credential = AwsCredential>> = match keys {
-                    AwsKeys::File(path) => Arc::new(KeysFile::new(path.into())?),
-                    AwsKeys::Fixed { key_id, secret, token } => {
-                        Arc::new(StaticCredentialProvider::new(AwsCredential {
-                            key_id: key_id.clone(),
-                            secret_key: secret.clone(),
-                            token: token.clone(),
-                        }))
-                    }
-                    AwsKeys::Container => {
-                        let var = |k: &str| self.vars.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
-                        Arc::new(Container::from_env(&var)?.context("no container credentials endpoint")?)
-                    }
-                };
+                let credentials = keys.provider(&self.vars)?;
                 let endpoint = endpoint
                     .clone()
                     .unwrap_or_else(|| format!("https://s3.{region}.amazonaws.com"));
