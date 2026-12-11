@@ -44,6 +44,41 @@ reach every other:
   find each other and each object's leader by reading the bucket.
 - The traffic is authenticated with a MAC under the cluster key, not
   encrypted. Open 7400/7401 to the other nodes only.
+- The cluster ports listen on the advertised address only
+  (`CELEIRO_CLUSTER_BIND` to change it, e.g. behind NAT).
+
+## Keep the cluster on IPv6, Workers' networks on IPv4
+
+Workers' `fetch()` and `connect()` go through workerd's `internet` service,
+which by default reaches public addresses only. To let Workers reach an
+internal network, `CELEIRO_OUTBOUND_ALLOW` widens it; the cluster itself (the
+bucket, the other nodes' 7400/7401 and `:8081`) must stay out of reach, or
+any Worker could read every other Worker's data.
+
+The simple way is to put the cluster on its own IPv6 ULA (`fd00::/8`) network
+and have no global IPv6 on the nodes: the bucket, the cluster ports and
+`:8081` listen there and nowhere else. An internal IPv4 range such as
+`10.0.0.0/8` then never covers a cluster address, even when the nodes and the
+internal network share `10.x`, and a new node needs no rule:
+
+```sh
+CELEIRO_OUTBOUND_ALLOW=public,10.0.0.0/8      # Workers: internet + internal network
+CELEIRO_OPS_LISTEN=[fd63:656c:6569::11]:8081  # ops on the cluster network only
+# the bucket endpoint resolves to the ULA; the advertised address follows it
+```
+
+workerd matches the resolved address, so a hostname pointing at the cluster
+is refused too, and `::ffff:a.b.c.d` counts as `a.b.c.d`. Where the cluster
+must stay on IPv4, carve it out with `CELEIRO_OUTBOUND_DENY`: the most
+specific rule wins, and a deny wins a tie.
+
+celeiro refuses to start if the outbound network covers its advertised or
+bind address, its ops address or the bucket, and, once the outbound
+network is widened, warns when the cluster ports or ops listen on every
+address. The router (`:8080`) is the public
+entry and stays reachable. The setting is the same on every node: workerd's
+cluster needs identical configs. `CELEIRO_OUTBOUND_CA` adds an internal CA to
+the browser ones.
 
 ## The local disk is a working copy
 

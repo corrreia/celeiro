@@ -63,6 +63,7 @@ the tests of `ids.rs` and `inventory.rs` cover the bucket layout.
 |---|---|---|
 | `crates/celeiro-runtime/src/config/` | Bundled Worker paths, props and DO class names (`KVNamespace`, `D1Database`, `QueueShard`, `Schedule`) | Upstream wires bindings from config (`wrangler.json` / `worker.config.json`) in cluster mode; render that instead of capnp |
 | `crates/celeiro-storage/src/wrangler/` | The fields and meanings of workerd's own wrangler reader (`server/cli/wrangler.rs`) | Same as above |
+| `crates/celeiro-runtime/src/outbound.rs` | The implicit `internet` service and its defaults (`server/config.rs`, `services/mod.rs`); the network filter's rules and address lists (`services/network.rs`), copied to refuse configs that expose the cluster | workerd refuses such configs itself |
 | `crates/celeiro-storage/src/bucket.rs`, `aws.rs` | workerd's bucket URLs (`s3://`, `gs://`, `az://`), the environment variables it reads for each, their defaults and precedence (`workerd.capnp`, `server/cluster/{s3,gcs,azure,aws_auth}.rs`) | celeiro keeps nothing outside `workerd/` in the bucket, or workerd's bucket client can be called as a library |
 | `crates/celeiro-storage/src/workerd.rs` | Names both sides compute: `queues.js` shard names (`<queue>#<n>`, 1024 shards), the Workflows namespace key (`miniflare-workflows-<name>`) | Same as `ids.rs` |
 | `crates/celeiro-sys/src/ids.rs` | How workerd derives a Durable Object's path in the bucket | workerd exposes per-object listing or storage usage |

@@ -15,6 +15,8 @@ use celeiro_storage::workerd::{CRON_CLASS, D1_CLASS, KV_CLASS, QUEUES_CLASS, cla
 use celeiro_storage::{ModuleKind, SysAccess, WorkerManifest, WorkflowBinding, durable_object_classes, validate_compatibility_date, version_timestamp, workflow_owners};
 use serde_json::json;
 
+use crate::outbound::Outbound;
+
 /// A worker as materialized on disk for one generation.
 pub struct LocalWorker<'a> {
     pub manifest: &'a WorkerManifest,
@@ -27,9 +29,10 @@ pub struct LocalWorker<'a> {
     pub assets_dir: Option<&'a Path>,
 }
 
-/// Node-local paths the config refers to.
+/// What the config refers to besides the workers: node-local sockets, and
+/// the network workers reach.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct RenderPaths<'a> {
+pub struct RenderOptions<'a> {
     /// SYS API socket that refuses writes.
     pub sys_read: Option<&'a Path>,
     /// SYS API socket that allows deploys.
@@ -37,6 +40,8 @@ pub struct RenderPaths<'a> {
     /// celeiro's trace collector: when set, workerd exports every
     /// invocation's spans to it (`tracing.otlp`).
     pub telemetry: Option<&'a Path>,
+    /// workerd's `internet` service; None keeps workerd's default.
+    pub outbound: Option<&'a Outbound>,
 }
 
 /// File name of the `celeiro:sys` wrapper module inside a generation dir.
@@ -127,7 +132,7 @@ struct Out {
     defs: String,
 }
 
-pub fn render(workers: &[LocalWorker<'_>], paths: RenderPaths<'_>) -> Result<String> {
+pub fn render(workers: &[LocalWorker<'_>], paths: RenderOptions<'_>) -> Result<String> {
     let mut out = Out::default();
     let manifests: Vec<&WorkerManifest> = workers.iter().map(|w| w.manifest).collect();
     let names: BTreeSet<&str> = manifests.iter().map(|m| m.name.as_str()).collect();
@@ -146,6 +151,9 @@ pub fn render(workers: &[LocalWorker<'_>], paths: RenderPaths<'_>) -> Result<Str
         "    (name = {}, disk = (writable = true)),",
         q(DO_STORAGE)
     )?;
+    if let Some(internet) = paths.outbound.and_then(Outbound::service) {
+        out.services.push_str(&internet);
+    }
     let trace_config = telemetry(&mut out, paths)?;
     let extensions = if grants.is_empty() {
         String::new()
@@ -179,7 +187,7 @@ fn check_durable_object_owners(manifests: &[&WorkerManifest], names: &BTreeSet<&
 }
 
 /// SYS: celeiro's own API, over unix sockets. Returns the grants in use.
-fn sys_services(out: &mut Out, manifests: &[&WorkerManifest], paths: RenderPaths<'_>) -> Result<Vec<SysAccess>> {
+fn sys_services(out: &mut Out, manifests: &[&WorkerManifest], paths: RenderOptions<'_>) -> Result<Vec<SysAccess>> {
     let mut grants: Vec<SysAccess> = manifests.iter().filter_map(|m| m.sys).collect();
     grants.sort_by_key(|a| a.as_str());
     grants.dedup();
@@ -202,7 +210,7 @@ fn sys_services(out: &mut Out, manifests: &[&WorkerManifest], paths: RenderPaths
 }
 
 /// The trace collector, when there is one, and the `tracing` line naming it.
-fn telemetry(out: &mut Out, paths: RenderPaths<'_>) -> Result<String> {
+fn telemetry(out: &mut Out, paths: RenderOptions<'_>) -> Result<String> {
     let Some(sock) = paths.telemetry else {
         return Ok(String::new());
     };
@@ -220,7 +228,7 @@ fn telemetry(out: &mut Out, paths: RenderPaths<'_>) -> Result<String> {
     Ok(format!("  tracing = (otlp = {}, protocol = httpJson, batchDelay = 1000),\n", q(TELEMETRY)))
 }
 
-fn q(s: &str) -> String {
+pub(crate) fn q(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for c in s.chars() {
@@ -271,7 +279,7 @@ mod tests {
                 socket: &s,
                 assets_dir: None,
             }],
-            RenderPaths::default(),
+            RenderOptions::default(),
         )
     }
 
@@ -308,7 +316,7 @@ mod tests {
                 LocalWorker { manifest: &a, module_path: "a.js".into(), socket: &s, assets_dir: None },
                 LocalWorker { manifest: &b, module_path: "b.js".into(), socket: &s, assets_dir: None },
             ],
-            RenderPaths::default(),
+            RenderOptions::default(),
         )
         .unwrap();
         assert_eq!(c.matches("miniflare-workflows-flow").count(), 1);
@@ -334,7 +342,7 @@ mod tests {
                     assets_dir: None,
                 },
             ],
-            RenderPaths::default(),
+            RenderOptions::default(),
         )
         .unwrap();
         assert!(out.contains(r#"(name = "a", worker = .w0),"#));
@@ -402,7 +410,7 @@ mod tests {
         );
         let s = PathBuf::from("/s");
         let lw = |m| LocalWorker { manifest: m, module_path: "x.js".into(), socket: &s, assets_dir: None };
-        let out = render(&[lw(&bot), lw(&chat)], RenderPaths::default()).unwrap();
+        let out = render(&[lw(&bot), lw(&chat)], RenderOptions::default()).unwrap();
         assert_eq!(out.matches("uniqueKey = \"chat-Room\"").count(), 1, "{out}");
         assert_eq!(out.matches("serviceName = \"chat\"").count(), 2);
     }
@@ -421,14 +429,29 @@ mod tests {
         );
         let lw = |m| LocalWorker { manifest: m, module_path: "a.js".into(), socket: &s, assets_dir: None };
         let w = [lw(&dash), lw(&metrics), lw(&app)];
-        assert!(render(&w, RenderPaths::default()).is_err(), "sys needs sockets");
-        let out = render(&w, RenderPaths { sys_read: Some(&rd), sys_admin: Some(&ad), ..Default::default() }).unwrap();
+        assert!(render(&w, RenderOptions::default()).is_err(), "sys needs sockets");
+        let out = render(&w, RenderOptions { sys_read: Some(&rd), sys_admin: Some(&ad), ..Default::default() }).unwrap();
         assert!(out.contains(r#"(name = "celeiro-sys:admin", external = (address = "unix:/d/sys-admin.sock", http = ())),"#), "{out}");
         assert!(out.contains(r#"(name = "celeiro-sys:read", external = (address = "unix:/d/sys-read.sock", http = ())),"#));
         assert!(out.contains(r#"esModule = embed "celeiro-sys.js""#));
         assert_eq!(out.matches("wrapped = ").count(), 2, "app gets no SYS:\n{out}");
-        let no_sys = render(&w[2..], RenderPaths::default()).unwrap();
+        let no_sys = render(&w[2..], RenderOptions::default()).unwrap();
         assert!(!no_sys.contains("extensions"));
+    }
+
+    #[test]
+    fn defines_internet_only_when_widened() {
+        let m = manifest("a");
+        let s = PathBuf::from("/s");
+        let w = [LocalWorker { manifest: &m, module_path: "a.js".into(), socket: &s, assets_dir: None }];
+        let default = Outbound::default();
+        let wide = Outbound::parse("public,10.0.0.0/8", "", None).unwrap();
+        for o in [None, Some(&default)] {
+            let out = render(&w, RenderOptions { outbound: o, ..Default::default() }).unwrap();
+            assert!(!out.contains("\"internet\""), "workerd's own default:\n{out}");
+        }
+        let out = render(&w, RenderOptions { outbound: Some(&wide), ..Default::default() }).unwrap();
+        assert!(out.contains(r#"(name = "internet", network = (allow = ["public", "10.0.0.0/8"], deny = [], tlsOptions = (trustBrowserCas = true))),"#), "{out}");
     }
 
     #[test]
@@ -439,7 +462,7 @@ mod tests {
         let sock = PathBuf::from("/d/w.sock");
         let t = PathBuf::from("/d/telemetry.sock");
         let w = vec![LocalWorker { manifest: &m, module_path: "a.js".into(), socket: &sock, assets_dir: None }];
-        let on = render(&w, RenderPaths { telemetry: Some(&t), ..Default::default() }).unwrap();
+        let on = render(&w, RenderOptions { telemetry: Some(&t), ..Default::default() }).unwrap();
         assert!(on.contains(r#"(name = "celeiro-telemetry", external = (address = "unix:/d/telemetry.sock", http = ())),"#), "{on}");
         assert!(on.contains(r#"tracing = (otlp = "celeiro-telemetry", protocol = httpJson, batchDelay = 1000),"#), "{on}");
     }
@@ -476,8 +499,8 @@ mod tests {
         });
         let (s, dir) = (PathBuf::from("/d/s/0.sock"), PathBuf::from("/d/assets/router/v1"));
         let lw = |m, assets_dir| LocalWorker { manifest: m, module_path: "workers/x/index.js".into(), socket: &s, assets_dir };
-        assert!(render(&[lw(&router, None)], RenderPaths::default()).is_err(), "assets need their files");
-        let out = render(&[lw(&backend, None), lw(&router, Some(&dir))], RenderPaths::default()).unwrap();
+        assert!(render(&[lw(&router, None)], RenderOptions::default()).is_err(), "assets need their files");
+        let out = render(&[lw(&backend, None), lw(&router, Some(&dir))], RenderOptions::default()).unwrap();
         for want in [
             r#"durableObjectNamespaces = [(className = "Member", uniqueKey = "backend-User", enableSql = true)]"#,
             r#"(name = "LOADER", workerLoader = ())"#,

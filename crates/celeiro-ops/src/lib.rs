@@ -19,7 +19,7 @@
 
 pub mod metrics;
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -60,7 +60,7 @@ impl Draining {
     }
 }
 
-async fn check(stats: &Stats, draining: &Draining, ready: bool) -> Health {
+async fn check(stats: &Stats, draining: &Draining, ready: bool, cluster_ip: IpAddr) -> Health {
     let port = Stats::get(&stats.live_port) as u16;
     if draining.on() {
         Health::Draining
@@ -69,7 +69,7 @@ async fn check(stats: &Stats, draining: &Draining, ready: bool) -> Health {
     } else if Stats::get(&stats.workers_deployed) == 0 {
         Health::Empty
     } else if port != 0
-        && celeiro_runtime::cluster_ready(SocketAddr::from(([127, 0, 0, 1], port))).await
+        && celeiro_runtime::cluster_ready(SocketAddr::new(cluster_ip, port)).await
     {
         Health::Ready
     } else {
@@ -90,6 +90,7 @@ pub async fn watch_health(
     stats: Arc<Stats>,
     draining: Arc<Draining>,
     ready: tokio::sync::watch::Receiver<bool>,
+    cluster_ip: IpAddr,
 ) -> Result<()> {
     let mut tick = tokio::time::interval(CHECK_EVERY);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -97,7 +98,7 @@ pub async fn watch_health(
         tick.tick().await;
         // Read it first: a borrow held across the probe would block the runtime.
         let r = *ready.borrow();
-        let health = check(&stats, &draining, r).await;
+        let health = check(&stats, &draining, r, cluster_ip).await;
         update(&stats, health);
     }
 }
@@ -189,6 +190,7 @@ pub async fn serve_control(
     draining: Arc<Draining>,
     ready: tokio::sync::watch::Receiver<bool>,
     node: String,
+    cluster_ip: IpAddr,
 ) -> Result<()> {
     let listener = unix_http::bind(socket, Some(0o600))?;
     let node: Arc<str> = node.into();
@@ -203,7 +205,7 @@ pub async fn serve_control(
             draining.hold(hold);
             tracing::info!(drained = hold, "{}", if hold { "drained by request" } else { "undrained by request" });
             let r = *ready.borrow();
-            update(&stats, check(&stats, &draining, r).await);
+            update(&stats, check(&stats, &draining, r, cluster_ip).await);
             readyz(&stats, &node)
         }
     })

@@ -12,6 +12,7 @@
 //! hands its objects to its peers (the new generation among them) first.
 
 mod config;
+mod outbound;
 
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
@@ -28,8 +29,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UnixStream};
 use tokio::process::{Child, Command};
 
+pub use outbound::Outbound;
 pub use config::{
-    DO_STORAGE, LocalWorker, RenderPaths, SYS_MODULE_FILE, SYS_MODULE_SOURCE, render, secret_env,
+    DO_STORAGE, LocalWorker, RenderOptions, SYS_MODULE_FILE, SYS_MODULE_SOURCE, render, secret_env,
 };
 
 /// Max unix socket path length on Linux, minus the NUL.
@@ -46,6 +48,8 @@ pub struct RuntimeConfig {
     pub sys_admin_socket: Option<PathBuf>,
     /// celeiro's trace collector socket; None leaves workerd's tracing off.
     pub telemetry_socket: Option<PathBuf>,
+    /// What workers reach with `fetch()`: workerd's `internet` service.
+    pub outbound: Outbound,
 }
 
 /// How each generation joins workerd's cluster.
@@ -55,6 +59,7 @@ pub struct ClusterConfig {
     pub bucket_url: String,
     /// Environment for workerd: bucket endpoint and credentials, cluster key.
     pub env: Vec<(String, String)>,
+    /// The address workerd's cluster ports listen on.
     pub bind_ip: IpAddr,
     /// The address peers reach this node at.
     pub advertise_ip: IpAddr,
@@ -62,6 +67,22 @@ pub struct ClusterConfig {
     pub port: u16,
     /// How long a retiring generation gets to hand off its Durable Objects.
     pub stop_timeout: Duration,
+}
+
+impl ClusterConfig {
+    /// Where this node's own probes reach its cluster port.
+    pub fn probe_ip(&self) -> IpAddr {
+        probe_ip(self.bind_ip)
+    }
+}
+
+/// The address a local probe reaches a listener bound to `bind` at.
+pub fn probe_ip(bind: IpAddr) -> IpAddr {
+    match bind {
+        IpAddr::V4(v4) if v4.is_unspecified() => IpAddr::from([127, 0, 0, 1]),
+        IpAddr::V6(v6) if v6.is_unspecified() => IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
+        ip => ip,
+    }
 }
 
 struct Generation {
@@ -234,7 +255,7 @@ async fn start_generation(
     let do_dir = dir.join("do");
     tokio::fs::create_dir_all(&do_dir).await?;
     let mut child = spawn_workerd(cfg, dir, port, &config_path, &do_dir, &secret_env)?;
-    wait_ready(&mut child, port, &sockets).await?;
+    wait_ready(&mut child, cfg.cluster.probe_ip(), port, &sockets).await?;
     let mut table = RouteTable::default();
     for (w, (_, socket)) in workers.iter().zip(&sockets) {
         for host in &w.hosts {
@@ -322,10 +343,11 @@ async fn write_workers(
         tokio::fs::write(dir.join(SYS_MODULE_FILE), SYS_MODULE_SOURCE).await?;
     }
     let config_path = dir.join("config.capnp");
-    let paths = RenderPaths {
+    let paths = RenderOptions {
         sys_read: cfg.sys_read_socket.as_deref(),
         sys_admin: cfg.sys_admin_socket.as_deref(),
         telemetry: cfg.telemetry_socket.as_deref(),
+        outbound: Some(&cfg.outbound),
     };
     tokio::fs::write(&config_path, render(&locals, paths)?).await?;
     Ok(sockets)
@@ -374,9 +396,9 @@ fn spawn_workerd(
 }
 
 /// Waits for workerd to join the cluster and open every worker's socket.
-async fn wait_ready(child: &mut Child, port: u16, sockets: &[(String, PathBuf)]) -> Result<()> {
+async fn wait_ready(child: &mut Child, ip: IpAddr, port: u16, sockets: &[(String, PathBuf)]) -> Result<()> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    let ready = SocketAddr::new(IpAddr::from([127, 0, 0, 1]), port);
+    let ready = SocketAddr::new(ip, port);
     loop {
         if let Some(status) = child.try_wait()? {
             bail!("workerd exited during startup ({status}); see its output above");

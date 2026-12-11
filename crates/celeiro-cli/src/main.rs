@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use celeiro_router::{RouteTable, SharedRoutes, Stats};
-use celeiro_runtime::{ClusterConfig, RuntimeConfig};
+use celeiro_runtime::{ClusterConfig, Outbound, RuntimeConfig};
 use celeiro_storage::kms::KmsArgs;
 use celeiro_storage::wrangler::Wrangler;
 use celeiro_storage::{
@@ -110,7 +110,56 @@ struct ServeArgs {
     #[command(flatten)]
     cluster: ClusterArgs,
     #[command(flatten)]
+    outbound: OutboundArgs,
+    #[command(flatten)]
     kms: KmsArgs,
+}
+
+/// What workers reach with `fetch()` and `connect()`: workerd's `internet`
+/// service. The same on every node; workerd's cluster needs identical configs.
+#[derive(Debug, Clone, clap::Args)]
+struct OutboundArgs {
+    /// Comma-separated, as workerd's `allow`: CIDRs, `public`, `private`,
+    /// `local`, `network`. Workers can never reach the cluster's own
+    /// addresses: celeiro refuses to start if this covers them.
+    #[arg(long, env = "CELEIRO_OUTBOUND_ALLOW", default_value = "public")]
+    outbound_allow: String,
+    /// Comma-separated CIDRs carved out of `allow`; the more specific rule wins.
+    #[arg(long, env = "CELEIRO_OUTBOUND_DENY", default_value = "")]
+    outbound_deny: String,
+    /// PEM file of CAs to trust besides the browser ones, for internal TLS.
+    #[arg(long, env = "CELEIRO_OUTBOUND_CA")]
+    outbound_ca: Option<PathBuf>,
+}
+
+impl OutboundArgs {
+    fn resolve(&self) -> Result<Outbound> {
+        let ca = match &self.outbound_ca {
+            Some(p) => Some(std::fs::read_to_string(p).with_context(|| format!("reading {}", p.display()))?),
+            None => None,
+        };
+        Outbound::parse(&self.outbound_allow, &self.outbound_deny, ca)
+    }
+}
+
+/// Refuses an outbound network that lets workers reach this node's cluster
+/// port or the bucket. Listeners on every address can't be checked: warn.
+fn check_outbound(o: &Outbound, cluster: &ClusterConfig, bucket_ips: &[IpAddr], ops: SocketAddr) -> Result<()> {
+    let own = [("the cluster address", cluster.advertise_ip), ("the cluster bind address", cluster.bind_ip), ("the ops address", ops.ip())];
+    let bucket = bucket_ips.iter().map(|ip| ("the bucket", *ip));
+    for (what, ip) in own.into_iter().chain(bucket) {
+        if !ip.is_unspecified() && o.admits(ip) {
+            anyhow::bail!("CELEIRO_OUTBOUND_ALLOW lets workers reach {what} ({ip}); deny it with CELEIRO_OUTBOUND_DENY or keep the cluster on addresses outside it");
+        }
+    }
+    if *o != Outbound::default() {
+        for (what, ip) in [("CELEIRO_CLUSTER_BIND", cluster.bind_ip), ("CELEIRO_OPS_LISTEN", ops.ip())] {
+            if ip.is_unspecified() {
+                tracing::warn!("{what} listens on every address; workers reach it through any of them that CELEIRO_OUTBOUND_ALLOW covers");
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(clap::Args)]
@@ -198,6 +247,10 @@ struct ClusterArgs {
     /// reaches the bucket from.
     #[arg(long, env = "CELEIRO_CLUSTER_ADVERTISE")]
     cluster_advertise: Option<IpAddr>,
+    /// Address the cluster ports listen on. Defaults to the advertised one;
+    /// set it when that address is not local (NAT).
+    #[arg(long, env = "CELEIRO_CLUSTER_BIND")]
+    cluster_bind: Option<IpAddr>,
     /// First of the two cluster ports (generations alternate between them).
     /// Peers must reach both; traffic is unencrypted, so keep it private.
     #[arg(long, env = "CELEIRO_CLUSTER_PORT", default_value_t = 7400)]
@@ -244,28 +297,33 @@ async fn cluster_config(bucket: &Bucket, args: &ClusterArgs, store: &Store) -> R
     Ok(ClusterConfig {
         bucket_url,
         env,
-        bind_ip: IpAddr::from([0, 0, 0, 0]),
+        bind_ip: args.cluster_bind.unwrap_or(advertise_ip),
         advertise_ip,
         port: args.cluster_port,
         stop_timeout: Duration::from_secs(args.cluster_stop_timeout.max(1)),
     })
 }
 
-/// The local address the kernel picks to reach the bucket (no packet is sent).
-async fn local_ip_towards(e: &str) -> Result<IpAddr> {
+/// The bucket endpoint's addresses.
+async fn endpoint_ips(e: &str) -> Result<Vec<IpAddr>> {
+    Ok(endpoint_addrs(e).await?.into_iter().map(|a| a.ip()).collect())
+}
+
+async fn endpoint_addrs(e: &str) -> Result<Vec<SocketAddr>> {
     let rest = e.split_once("://").map_or(e, |(_, r)| r);
     let host = rest.split('/').next().unwrap_or(rest);
     let default_port = if e.starts_with("https") { 443 } else { 80 };
-    let with_port = if host.rsplit_once(':').is_some_and(|(_, p)| p.parse::<u16>().is_ok()) {
-        host.to_string()
-    } else {
-        format!("{host}:{default_port}")
-    };
-    let target = tokio::net::lookup_host(with_port)
-        .await?
-        .next()
-        .context("the bucket endpoint did not resolve")?;
-    let sock = std::net::UdpSocket::bind(("0.0.0.0", 0))?;
+    // `host:port`, `[v6]:port`, `[v6]` or `host`.
+    let has_port = host.rsplit_once(':').is_some_and(|(h, p)| p.parse::<u16>().is_ok() && (!h.contains(':') || h.ends_with(']')));
+    let with_port = if has_port { host.to_string() } else { format!("{host}:{default_port}") };
+    Ok(tokio::net::lookup_host(with_port).await?.collect())
+}
+
+/// The local address the kernel picks to reach the bucket (no packet is sent).
+async fn local_ip_towards(e: &str) -> Result<IpAddr> {
+    let target = *endpoint_addrs(e).await?.first().context("the bucket endpoint did not resolve")?;
+    let any = if target.is_ipv6() { IpAddr::from([0u16; 8]) } else { IpAddr::from([0u8; 4]) };
+    let sock = std::net::UdpSocket::bind((any, 0))?;
     sock.connect(target)?;
     Ok(sock.local_addr()?.ip())
 }
@@ -356,8 +414,10 @@ async fn serve(a: ServeArgs) -> Result<()> {
         heartbeat_interval,
         telemetry,
         cluster,
+        outbound,
         kms,
     } = a;
+    let outbound = outbound.resolve()?;
     let node_name = node_name
         .or_else(|| {
             std::fs::read_to_string("/proc/sys/kernel/hostname")
@@ -386,7 +446,8 @@ async fn serve(a: ServeArgs) -> Result<()> {
     let data_dir = std::path::absolute(&data_dir)?;
     tokio::fs::create_dir_all(&data_dir).await?;
     let cluster = cluster_config(&bucket, &cluster, &store).await?;
-    tracing::info!(advertise = %cluster.advertise_ip, port = cluster.port, bucket = %cluster.bucket_url, "joining workerd cluster");
+    check_outbound(&outbound, &cluster, &endpoint_ips(&bucket.endpoint()).await.unwrap_or_default(), ops_listen)?;
+    tracing::info!(advertise = %cluster.advertise_ip, bind = %cluster.bind_ip, port = cluster.port, bucket = %cluster.bucket_url, "joining workerd cluster");
     let sys_read_socket = data_dir.join("sys-read.sock");
     let sys_admin_socket = data_dir.join("sys-admin.sock");
     let telemetry_socket = telemetry.then(|| data_dir.join("telemetry.sock"));
@@ -400,6 +461,7 @@ async fn serve(a: ServeArgs) -> Result<()> {
         sys_read_socket: Some(sys_read_socket.clone()),
         sys_admin_socket: Some(sys_admin_socket.clone()),
         telemetry_socket: telemetry_socket.clone(),
+        outbound,
     };
     // The runtime outlives the signal: it stops workerd gracefully,
     // handing Durable Objects to peers, and only then returns.
@@ -420,12 +482,13 @@ async fn serve(a: ServeArgs) -> Result<()> {
             tracing::info!("shutting down");
         }
     };
+    let probe_ip = cfg.cluster.probe_ip();
     let (ready_tx, ready_rx) = tokio::sync::watch::channel(false);
     tokio::select! {
         r = celeiro_runtime::run(cfg, store.clone(), routes.clone(), stats.clone(), ready_tx, shutdown) => r,
         r = celeiro_router::serve(listen, routes, node_name.clone(), stats.clone(), Arc::new(trusted_proxies), ready_rx.clone()) => r,
-        r = celeiro_ops::watch_health(stats.clone(), draining.clone(), ready_rx.clone()) => r,
-        r = celeiro_ops::serve_control(&control_socket, stats.clone(), draining, ready_rx, node_name.clone()) => r,
+        r = celeiro_ops::watch_health(stats.clone(), draining.clone(), ready_rx.clone(), probe_ip) => r,
+        r = celeiro_ops::serve_control(&control_socket, stats.clone(), draining, ready_rx, node_name.clone(), probe_ip) => r,
         r = celeiro_ops::serve(ops_listen, store.clone(), stats.clone(), node_name.clone()) => r,
         r = celeiro_sys::serve(&sys_read_socket, store.clone(), false) => r,
         r = celeiro_sys::serve(&sys_admin_socket, store.clone(), true) => r,

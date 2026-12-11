@@ -38,16 +38,21 @@ Network and disk:
 | | |
 |---|---|
 | Inbound | `:8080` from the load balancer; `:8081` from the load balancer and Prometheus; TCP 7400 and 7401 from the other nodes |
-| Outbound | the store; the internet for Workers' `fetch()` (workerd refuses private addresses) |
+| Outbound | the store; the internet for Workers' `fetch()` (private addresses only with `CELEIRO_OUTBOUND_ALLOW`) |
+| Cluster network | IPv6 ULA, apart from any network Workers may reach ([cluster.md](cluster.md#keep-the-cluster-on-ipv6-workers-networks-on-ipv4)) |
 | Disk | fast and local; contents are disposable |
 
 | variable | default | |
 |---|---|---|
 | `CELEIRO_CLUSTER_ADVERTISE` | the address this node reaches the store from | address the other nodes use for this node |
+| `CELEIRO_CLUSTER_BIND` | the advertised address | address the cluster ports listen on |
 | `CELEIRO_CLUSTER_PORT` | `7400` | first of the two cluster ports |
 | `CELEIRO_CLUSTER_KEY` | generated into the bucket at `cluster/key` | shared secret, ≥32 bytes |
 | `CELEIRO_CLUSTER_STOP_TIMEOUT` | `8` | seconds a stopping node gets to hand off its objects |
-| `CELEIRO_OPS_LISTEN` | `0.0.0.0:8081` | `/livez`, `/readyz` and `/metrics` |
+| `CELEIRO_OPS_LISTEN` | `0.0.0.0:8081` | `/livez`, `/readyz` and `/metrics`; put it on the cluster address when Workers may reach private networks |
+| `CELEIRO_OUTBOUND_ALLOW` | `public` | what Workers' `fetch()` and `connect()` reach: CIDRs, `public`, `private`, `local`, `network` (workerd's `allow`) |
+| `CELEIRO_OUTBOUND_DENY` | none | CIDRs carved out of the allowed ones |
+| `CELEIRO_OUTBOUND_CA` | none | PEM file of CAs trusted besides the browser ones |
 | `CELEIRO_KMS` | none | the KMS whose key seals workers' secrets ([below](#secrets)); without it they are `null` |
 | `CELEIRO_DRAIN_SECONDS` | `5` | seconds `/readyz` answers 503 before a stop |
 | `CELEIRO_TRUSTED_PROXIES` | none | load balancers whose `x-forwarded-for` gives `cf-connecting-ip` (addresses or CIDRs, comma-separated); otherwise it is the TCP peer's address |

@@ -8,7 +8,7 @@ these numbers are a floor, not a benchmark.
 |---|---|
 | Most Durable Objects in one cluster | **109,396**, 0 failed requests while filling |
 | Longest steady run | **25 min, 175,268 requests, 0 errors**, p95 under 300 ms |
-| Acknowledged writes lost in failover tests | **0** of ~150,000 requests, through restarts, deploys and `kill -9` |
+| Acknowledged writes lost in failover tests | **0** of ~230,000 requests, through restarts, deploys and `kill -9`, on IPv4 and IPv6-only cluster networks |
 | Where it broke | waking 105,000 cold objects at once: the bucket choked, the cluster was down 2 minutes and recovered alone |
 
 ## The machine
@@ -77,6 +77,16 @@ being acknowledged.
 | 4 deploys (every node swaps workerd) | 31,000 | 0 | 18 calls; max latency 200 ms |
 | `kill -9` of the node leading D1 and 2 counters | 27,000 | 0 | only that node's objects, for ~20 s |
 | Rolling restart, then 4 deploys | 59,000 | 0 | ~20 calls per handoff |
+
+The same on an IPv6-only cluster network (2026-12-11, workerd 1.20261209.1):
+nodes, bucket and cluster ports on a ULA, no IPv4 between them, Workers
+allowed `public,172.16.0.0/12`. 48 Durable Object counters, 16 clients on
+random nodes and keys:
+
+| Test | Requests | Writes lost | What failed |
+|---|---|---|---|
+| No disruption | 9,946 | 0 | nothing |
+| Rolling restart, a deploy, `kill -9` of one node for 30 s | 73,261 | 0 | 1,718 calls: 53 answered 502, the rest could not connect or lost the connection, as calls to a stopping node do |
 
 What a client sees:
 
