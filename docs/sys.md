@@ -1,13 +1,14 @@
-# SYS: celeiro's own API, for system Workers
+# SYS
 
-The dashboard is an ordinary Worker. What makes them special is a
-`sys` grant, which only the CLI, with the bucket's credentials, can give:
+celeiro's API for system Workers such as the dashboard. A Worker gets it
+through a `sys` grant, which only the CLI, with the bucket's credentials, can
+give:
 
 ```sh
 celeiro deploy -c system/dash --host dash.celeiro.example.com --sys admin
 ```
 
-A granted Worker gets `env.SYS`, a native workerd wrapped binding:
+A granted Worker gets `env.SYS`, a workerd `wrapped` binding:
 
 ```js
 await env.SYS.workers.list()                 // live manifests
@@ -30,8 +31,8 @@ await env.SYS.workers.delete("demo")
 const res = await env.SYS.fetch("/workers/demo/versions")
 ```
 
-Under the hood `env.SYS` is a workerd `wrapped` binding around a `service`
-binding to celeiro's unix socket; every method is one plain HTTP/JSON request
+`env.SYS` wraps a `service` binding to celeiro's unix socket; each method is
+one HTTP/JSON request
 (`GET /workers`, `PUT /workers/<name>`, `POST /workers/<name>/rollback`,
 `GET /nodes`, … — see `crates/celeiro-sys/src/api.rs`).
 
@@ -39,7 +40,7 @@ binding to celeiro's unix socket; every method is one plain HTTP/JSON request
   socket that refuses writes.
 - Deploys made through SYS keep the target Worker's existing grant and can
   never add one, so an admin Worker can't mint new admin Workers.
-- Each node writes `nodes/<node>.json` (health + per-Worker request counts
-  and latency histogram) every 10 s. That's what `nodes.list()`, `/metrics`
-  and the dashboard read: no node talks to another.
+- Each node writes `nodes/<node>.json` (health, per-Worker request counts and
+  latency histogram) every 10 s. `nodes.list()`, `/metrics` and the dashboard
+  read these; nodes do not query each other.
 - The dashboard has no login yet. Keep it on a trusted network.

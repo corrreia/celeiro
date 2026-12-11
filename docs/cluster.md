@@ -1,24 +1,22 @@
 # How the cluster works
 
-How nodes, storage, deploys and leases work. Start with the [README](../README.md) for the overview.
+Nodes, storage, deploys and leases. The [README](../README.md) has the overview.
 
 ## Nodes
 
-**Every node is the same, and any node answers any request.** A node is
-celeiro's router (`:8080`, picks the Worker by `Host`) in front of workerd.
-Put as many as you like behind any load balancer or DNS round-robin. There is
-no coordinator.
+Every node is the same and answers any request: celeiro's router (`:8080`,
+picks the Worker by `Host`) in front of workerd. Put any number behind a load
+balancer or DNS round-robin. There is no coordinator.
 
-**The bucket holds all the state, and is also how nodes coordinate.** Nodes
-register in it, claim Durable Objects in it with conditional writes, and keep
-their leases in it. Deploys are read from it. Nothing else is shared.
+The bucket holds all state and is how nodes coordinate: nodes register in it,
+claim Durable Objects in it with conditional writes, keep their leases in it
+and read deploys from it. Nothing else is shared.
 
 ## Almost everything with state is a Durable Object
 
-The storage is workerd's own: its cluster mode and the Workers it bundles for
-each binding. All but R2 are built on Durable Objects, because a Durable
-Object is the one thing in workerd with a single writer and strong
-consistency.
+Storage is workerd's: its cluster mode and the Workers it bundles for each
+binding. All but R2 are built on Durable Objects, the one thing in workerd
+with a single writer and strong consistency.
 
 | Binding | What it is underneath |
 |---|---|
@@ -30,23 +28,22 @@ consistency.
 | R2 bucket | no Durable Object: each R2 object is one object in the bucket, at `<bucket>/<key>` |
 | Your Durable Object classes | 1 per `idFromName()` / `newUniqueId()` |
 
-So one D1 database or one KV namespace lives on one node at a time, and its
-throughput is one object's. More nodes add capacity for more objects, not for
-a single hot one.
+A D1 database or KV namespace lives on one node at a time, with one object's
+throughput. More nodes add capacity for more objects, not for one hot object.
 
 ## Nodes talk to each other directly
 
 Each Durable Object runs on one node, its leader. A request that reaches
-another node is forwarded to the leader over TCP **7400/7401**. Any node may
-need to reach any other, so the nodes form a flat mesh:
+another node is forwarded to the leader over TCP 7400/7401, so every node must
+reach every other:
 
-- **One address per node**, advertised in the bucket (`nodes/<id>.json`).
-  Every node must reach every other at that address, without NAT. Across
-  networks or regions, use a VPN or overlay and advertise its address.
-- **No membership protocol:** no gossip, no consensus, no internal DNS. Nodes
-  find each other, and learn who leads each object, by reading the bucket.
-- **Unencrypted:** that traffic is only authenticated, by a MAC with the
-  cluster key. Keep ports 7400/7401 open to the other nodes only.
+- Each node advertises one address in the bucket (`workerd/v1/nodes/<id>.json`).
+  The others must reach it there without NAT. Across networks, use a VPN or
+  overlay and advertise its address.
+- There is no membership protocol (gossip, consensus, internal DNS). Nodes
+  find each other and each object's leader by reading the bucket.
+- The traffic is authenticated with a MAC under the cluster key, not
+  encrypted. Open 7400/7401 to the other nodes only.
 
 ## The local disk is a working copy
 
@@ -60,15 +57,16 @@ fast local storage (NVMe, a Kubernetes `emptyDir`), not network storage.
 ## Deploys swap workerd, and objects move
 
 Every node polls the bucket for deploys. On a change it starts a new workerd
-process next to the old one (on the other cluster port), switches the router
-to it, and the old one hands its Durable Objects over before it exits. Calls
-to Durable Objects (KV, D1 and queues included) can fail with a `retryable`
-error while they move: retry them. Under load, this can last a minute or two.
+process beside the old one (on the other cluster port), switches the router to
+it, and the old one hands its Durable Objects over before it exits. Calls to an
+object that is moving (KV, D1 and queues included) fail at once; retry them.
+In the [failover tests](results.md#failover) a handoff failed about 20 calls at
+~200 req/s.
 
 ## The store must be fast
 
 Leases go through the same bucket as the data, with no priority. If the store
-answers too slowly (multi-second listings, 503s under load), lease renewals
-time out and nodes leave the cluster all at once; celeiro restarts them, and
-peers take over a dead node's objects after its 20 s lease. Use a store with
-low latency close to the nodes.
+answers slowly (multi-second listings, 503s under load), lease renewals time
+out and nodes leave the cluster together; celeiro restarts them, and peers take
+over a dead node's objects after its 20 s lease. Use a low-latency store close
+to the nodes. [What it has held](results.md#where-it-broke) has two cases.

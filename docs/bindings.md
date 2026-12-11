@@ -1,7 +1,7 @@
 # Bindings, vars and secrets
 
-A worker is described by its `wrangler.jsonc`, the same file `wrangler` and
-workerd read, so one project runs on all three unchanged:
+A worker is described by its `wrangler.jsonc`, the file wrangler and workerd
+read. The same project runs on all three:
 
 ```jsonc
 {
@@ -39,15 +39,15 @@ celeiro deploy -c path/to/project --host app.internal --label owner=42
 printf %s "$TOKEN" | celeiro secret put API_TOKEN --name app
 ```
 
-Field by field, the config means what it means to workerd
-(`crates/celeiro-storage/src/wrangler/` says where celeiro differs): a KV
+Each field means what it means to workerd
+(`crates/celeiro-storage/src/wrangler/` lists where celeiro differs): a KV
 namespace is its `id`, an R2 bucket its `bucket_name`, a D1 database its
 `database_id`, each falling back to the binding name. Settings for deploys to
 Cloudflare (`observability`, `account_id`, ...) are ignored with a warning;
 unknown fields are errors. Hosts come from `--host` and from `routes` entries
 that are custom domains or bare hostnames; a worker with none is reached only
-through service bindings. Not supported yet:
-environments (`env`) and wrangler.toml; the Secrets Store probably never.
+through service bindings. Not supported yet: environments (`env`) and
+`wrangler.toml`. Not supported: the Secrets Store (below).
 
 `celeiro deploy` builds like wrangler: it runs `build.command`, then bundles
 `main` with esbuild and the flags workerd's own reader uses (`minify` is
@@ -70,15 +70,15 @@ deploys refuse them.
 - **`version_metadata`** is a JSON binding with the version's `id`, an empty
   `tag` and its `timestamp`.
 
-**Vars** are part of a version, as on Cloudflare: strings become text
-bindings, anything else JSON. **Secrets** belong to the worker, not a version:
+Vars are part of a version, as on Cloudflare: strings become text bindings,
+anything else JSON. Secrets belong to the worker, not a version:
 deploys and rollbacks keep them, `celeiro secret put` (or SYS) changes them
 without a deploy, and every node restarts the worker's generation with the new
 value. Their values are kept in the bucket at `secrets/<worker>/`, never in a
 manifest, and reach workerd through its environment, never its config file.
 Two workers can each have a `TOKEN` of their own.
 
-**Secrets are sealed at rest.** Their values sit in the bucket sealed with
+Secrets are sealed at rest: their values sit in the bucket sealed with
 AES-256-GCM under the cluster's data key, at `secrets/key.json`, itself sealed
 by a master key that never leaves the KMS `CELEIRO_KMS` names
 ([running](running.md#secrets)). Reading a secret takes the bucket and the KMS:
@@ -90,18 +90,20 @@ them `null` and the node logs an error; `celeiro secret put` starts them over.
 Secrets written before sealing are read as they are, with a warning, and
 sealed by their next change (the clear copy goes at the change after that).
 
-**The Secrets Store (`secrets_store_secrets`) is probably never going to be
-supported.** workerd
-gives a secret name one value in every store, so in a cluster shared by many
-owners any worker could read any other's by naming it. A secret shared by
-several workers is set on each.
+The Secrets Store (`secrets_store_secrets`) is probably never going to be
+supported by celeiro: workerd gives a secret name one value in every store, so
+in a cluster shared by many owners any worker could read another's by naming
+it. Set a secret shared by several workers on each.
 
-Each is the real Cloudflare API. R2 buckets, KV namespaces, D1 databases and
-queues are shared by name across workers. Differences worth knowing:
+## Differences from Cloudflare
 
-- **Durable Objects:** a node that stops hands its objects to peers first. A
-  node that *crashes* leaves them unreachable until its 20 s lease expires;
-  calls fail fast with a `retryable` error meanwhile (see `examples/demo`).
+Every binding is workerd's implementation of the Cloudflare API. R2 buckets,
+KV namespaces, D1 databases and queues are shared by name across workers.
+
+- **Durable Objects:** a node that stops hands its objects to peers first;
+  calls to an object that is moving fail at once. A node that crashes leaves
+  its objects unreachable until its 20 s lease expires; meanwhile calls hang
+  5–10 s and fail ([results](results.md#failover)).
 - **KV** caches reads on each node for `cacheTtl` (default 60 s), like
   Cloudflare: a write is seen at once on the node that made it, elsewhere
   within the TTL.
@@ -121,6 +123,6 @@ queues are shared by name across workers. Differences worth knowing:
 - Rate limits and Workflows are called over JS RPC: compatibility date
   2024-04-03 or later.
 
-Smoke tests of a cluster's R2 and KV (workerd's bindings, wired by celeiro):
-`examples/r2-test` and `examples/kv-test` (see headers).
+Smoke tests for a cluster's R2 and KV: `examples/r2-test` and
+`examples/kv-test` (usage in their headers).
 

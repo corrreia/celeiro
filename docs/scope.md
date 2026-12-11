@@ -1,34 +1,28 @@
-# Scope: what celeiro is for
+# Scope
 
-workerd's cluster mode runs **one application** per cluster: every instance
-runs the same configuration, and there is no account service, multi-tenant
-scheduler or managed ingress ([workerd limitations](https://workerd.dev/docs/limitations/)).
-
-**celeiro runs many Workers, owned by many people, on one cluster.** It is the
-platform layer around workerd: a self-hosted "Workers for Platforms".
-
-Everything else (the runtime, the bindings, the storage behind them, the
-clustering of Durable Objects) is workerd's, used as is. See
-[architecture.md](architecture.md) for who does what today.
+workerd's cluster mode runs one application per cluster: every instance
+runs the same configuration, with no accounts, multi-tenant scheduling or
+ingress ([workerd limitations](https://workerd.dev/docs/limitations/)).
+celeiro runs many Workers, owned by many people, on one cluster: a
+self-hosted "Workers for Platforms". The runtime, bindings, storage and
+clustering are workerd's ([architecture](architecture.md)).
 
 ## The rule
 
-1. **Upstream first.** If workerd does it, or says it will, celeiro uses
-   workerd's version and deletes its own.
-2. **Never re-implement a Cloudflare binding.** celeiro wires workerd's
-   bundled Workers (`kv.js`, `d1.js`, `queues.js`, ...) and ships no storage
-   code. Its own bindings are fine when they expose the platform layer, with
-   no Cloudflare equivalent: `env.SYS` is one.
-3. **Thin couplings.** Every place that depends on workerd internals is listed
-   below, with what replaces it upstream.
-4. **Contribute what is generic.** A feature any workerd user would want goes
-   upstream as a PR, not into celeiro.
-5. **Same names, same data.** Where celeiro names or stores something workerd
-   also names (Durable Object keys, store paths, what a wrangler field means,
-   how `main` is bundled), it uses workerd's choice exactly, so moving a
-   Worker to plain workerd moves its data with it.
+1. Upstream first: if workerd does it, or will, celeiro uses workerd's
+   version and deletes its own.
+2. Never re-implement a Cloudflare binding: wire workerd's bundled Workers
+   (`kv.js`, `d1.js`, `queues.js`, ...). celeiro's own bindings expose the
+   platform layer and have no Cloudflare equivalent (`env.SYS`).
+3. Every dependency on workerd internals is listed below, with what replaces
+   it upstream.
+4. A feature any workerd user would want goes upstream as a PR.
+5. Where celeiro names or stores something workerd also names (Durable Object
+   keys, store paths, a wrangler field's meaning, how `main` is bundled), it
+   uses workerd's choice exactly, so a Worker moved to plain workerd keeps its
+   data.
 
-## Goals (celeiro's own work)
+## Goals
 
 | Area | What | Why workerd won't |
 |---|---|---|
@@ -53,19 +47,17 @@ clustering of Durable Objects) is workerd's, used as is. See
 
 ## Open question: untrusted code
 
-workerd is not a hardened sandbox. While that holds, celeiro assumes **every
-tenant's code is trusted**. Running untrusted tenants needs an isolation
-boundary celeiro does not have yet (a workerd process or VM per tenant). Decide
-this before advertising multi-tenancy to strangers.
+workerd is not a hardened sandbox, so celeiro assumes every tenant's code is
+trusted. Untrusted tenants need an isolation boundary celeiro does not have (a
+workerd process or VM per tenant).
 
 ## Couplings to workerd internals
 
-Pinned to one workerd release. Re-check each row on every bump:
-Read workerd's source at the pinned tag (`v` + `WORKERD_VERSION` in
-`scripts/fetch-workerd.sh`), not its website, which lags.
-`scripts/check-workerd.sh` looks for each name below in the pinned binary,
-where the bundled Workers' source is embedded, and the tests of `ids.rs` and
-`inventory.rs` cover the bucket layout.
+celeiro pins one workerd release. On every bump, re-check each row against
+workerd's source at the pinned tag (`v` + `WORKERD_VERSION` in
+`scripts/fetch-workerd.sh`); its website lags. `scripts/check-workerd.sh` looks
+for each name in the pinned binary, which embeds the bundled Workers' source;
+the tests of `ids.rs` and `inventory.rs` cover the bucket layout.
 
 | Where | Depends on | Exit when |
 |---|---|---|
@@ -88,37 +80,32 @@ where the bundled Workers' source is embedded, and the tests of `ids.rs` and
 
 ## Status
 
-Works: deploy / redeploy / rollback / delete with hot reload,
-multiple nodes, workerd crash restart, R2, KV, Durable Objects, D1, Queues,
-Cron, Workflows, rate limits, service bindings, Worker Loaders, static assets,
-bundling with esbuild, SYS, a dashboard Worker, health checks and
-Prometheus metrics, on
-S3-compatible stores (keys, a keys file, EKS Pod Identity or an ECS task role),
-Google Cloud Storage (a service account key or the metadata server, so GKE
-Workload Identity) or Azure Blob Storage (an account key or AKS Workload
-Identity), all reached by workerd natively, with workerd's variables.
-Secrets sealed at rest under a KMS key (local, AWS KMS, Cloud KMS or Key
-Vault; the cloud ones tested only against local stand-ins of their APIs).
+Works:
+
+- deploy, redeploy, rollback and delete with hot reload, from a worker's
+  `wrangler.jsonc`: bundling with esbuild, `build.command`, multiple modules,
+  `assets`, `vars`, `exports`, `version_metadata`;
+- R2, KV, Durable Objects, D1, Queues, Cron, Workflows, rate limits, service
+  bindings, Worker Loaders, static assets, WebSockets through the router;
+- secrets per worker, sealed at rest under a KMS key (local, AWS KMS, Cloud
+  KMS or Key Vault; the cloud ones tested only against local stand-ins of
+  their APIs);
+- multiple nodes, workerd crash restarts, drain, `/livez`, `/readyz`,
+  Prometheus metrics, SYS and a dashboard Worker;
+- S3-compatible stores (keys, a keys file, EKS Pod Identity, an ECS task
+  role), Google Cloud Storage (a service account key or the metadata server,
+  so GKE Workload Identity) and Azure Blob Storage (an account key or AKS
+  Workload Identity), all reached by workerd with its own variables.
+
+Refused: `secrets_store_secrets` (one value per name across every owner) and
+environments (`env`).
 
 Not yet: TLS, Azure VM managed identity (workerd takes only Workload
-Identity), admission
-control (a burst on cold Durable Objects can overload the store), changing
-`CELEIRO_KMS` once secrets are sealed.
+Identity), admission control (a burst on cold Durable Objects can overload
+the store), changing `CELEIRO_KMS` once secrets are sealed.
 
 ## Next
 
-Ordered by what makes celeiro a platform, not a runtime:
-
-1. ~~Secrets and vars per Worker.~~ Done: `vars` are text/JSON bindings,
-   secrets are `fromEnvironment` bindings fed by each node, as workerd's own
-   reader does for the Secrets Store, and sealed at rest under a KMS key.
-2. ~~Accept the same `wrangler.jsonc` workerd reads.~~ Done for the fields
-   celeiro can serve (`crates/celeiro-storage/src/wrangler/`);
-   `secrets_store_secrets` (one value per name across every owner) and
-   environments are refused.
-3. ~~Multi-module bundles (and bundling `main`, as wrangler and workerd do).~~
-   Done, with `build.command`, `assets`, `services`, `worker_loaders`,
-   `exports` and `version_metadata`.
-4. TLS through the router (WebSockets pass through it).
-5. Dashboard login; grants per tenant.
-6. Quotas and admission control per tenant.
+1. TLS through the router.
+2. Dashboard login; grants per tenant.
+3. Quotas and admission control per tenant.

@@ -10,9 +10,8 @@ address, a load balancer in front of the ops ports
 come once per node. A node that stops writing heartbeats shows
 `celeiro_node_up 0`; its counters drop out. Renders are cached 5 s.
 
-It describes the platform as a whole: how much is deployed, how
-busy and how fast it is, and how much it stores. Per-node series carry
-`node`; sum it away for cluster totals. Other labels are small fixed sets
+The series cover the platform as a whole: what is deployed, load, latency
+and storage. Per-node series carry `node`; sum it away for cluster totals. Other labels are small fixed sets
 (`op`, `handler`, `code`, `access`, `kind`), never a worker, database or
 bucket, so the number of series doesn't grow with what you deploy.
 
@@ -25,8 +24,8 @@ bucket, so the number of series doesn't grow with what you deploy.
 | A listing of the bucket (every 60 s at most) | `celeiro_storage_bytes{area}`, `celeiro_storage_objects{area}`, `celeiro_resource_storage_bytes{kind}`, `celeiro_r2_objects`, `celeiro_do_objects`, `celeiro_workflow_instances`, `celeiro_queue_shards`, `celeiro_storage_orphaned_bytes`, `celeiro_storage_orphaned_objects`; `celeiro_inventory_up` (0 while no listing could be read), `celeiro_inventory_age_seconds`, `celeiro_inventory_scan_seconds` |
 | The node that answers | `celeiro_metrics_render_seconds` |
 
-For figures per worker, database or bucket (per customer, say), write a
-metrics Worker of your own with `--sys read`: `env.SYS.nodes.list()` returns
+For figures per worker, database or bucket, write a metrics Worker with
+`--sys read`: `env.SYS.nodes.list()` returns
 each node's heartbeat with its trace counts by worker, binding and Durable
 Object, `env.SYS.inventory()` the bucket's usage by database, bucket and
 class, and `env.SYS.workers.list()` the manifests. The built-in renderer,
@@ -40,6 +39,7 @@ Storage is attributed by computing each object's path the way workerd does
 (`do/<namespace hash>/<object id>`), so nothing is asked of workerd.
 
 Costs and limits:
+
 - **Throughput:** in a local benchmark of a page making about 15 binding
   calls per request, it cost about 6% of throughput. Turn it off with
   `CELEIRO_TELEMETRY=false`. Router metrics, process metrics and storage

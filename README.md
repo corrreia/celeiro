@@ -14,6 +14,10 @@ S3-compatible bucket, Google Cloud Storage or Azure Blob Storage.
 > **Experimental.** celeiro is built on workerd's cluster mode, which workerd
 > marks experimental, and pins one workerd release.
 
+Tested on one desktop with four nodes: 109,396 Durable Objects, and no
+acknowledged write lost through restarts, deploys and `kill -9`
+([results](docs/results.md)).
+
 ## Deploys
 
 <p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/deploys-dark.svg"><img src="docs/img/deploys.svg" alt="Three Worker projects are deployed into the bucket; every node renders the same workerd config from them" width="820"></picture></p>
@@ -116,6 +120,7 @@ supported yet: `env`, `wrangler.toml`; probably never: `secrets_store_secrets`. 
 | [SYS](docs/sys.md) | API for system Workers |
 | [Metrics](docs/metrics.md) | `/metrics` series |
 | [Naming](docs/naming.md) | names, hosts and labels |
+| [What it has held](docs/results.md) | scale, load and failover tests, and what broke |
 
 `stress/` has a load test with hundreds of apps using every binding.
 

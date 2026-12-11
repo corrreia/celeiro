@@ -65,3 +65,4 @@ commits.
 | [docs/metrics.md](docs/metrics.md) | every `/metrics` series |
 | [docs/naming.md](docs/naming.md) | the shared namespace: Worker names, hosts, labels |
 | [docs/running.md](docs/running.md) | running nodes |
+| [docs/results.md](docs/results.md) | scale, load and failover results, and what broke |

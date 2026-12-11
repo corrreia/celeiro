@@ -28,13 +28,12 @@ Each node also has an ops port, `:8081`, for load balancers and Prometheus:
 - `GET /metrics`: the whole cluster, the same on every node
   ([metrics.md](metrics.md)). Scrape one address, not every node.
 
-To take a node out of service without stopping it (maintenance, a closer
-look), run `celeiro drain` on it, and `celeiro undrain` to bring it back.
-Requests in flight finish; a restart undrains it. Both go through a unix
-socket in the data dir, so only the node's user and root can use them
-(`docker exec <node> celeiro drain` in a container).
+`celeiro drain` on a node takes it out of service without stopping it;
+`celeiro undrain` or a restart brings it back. Requests in flight finish. Both
+use a unix socket in the data dir, so only the node's user and root can run
+them (`docker exec <node> celeiro drain` in a container).
 
-What a node needs:
+Network and disk:
 
 | | |
 |---|---|
