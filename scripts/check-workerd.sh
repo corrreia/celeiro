@@ -19,18 +19,16 @@ need() { # <where celeiro depends on it> <literal text>
   fi
 }
 
-# config.rs: bundled Worker paths and their Durable Object classes.
-for m in r2 kv d1 queues cron ratelimit workflows secrets-store; do
-  need "config.rs: bundled module" "/workerd/$m.js"
+# config/: bundled Worker paths and their Durable Object classes.
+for m in r2 kv d1 queues cron ratelimit workflows; do
+  need "config/: bundled module" "/workerd/$m.js"
 done
-need "config.rs: KV's class" "export class KVNamespace"
-need "config.rs: D1's class" "export class D1Database"
-need "config.rs: queues' class" "export class QueueShard"
-need "config.rs: cron's class" "export class Schedule"
-need "config.rs: rate limit entrypoint" "export class RateLimit"
-need "config.rs: secrets store entrypoint" "class SecretsStoreSecret"
-need "config.rs: secrets store value binding" 'env:${name}'
-need "config.rs: Workflow API entrypoint" "WorkflowBinding"
+need "config/: KV's class" "export class KVNamespace"
+need "config/: D1's class" "export class D1Database"
+need "config/: queues' class" "export class QueueShard"
+need "config/: cron's class" "export class Schedule"
+need "config/: rate limit entrypoint" "export class RateLimit"
+need "config/: Workflow API entrypoint" "WorkflowBinding"
 
 # workerd.rs: names the inventory recomputes.
 need "workerd.rs: QUEUE_SHARDS" "const SHARDS = 1024;"

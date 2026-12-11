@@ -15,7 +15,6 @@
 //! span: D1's rows come from the binding's `d1_*` spans.
 
 use std::collections::{BTreeMap, HashMap};
-use std::convert::Infallible;
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,15 +22,14 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use bytes::Bytes;
-use celeiro_router::LATENCY_BUCKETS_MS;
+use celeiro_router::{LATENCY_BUCKETS_MS, observe_latency};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
-use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
-use hyper_util::rt::TokioIo;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::net::UnixListener;
+
+use crate::unix_http;
 
 /// workerd batches up to 1 MiB per POST; leave room.
 const MAX_BODY: usize = 16 * 1024 * 1024;
@@ -61,12 +59,7 @@ impl Series {
         self.n += 1;
         self.err += u64::from(err);
         self.ms += ms;
-        for (i, le) in LATENCY_BUCKETS_MS.iter().enumerate() {
-            if ms <= *le as f64 {
-                self.b[i] += 1;
-            }
-        }
-        *self.b.last_mut().unwrap() += 1;
+        observe_latency(&mut self.b, ms);
     }
 }
 
@@ -180,77 +173,89 @@ impl Telemetry {
 
     fn span(&self, inner: &mut Inner, service: &str, span: &Value) {
         let name = span.get("name").and_then(Value::as_str).unwrap_or("");
-        let a = attrs(span);
-        let get = |k: &str| a.get(k).map(String::as_str).unwrap_or("");
-        let num = |k: &str| a.get(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
         let ms = duration_ms(span);
         let failed = span.pointer("/status/code").and_then(Value::as_u64) == Some(2);
-        let svc = || service.to_string();
+        let a = attrs(span);
+        match a.get("cloudflare.handler_type") {
+            Some(handler) => self.invocation(inner, service, handler, &a, ms, failed),
+            None => self.call(inner, service, name, &a, ms, failed),
+        }
+    }
 
-        if let Some(handler) = a.get("cloudflare.handler_type") {
-            let object = a.get("cloudflare.durable_object.id");
-            let class = match object {
-                Some(_) => get("cloudflare.entrypoint").to_string(),
-                None => String::new(),
-            };
-            let err = failed || get("cloudflare.outcome") != "ok";
-            if let Some(id) = object {
-                inner
-                    .active
-                    .insert((svc(), class.clone(), id.clone()), Instant::now());
-            }
-            self.observe(
+    /// A span workerd opens for an invocation of a worker: a request, an
+    /// event, an RPC call, a Durable Object's.
+    fn invocation(&self, inner: &mut Inner, service: &str, handler: &str, a: &Attrs, ms: f64, failed: bool) {
+        let get = |k: &str| a.get(k).map(String::as_str).unwrap_or("");
+        let num = |k: &str| a.get(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+        let svc = || service.to_string();
+        let object = a.get("cloudflare.durable_object.id");
+        let class = match object {
+            Some(_) => get("cloudflare.entrypoint").to_string(),
+            None => String::new(),
+        };
+        let err = failed || get("cloudflare.outcome") != "ok";
+        if let Some(id) = object {
+            inner
+                .active
+                .insert((svc(), class.clone(), id.clone()), Instant::now());
+        }
+        self.observe(
+            inner,
+            "invocation",
+            vec![
+                ("service", svc()),
+                ("handler", handler.to_string()),
+                ("class", class.clone()),
+            ],
+            ms,
+            err,
+            &[],
+        );
+        match handler {
+            "scheduled" => self.observe(
                 inner,
-                "invocation",
-                vec![
-                    ("service", svc()),
-                    ("handler", handler.clone()),
-                    ("class", class.clone()),
-                ],
+                "cron",
+                vec![("service", svc()), ("cron", get("faas.cron").to_string())],
                 ms,
                 err,
                 &[],
-            );
-            match handler.as_str() {
-                "scheduled" => self.observe(
-                    inner,
-                    "cron",
-                    vec![("service", svc()), ("cron", get("faas.cron").to_string())],
-                    ms,
-                    err,
-                    &[],
-                ),
-                "queue" => self.observe(
-                    inner,
-                    "queue_batch",
-                    vec![
-                        ("service", svc()),
-                        ("queue", get("cloudflare.queue.name").to_string()),
-                    ],
-                    ms,
-                    err,
-                    &[("messages", num("cloudflare.queue.batch_size"))],
-                ),
-                "jsrpc" if class == "D1Database" => {
-                    if let Some(id) = object {
-                        self.observe(
-                            inner,
-                            "d1_db",
-                            vec![
-                                ("object", id.clone()),
-                                ("method", get("jsrpc.method").to_string()),
-                            ],
-                            ms,
-                            err,
-                            &[],
-                        );
-                    }
+            ),
+            "queue" => self.observe(
+                inner,
+                "queue_batch",
+                vec![
+                    ("service", svc()),
+                    ("queue", get("cloudflare.queue.name").to_string()),
+                ],
+                ms,
+                err,
+                &[("messages", num("cloudflare.queue.batch_size"))],
+            ),
+            "jsrpc" if class == "D1Database" => {
+                if let Some(id) = object {
+                    self.observe(
+                        inner,
+                        "d1_db",
+                        vec![
+                            ("object", id.clone()),
+                            ("method", get("jsrpc.method").to_string()),
+                        ],
+                        ms,
+                        err,
+                        &[],
+                    );
                 }
-                _ => {}
             }
-            return;
+            _ => {}
         }
+    }
 
+    /// A span for a call a worker made: a binding (KV, R2, D1, queues, a
+    /// Durable Object's storage) or a subrequest.
+    fn call(&self, inner: &mut Inner, service: &str, name: &str, a: &Attrs, ms: f64, failed: bool) {
+        let get = |k: &str| a.get(k).map(String::as_str).unwrap_or("");
+        let num = |k: &str| a.get(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+        let svc = || service.to_string();
         if let Some(op) = name.strip_prefix("kv_") {
             let cache = get("cloudflare.kv.response.cache_status").to_ascii_lowercase();
             let labels = vec![
@@ -365,7 +370,10 @@ fn arr<'a>(v: &'a Value, k: &str) -> &'a [Value] {
 }
 
 /// OTLP attributes as strings: `{"key": k, "value": {"stringValue" | "intValue" | …: v}}`.
-fn attrs(v: &Value) -> HashMap<String, String> {
+/// A span's attributes, as text.
+type Attrs = HashMap<String, String>;
+
+fn attrs(v: &Value) -> Attrs {
     arr(v, "attributes")
         .iter()
         .filter_map(|a| {
@@ -394,38 +402,18 @@ fn duration_ms(span: &Value) -> f64 {
 
 /// Serves OTLP/HTTP JSON on `socket` until the process ends.
 pub async fn serve(socket: &Path, telemetry: std::sync::Arc<Telemetry>) -> Result<()> {
-    let _ = std::fs::remove_file(socket);
-    let listener = UnixListener::bind(socket)?;
+    let listener = unix_http::bind(socket, None)?;
     telemetry.enabled.store(true, Ordering::Relaxed);
     tracing::info!(socket = %socket.display(), "telemetry collector listening");
-    loop {
-        let (stream, _) = listener.accept().await?;
+    unix_http::serve(listener, "telemetry", move |req| {
         let telemetry = telemetry.clone();
-        tokio::spawn(async move {
-            let svc = service_fn(move |req: Request<Incoming>| {
-                let telemetry = telemetry.clone();
-                async move { Ok::<_, Infallible>(handle(req, &telemetry).await) }
-            });
-            if let Err(e) = hyper::server::conn::http1::Builder::new()
-                .serve_connection(TokioIo::new(stream), svc)
-                .await
-            {
-                tracing::debug!(error = %e, "telemetry connection error");
-            }
-        });
-    }
+        async move { handle(req, &telemetry).await }
+    })
+    .await
 }
 
 async fn handle(req: Request<Incoming>, telemetry: &Telemetry) -> Response<Full<Bytes>> {
-    let reply = |status: StatusCode, body: &'static str| {
-        let mut r = Response::new(Full::new(Bytes::from_static(body.as_bytes())));
-        *r.status_mut() = status;
-        r.headers_mut().insert(
-            hyper::header::CONTENT_TYPE,
-            hyper::header::HeaderValue::from_static("application/json"),
-        );
-        r
-    };
+    let reply = |status: StatusCode, body: &'static str| unix_http::reply(status, "application/json", body);
     let path = req.uri().path().to_string();
     let body = match Limited::new(req.into_body(), MAX_BODY).collect().await {
         Ok(b) => b.to_bytes(),

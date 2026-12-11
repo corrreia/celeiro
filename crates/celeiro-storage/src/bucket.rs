@@ -170,8 +170,7 @@ impl Bucket {
     fn parse(url: &str, var: impl Fn(&str) -> Option<String>) -> Result<Self> {
         let env = |k: &str| var(k).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
         let need = |k: &str| env(k).with_context(|| format!("set {k}"));
-        let vars: Vec<(String, String)> =
-            VARS.iter().filter_map(|k| Some((k.to_string(), env(k)?))).collect();
+        let vars = credential_vars(&var);
         let Some((scheme, rest)) = url.trim().split_once("://") else {
             bail!("CELEIRO_BUCKET must be s3://<bucket>/<prefix>, gs://<bucket>/<prefix> or az://<container>/<prefix>");
         };
@@ -270,15 +269,9 @@ impl Bucket {
 
     pub(crate) fn object_store(&self) -> Result<Arc<dyn ObjectStore>> {
         Ok(match &self.backend {
-            Backend::S3 {
-                endpoint,
-                region,
-                keys,
-            } => {
+            Backend::S3 { region, keys, .. } => {
                 let credentials = keys.provider(&self.vars)?;
-                let endpoint = endpoint
-                    .clone()
-                    .unwrap_or_else(|| format!("https://s3.{region}.amazonaws.com"));
+                let endpoint = self.endpoint();
                 let b = AmazonS3Builder::new()
                     .with_bucket_name(&self.name)
                     .with_region(region)

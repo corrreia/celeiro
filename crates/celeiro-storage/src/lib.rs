@@ -18,8 +18,7 @@ pub use workers::{
     MAX_ASSET_BYTES, MAX_ASSET_FILES, MAX_MODULES, Module, ModuleKind, QueueBinding, ServiceBinding, Upload,
     WorkerLoaderBinding, validate_file_path, version_timestamp,
     QueueConsumer, R2BucketBinding, RateLimitBinding, SecretsRef, SysAccess, WorkerManifest, WorkerVersion,
-    WorkflowBinding, parse_label, validate_binding_name, validate_bucket_name, validate_compatibility_date, validate_cron,
-    validate_host, validate_labels, validate_worker_name, validate_workflow_name,
+    WorkflowBinding, durable_object_classes, parse_label, queue_names, validate_compatibility_date, validate_worker_name, workflow_owners,
 };
 
 use std::sync::Arc;
@@ -111,22 +110,7 @@ impl Store {
 
     /// Keys under `prefix`, relative to the store prefix.
     pub async fn list(&self, prefix: &str) -> Result<Vec<String>> {
-        let base = self.key(prefix);
-        let strip = self.prefix.as_ref().len();
-        let metas: Vec<_> = self
-            .inner
-            .list(Some(&base))
-            .try_collect()
-            .await
-            .with_context(|| format!("list {prefix}"))?;
-        Ok(metas
-            .into_iter()
-            .map(|m| {
-                m.location.as_ref()[strip..]
-                    .trim_start_matches('/')
-                    .to_string()
-            })
-            .collect())
+        Ok(self.list_sizes(prefix).await?.into_iter().map(|(k, _)| k).collect())
     }
 
     /// Keys under `prefix` with their sizes in bytes, relative to the store prefix.
@@ -146,6 +130,14 @@ impl Store {
                 (key, m.size)
             })
             .collect())
+    }
+
+    /// The JSON object at `key`, if there is one.
+    pub async fn get_json<T: serde::de::DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
+        match self.get(key).await? {
+            Some(raw) => Ok(Some(serde_json::from_slice(&raw).with_context(|| format!("reading {key}"))?)),
+            None => Ok(None),
+        }
     }
 
     /// Create only if absent (`If-None-Match: *`, or generation 0 on Cloud Storage).

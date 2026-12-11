@@ -31,8 +31,8 @@ The full rule, goals and non-goals: [docs/scope.md](docs/scope.md).
 | Path | What |
 |---|---|
 | `crates/celeiro-cli` | the `celeiro` binary; `deploy` builds, bundles and uploads a project |
-| `crates/celeiro-runtime` | renders workerd's config (`config.rs`), runs and swaps generations |
-| `crates/celeiro-storage` | bucket access, Worker manifests (`workers.rs`), `wrangler.jsonc` reader (`wrangler.rs`), names shared with workerd (`workerd.rs`) |
+| `crates/celeiro-runtime` | renders workerd's config (`config/`), runs and swaps generations |
+| `crates/celeiro-storage` | bucket access, Worker manifests (`workers/`), `wrangler.jsonc` reader (`wrangler/`), names shared with workerd (`workerd.rs`) |
 | `crates/celeiro-router` | Host → Worker ingress, WebSockets included |
 | `crates/celeiro-sys` | SYS API, node heartbeats, traces, bucket inventory |
 | `crates/celeiro-ops` | `/livez`, `/readyz`, `/metrics` |

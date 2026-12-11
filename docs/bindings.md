@@ -40,7 +40,7 @@ printf %s "$TOKEN" | celeiro secret put API_TOKEN --name app
 ```
 
 Field by field, the config means what it means to workerd
-(`crates/celeiro-storage/src/wrangler.rs` says where celeiro differs): a KV
+(`crates/celeiro-storage/src/wrangler/` says where celeiro differs): a KV
 namespace is its `id`, an R2 bucket its `bucket_name`, a D1 database its
 `database_id`, each falling back to the binding name. Settings for deploys to
 Cloudflare (`observability`, `account_id`, ...) are ignored with a warning;

@@ -8,7 +8,7 @@
 //! `x-forwarded-for` that no trusted proxy added.
 
 pub mod stats;
-pub use stats::{Health, LATENCY_BUCKETS_MS, Stats, WorkerStats};
+pub use stats::{Health, LATENCY_BUCKETS_MS, Stats, WorkerStats, add_buckets, observe_latency};
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};

@@ -1,0 +1,241 @@
+//! One worker's definition: its service, socket, modules, Durable Objects,
+//! Workflows engine and bindings.
+
+use super::*;
+
+/// Defines worker `w`, the `i`th, with its service and socket.
+pub(super) fn define(
+    out: &mut Out,
+    i: usize,
+    w: &LocalWorker<'_>,
+    names: &BTreeSet<&str>,
+    classes: &BTreeMap<&str, Vec<(&str, &str)>>,
+    workflow_owner: &BTreeMap<&str, &str>,
+) -> Result<()> {
+    let m = w.manifest;
+    validate_compatibility_date(&m.compatibility_date)?;
+    for f in &m.compatibility_flags {
+        if f.is_empty() || !f.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            bail!("worker {}: invalid compatibility flag {f:?}", m.name);
+        }
+    }
+    let Some(socket) = w.socket.to_str() else {
+        bail!("non-utf8 socket path")
+    };
+
+    writeln!(out.services, "    (name = {}, worker = .w{i}),", q(&m.name))?;
+    let front = match (&m.assets, w.assets_dir) {
+        (Some(a), Some(dir)) => {
+            let Some(dir) = dir.to_str() else { bail!("non-utf8 assets path") };
+            writeln!(
+                out.services,
+                "    (name = {}, assets = (path = {}, config = {}, userWorker = {})),",
+                q(&assets_service(&m.name)),
+                q(dir),
+                q(&a.config.to_string()),
+                q(&m.name)
+            )?;
+            assets_service(&m.name)
+        }
+        (Some(_), None) => bail!("worker {}: its assets were not materialized", m.name),
+        (None, _) => m.name.clone(),
+    };
+    writeln!(
+        out.sockets,
+        "    (name = {}, address = {}, http = (), service = {}),",
+        q(&format!("s{i}")),
+        q(&format!("unix:{socket}")),
+        q(&front)
+    )?;
+    let flags: Vec<String> = m.compatibility_flags.iter().map(|f| q(f)).collect();
+    let wfs = owned(m, workflow_owner);
+    let bindings = bindings(m, names, &wfs)?;
+    let actors = actors(m, classes, !wfs.is_empty());
+    let engine = engine(m, &wfs);
+    let modules = modules(w);
+    write!(
+        out.defs,
+        "\nconst w{i} :Workerd.Worker = (\n  modules = [ {} ],\n  compatibilityDate = {},\n  compatibilityFlags = [{}],\n{actors}{engine}  bindings = [{}],\n);\n",
+        modules.join(", "),
+        q(&m.compatibility_date),
+        flags.join(", "),
+        bindings.join(", ")
+    )?;
+    Ok(())
+}
+
+/// The worker's bindings, in the order workerd gets them.
+fn bindings(m: &WorkerManifest, names: &BTreeSet<&str>, wfs: &[&WorkflowBinding]) -> Result<Vec<String>> {
+    let mut bindings = Vec::new();
+    for (k, v) in &m.vars {
+        bindings.push(match v {
+            serde_json::Value::String(s) => format!("(name = {}, text = {})", q(k), q(s)),
+            other => format!("(name = {}, json = {})", q(k), q(&other.to_string())),
+        });
+    }
+    for name in m.secrets.iter().flat_map(|r| &r.names) {
+        bindings.push(format!(
+            "(name = {}, fromEnvironment = {})",
+            q(name),
+            q(&secret_env(&m.name, name))
+        ));
+    }
+    for b in &m.r2_buckets {
+        bindings.push(format!(
+            "(name = {}, r2Bucket = {})",
+            q(&b.binding),
+            with_props(R2, json!({ "bucket": b.bucket }))
+        ));
+    }
+    for b in &m.kv_namespaces {
+        bindings.push(format!(
+            "(name = {}, kvNamespace = {})",
+            q(&b.binding),
+            with_props(KV, json!({ "namespace": b.namespace }))
+        ));
+    }
+    for b in &m.durable_objects {
+        bindings.push(format!(
+            "(name = {}, durableObjectNamespace = (className = {}, serviceName = {}))",
+            q(&b.binding),
+            q(&b.class),
+            q(b.owner(&m.name))
+        ));
+    }
+    for b in &m.d1_databases {
+        bindings.push(format!(
+            "(name = {}, wrapped = (moduleName = \"cloudflare-internal:d1-api\", innerBindings = [(name = \"fetcher\", service = {})]))",
+            q(&b.binding),
+            with_props(D1, json!({ "database": b.database }))
+        ));
+    }
+    for b in &m.queues {
+        bindings.push(format!(
+            "(name = {}, queue = {})",
+            q(&b.binding),
+            with_props(QUEUES, json!({ "queue": b.queue }))
+        ));
+    }
+    for b in &m.ratelimits {
+        bindings.push(format!(
+            "(name = {}, service = (name = {}, entrypoint = \"RateLimit\", props = (json = {})))",
+            q(&b.binding),
+            q(RATELIMIT),
+            q(&json!({ "namespace": b.namespace, "limit": b.limit, "period": b.period }).to_string())
+        ));
+    }
+    for wf in wfs {
+        bindings.push(format!(
+            "(name = {}, wrapped = (moduleName = \"cloudflare-internal:workflows-api\", innerBindings = [(name = \"fetcher\", service = {})]))",
+            q(&wf.binding),
+            workflow_api(&m.name, &wf.name)
+        ));
+    }
+    for b in &m.services {
+        if !names.contains(b.service.as_str()) {
+            // Deploys check the target exists; it was deleted since.
+            tracing::warn!(worker = %m.name, binding = %b.binding, service = %b.service, "service binding to a worker that is not deployed; leaving it out");
+            continue;
+        }
+        let mut d = format!("(name = {}", q(&b.service));
+        if let Some(e) = &b.entrypoint {
+            write!(d, ", entrypoint = {}", q(e))?;
+        }
+        if let Some(p) = &b.props {
+            write!(d, ", props = (json = {})", q(&p.to_string()))?;
+        }
+        bindings.push(format!("(name = {}, service = {d}))", q(&b.binding)));
+    }
+    for b in &m.worker_loaders {
+        bindings.push(format!("(name = {}, workerLoader = ())", q(&b.binding)));
+    }
+    if let Some(b) = &m.version_metadata {
+        let meta = json!({ "id": m.version, "tag": "", "timestamp": version_timestamp(&m.version).unwrap_or_default() });
+        bindings.push(format!("(name = {}, json = {})", q(b), q(&meta.to_string())));
+    }
+    if let Some(b) = m.assets.as_ref().and_then(|a| a.binding.as_ref()) {
+        bindings.push(format!(
+            "(name = {}, service = (name = {}, entrypoint = \"AssetWorker\"))",
+            q(b),
+            q(&assets_service(&m.name))
+        ));
+    }
+    if let Some(access) = m.sys {
+        bindings.push(format!(
+            "(name = \"SYS\", wrapped = (moduleName = \"celeiro:sys\", innerBindings = [(name = \"api\", service = {})]))",
+            q(&sys_service(access))
+        ));
+    }
+    Ok(bindings)
+}
+
+/// The worker's Durable Object namespaces and their storage. A worker
+/// running Workflows needs the storage even without classes of its own.
+fn actors(m: &WorkerManifest, classes: &BTreeMap<&str, Vec<(&str, &str)>>, runs_workflows: bool) -> String {
+    match classes.get(m.name.as_str()) {
+        Some(cs) => {
+            let ns: Vec<String> = cs
+                .iter()
+                .map(|(c, key)| {
+                    format!(
+                        "(className = {}, uniqueKey = {}, enableSql = true)",
+                        q(c),
+                        q(&class_unique_key(&m.name, key))
+                    )
+                })
+                .collect();
+            format!(
+                "  durableObjectNamespaces = [{}],\n  durableObjectStorage = (localDisk = {}),\n",
+                ns.join(", "),
+                q(DO_STORAGE)
+            )
+        }
+        None if runs_workflows => {
+            format!("  durableObjectStorage = (localDisk = {}),\n", q(DO_STORAGE))
+        }
+        None => String::new(),
+    }
+}
+
+/// The engine that runs the worker's Workflows, if it runs any.
+fn engine(m: &WorkerManifest, wfs: &[&WorkflowBinding]) -> String {
+    if wfs.is_empty() {
+        String::new()
+    } else {
+        let list: Vec<String> = wfs
+            .iter()
+            .map(|wf| {
+                format!(
+                    "(className = {}, name = {}, bindingService = {})",
+                    q(&wf.class),
+                    q(&wf.name),
+                    workflow_api(&m.name, &wf.name)
+                )
+            })
+            .collect();
+        format!(
+            "  workflowsEngine = (actorClass = (name = {}, entrypoint = \"Engine\"), workflows = [{}]),\n",
+            q(&workflows_engine(&m.name)),
+            list.join(", ")
+        )
+    }
+}
+
+/// The main module and the worker's others, embedded from beside it.
+fn modules(w: &LocalWorker<'_>) -> Vec<String> {
+    let m = w.manifest;
+    let dir = w.module_path.rsplit_once('/').map_or("", |(d, _)| d);
+    let mut modules = vec![format!("(name = {}, esModule = embed {})", q(&m.main_module), q(&w.module_path))];
+    for x in &m.modules {
+        let kind = match x.kind {
+            ModuleKind::EsModule => "esModule",
+            ModuleKind::CommonJs => "commonJsModule",
+            ModuleKind::Text => "text",
+            ModuleKind::Data => "data",
+            ModuleKind::Wasm => "wasm",
+        };
+        let path = if dir.is_empty() { x.name.clone() } else { format!("{dir}/{}", x.name) };
+        modules.push(format!("(name = {}, {kind} = embed {})", q(&x.name), q(&path)));
+    }
+    modules
+}

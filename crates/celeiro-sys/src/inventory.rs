@@ -22,7 +22,7 @@ use bytes::Bytes;
 use celeiro_storage::workerd::{
     CRON_CLASS, D1_CLASS, KV_CLASS, QUEUE_SHARDS, QUEUES_CLASS, class_unique_key, queue_shard_name, workflow_namespace_key,
 };
-use celeiro_storage::{CondPut, Store, WorkerManifest};
+use celeiro_storage::{CondPut, Store, WorkerManifest, durable_object_classes, queue_names, workflow_owners};
 use serde::Serialize;
 use tokio::sync::Mutex;
 
@@ -202,122 +202,140 @@ enum Kind {
 pub fn scan(workers: &[WorkerManifest], keys: &[(String, u64)]) -> Inventory {
     let mut d1: BTreeSet<&str> = BTreeSet::new();
     let mut kv: BTreeSet<&str> = BTreeSet::new();
-    let mut queues: BTreeSet<&str> = BTreeSet::new();
     let mut r2: BTreeSet<&str> = BTreeSet::new();
-    // (worker, class, storage key), as the config renders them.
-    let mut classes: BTreeSet<(&str, &str, &str)> = BTreeSet::new();
-    // Workflow name → the worker running it (the first, as the config does).
-    let mut workflows: BTreeMap<&str, &str> = BTreeMap::new();
     for w in workers {
-        for f in &w.workflows {
-            workflows.entry(&f.name).or_insert(&w.name);
-        }
         d1.extend(w.d1_databases.iter().map(|b| b.database.as_str()));
         kv.extend(w.kv_namespaces.iter().map(|b| b.namespace.as_str()));
         r2.extend(w.r2_buckets.iter().map(|b| b.bucket.as_str()));
-        queues.extend(w.queues.iter().map(|b| b.queue.as_str()));
-        for c in &w.queue_consumers {
-            queues.insert(&c.queue);
-            if let Some(d) = &c.dead_letter_queue {
-                queues.insert(d);
-            }
-        }
     }
-    let mut bound: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for w in workers {
-        for b in &w.durable_objects {
-            bound.entry(b.owner(&w.name)).or_default().push(&b.class);
-        }
+    let queues = queue_names(workers);
+    // Workflow name → the worker running it, and (worker, class, storage
+    // key): both as the config renders them.
+    let workflows = workflow_owners(workers);
+    let refs: Vec<&WorkerManifest> = workers.iter().collect();
+    let classes: BTreeSet<(&str, &str, &str)> = durable_object_classes(&refs)
+        .into_iter()
+        .flat_map(|(w, cs)| cs.into_iter().map(move |(c, k)| (w, c, k)))
+        .collect();
+
+    let namespaces = namespaces(&d1, &kv, &queues, &classes, &workflows);
+    let t = tally(keys, &namespaces);
+    let names = |kind: Kind, names: &BTreeSet<&str>| -> Vec<Named> {
+        names.iter().map(|n| t.named(kind, n, n.to_string(), None)).collect()
+    };
+    Inventory {
+        scanned_ms: now_ms(),
+        took_ms: 0,
+        d1: d1
+            .iter()
+            .map(|n| Named {
+                ids: vec![object_id(D1_CLASS, n)],
+                ..t.named(Kind::D1, n, n.to_string(), None)
+            })
+            .collect(),
+        kv: names(Kind::Kv, &kv),
+        queues: names(Kind::Queues, &queues),
+        r2: r2
+            .iter()
+            .map(|b| Named {
+                name: b.to_string(),
+                usage: t.r2.get(*b).copied().unwrap_or_default(),
+                durable_objects: 0,
+                ids: Vec::new(),
+                worker: None,
+            })
+            .collect(),
+        classes: classes
+            .iter()
+            .map(|(w, c, _)| t.named(Kind::Class, c, format!("{w}\u{0}{c}"), Some(w)))
+            .collect(),
+        workflows: workflows
+            .iter()
+            .map(|(name, worker)| t.named(Kind::Workflow, name, name.to_string(), Some(worker)))
+            .collect(),
+        areas: t.areas,
+        orphaned: t.orphaned,
     }
-    for w in workers {
-        let b = bound.get(w.name.as_str()).into_iter().flatten().copied();
-        classes.extend(w.exported_classes(b).into_iter().map(|(c, k)| (w.name.as_str(), c, k)));
+}
+
+impl Namespace {
+    fn named(kind: Kind, names: HashMap<String, String>) -> Self {
+        Namespace { names: Some(names), owner: None, kind }
     }
 
+    fn owned(kind: Kind, owner: Option<String>) -> Self {
+        Namespace { names: None, owner, kind }
+    }
+}
+
+/// Every Durable Object namespace the deployed workers account for, by the
+/// hash workerd stores it under.
+fn namespaces(
+    d1: &BTreeSet<&str>,
+    kv: &BTreeSet<&str>,
+    queues: &BTreeSet<&str>,
+    classes: &BTreeSet<(&str, &str, &str)>,
+    workflows: &BTreeMap<&str, &str>,
+) -> HashMap<String, Namespace> {
     let by_name = |key: &str, names: &BTreeSet<&str>| -> HashMap<String, String> {
         names
             .iter()
             .map(|n| (object_id(key, n), n.to_string()))
             .collect()
     };
-    let (d1_key, kv_key, queues_key) = (
-        D1_CLASS,
-        KV_CLASS,
-        QUEUES_CLASS,
-    );
-    let mut namespaces: HashMap<String, Namespace> = HashMap::new();
-    namespaces.insert(
-        namespace_hash(d1_key),
-        Namespace {
-            names: Some(by_name(d1_key, &d1)),
-            owner: None,
-            kind: Kind::D1,
-        },
-    );
-    namespaces.insert(
-        namespace_hash(kv_key),
-        Namespace {
-            names: Some(by_name(kv_key, &kv)),
-            owner: None,
-            kind: Kind::Kv,
-        },
-    );
-    let queues_key_ref = queues_key;
     let shards: HashMap<String, String> = queues
         .iter()
         .flat_map(|q| {
-            (0..QUEUE_SHARDS).map(move |n| {
-                (
-                    object_id(queues_key_ref, &queue_shard_name(q, n)),
-                    q.to_string(),
-                )
-            })
+            (0..QUEUE_SHARDS)
+                .map(move |n| (object_id(QUEUES_CLASS, &queue_shard_name(q, n)), q.to_string()))
         })
         .collect();
-    namespaces.insert(
-        namespace_hash(queues_key),
-        Namespace {
-            names: Some(shards),
-            owner: None,
-            kind: Kind::Queues,
-        },
-    );
-    namespaces.insert(
-        namespace_hash(CRON_CLASS),
-        Namespace {
-            names: None,
-            owner: None,
-            kind: Kind::System,
-        },
-    );
-    for (worker, class, key) in &classes {
+    let mut namespaces: HashMap<String, Namespace> = HashMap::new();
+    namespaces.insert(namespace_hash(D1_CLASS), Namespace::named(Kind::D1, by_name(D1_CLASS, d1)));
+    namespaces.insert(namespace_hash(KV_CLASS), Namespace::named(Kind::Kv, by_name(KV_CLASS, kv)));
+    namespaces.insert(namespace_hash(QUEUES_CLASS), Namespace::named(Kind::Queues, shards));
+    namespaces.insert(namespace_hash(CRON_CLASS), Namespace::owned(Kind::System, None));
+    for (worker, class, key) in classes {
         namespaces.insert(
             namespace_hash(&class_unique_key(worker, key)),
-            Namespace {
-                names: None,
-                owner: Some(format!("{worker}\u{0}{class}")),
-                kind: Kind::Class,
-            },
+            Namespace::owned(Kind::Class, Some(format!("{worker}\u{0}{class}"))),
         );
     }
-
     for name in workflows.keys() {
         namespaces.insert(
             namespace_hash(&workflow_namespace_key(name)),
-            Namespace {
-                names: None,
-                owner: Some(name.to_string()),
-                kind: Kind::Workflow,
-            },
+            Namespace::owned(Kind::Workflow, Some(name.to_string())),
         );
     }
+    namespaces
+}
 
-    let mut areas: BTreeMap<String, Usage> = BTreeMap::new();
-    let mut orphaned = Usage::default();
-    // (kind, name) → usage and the distinct objects behind it.
-    let mut found: HashMap<(u8, String), (Usage, BTreeSet<String>)> = HashMap::new();
-    let mut r2_found: BTreeMap<String, Usage> = BTreeMap::new();
+/// The bucket's keys, counted by area, by what owns them and by R2 bucket.
+#[derive(Default)]
+struct Tally {
+    areas: BTreeMap<String, Usage>,
+    orphaned: Usage,
+    /// (kind, name) → usage and the distinct objects behind it.
+    found: HashMap<(u8, String), (Usage, BTreeSet<String>)>,
+    r2: BTreeMap<String, Usage>,
+}
 
+impl Tally {
+    /// What `key` (a name as `found` counts it) holds, shown as `name`.
+    fn named(&self, kind: Kind, name: &str, key: String, worker: Option<&str>) -> Named {
+        let (usage, objects) = self.found.get(&(kind as u8, key)).cloned().unwrap_or_default();
+        Named {
+            name: name.to_string(),
+            usage,
+            durable_objects: objects.len() as u64,
+            ids: Vec::new(),
+            worker: worker.map(str::to_string),
+        }
+    }
+}
+
+fn tally(keys: &[(String, u64)], namespaces: &HashMap<String, Namespace>) -> Tally {
+    let mut t = Tally::default();
     for (key, size) in keys {
         let area = if key.starts_with("workers/") {
             "workers"
@@ -325,7 +343,7 @@ pub fn scan(workers: &[WorkerManifest], keys: &[(String, u64)]) -> Inventory {
             let mut parts = rest.splitn(3, '/');
             let (ns, object) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
             match namespaces.get(ns) {
-                None => orphaned.add(*size),
+                None => t.orphaned.add(*size),
                 Some(n) if n.kind == Kind::System => {}
                 Some(n) => {
                     let name = match (&n.names, &n.owner) {
@@ -334,19 +352,19 @@ pub fn scan(workers: &[WorkerManifest], keys: &[(String, u64)]) -> Inventory {
                     };
                     match name {
                         Some(name) => {
-                            let e = found.entry((n.kind as u8, name)).or_default();
+                            let e = t.found.entry((n.kind as u8, name)).or_default();
                             e.0.add(*size);
                             e.1.insert(object.to_string());
                         }
                         // An object of a known namespace that no current name maps to.
-                        None => orphaned.add(*size),
+                        None => t.orphaned.add(*size),
                     }
                 }
             }
             "durable_objects"
         } else if let Some(rest) = key.strip_prefix(R2_PREFIX) {
             let bucket = rest.split('/').next().unwrap_or("");
-            r2_found.entry(bucket.to_string()).or_default().add(*size);
+            t.r2.entry(bucket.to_string()).or_default().add(*size);
             "r2"
         } else if key.starts_with(KV_PREFIX) {
             "kv_blobs"
@@ -361,82 +379,10 @@ pub fn scan(workers: &[WorkerManifest], keys: &[(String, u64)]) -> Inventory {
             // Not this cluster's: another prefix sharing the bucket, or stray files.
             "other"
         };
-        areas.entry(area.to_string()).or_default().add(*size);
+        t.areas.entry(area.to_string()).or_default().add(*size);
     }
-
-    let named =
-        |kind: Kind, names: &BTreeSet<&str>, ids_for: &dyn Fn(&str) -> Vec<String>| -> Vec<Named> {
-            names
-                .iter()
-                .map(|n| {
-                    let (usage, objects) = found
-                        .get(&(kind as u8, n.to_string()))
-                        .cloned()
-                        .unwrap_or_default();
-                    Named {
-                        name: n.to_string(),
-                        usage,
-                        durable_objects: objects.len() as u64,
-                        ids: ids_for(n),
-                        worker: None,
-                    }
-                })
-                .collect()
-        };
-    let none = |_: &str| Vec::new();
-    Inventory {
-        scanned_ms: now_ms(),
-        took_ms: 0,
-        areas,
-        d1: named(Kind::D1, &d1, &|n| vec![object_id(d1_key, n)]),
-        kv: named(Kind::Kv, &kv, &none),
-        queues: named(Kind::Queues, &queues, &none),
-        r2: r2
-            .iter()
-            .map(|b| Named {
-                name: b.to_string(),
-                usage: r2_found.get(*b).copied().unwrap_or_default(),
-                durable_objects: 0,
-                ids: Vec::new(),
-                worker: None,
-            })
-            .collect(),
-        classes: classes
-            .iter()
-            .map(|(w, c, _)| {
-                let (usage, objects) = found
-                    .get(&(Kind::Class as u8, format!("{w}\u{0}{c}")))
-                    .cloned()
-                    .unwrap_or_default();
-                Named {
-                    name: c.to_string(),
-                    usage,
-                    durable_objects: objects.len() as u64,
-                    ids: Vec::new(),
-                    worker: Some(w.to_string()),
-                }
-            })
-            .collect(),
-        workflows: workflows
-            .iter()
-            .map(|(name, worker)| {
-                let (usage, objects) = found
-                    .get(&(Kind::Workflow as u8, name.to_string()))
-                    .cloned()
-                    .unwrap_or_default();
-                Named {
-                    name: name.to_string(),
-                    usage,
-                    durable_objects: objects.len() as u64,
-                    ids: Vec::new(),
-                    worker: Some(worker.to_string()),
-                }
-            })
-            .collect(),
-        orphaned,
-    }
+    t
 }
-
 
 #[cfg(test)]
 mod tests {

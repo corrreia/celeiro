@@ -17,7 +17,6 @@
 //!                                            queue, bucket and class (cached 60 s)
 
 use std::collections::BTreeMap;
-use std::convert::Infallible;
 use std::path::Path;
 
 use anyhow::Result;
@@ -27,43 +26,24 @@ use celeiro_storage::{Conflict, DeployMode, Store, WorkerManifest, validate_work
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
 use hyper::header::{CONTENT_TYPE, HeaderValue};
-use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
-use hyper_util::rt::TokioIo;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::net::UnixListener;
 
 use crate::heartbeat::{NodeReport, node_key, now_ms};
+use crate::unix_http;
 
 /// Deploy bodies carry the code; same cap as a Cloudflare worker upload.
 const MAX_BODY: usize = 10 * 1024 * 1024;
 
 pub async fn serve(socket: &Path, store: Store, admin: bool) -> Result<()> {
-    let _ = std::fs::remove_file(socket);
-    let listener = UnixListener::bind(socket)?;
+    let listener = unix_http::bind(socket, None)?;
     tracing::info!(socket = %socket.display(), admin, "sys service listening");
-    loop {
-        let (stream, _) = listener.accept().await?;
+    unix_http::serve(listener, "sys", move |req| {
         let store = store.clone();
-        tokio::spawn(async move {
-            let svc = service_fn(move |req| {
-                let store = store.clone();
-                async move {
-                    Ok::<_, Infallible>(match handle(req, &store, admin).await {
-                        Ok(r) => r,
-                        Err(e) => e.into_response(),
-                    })
-                }
-            });
-            if let Err(e) = hyper::server::conn::http1::Builder::new()
-                .serve_connection(TokioIo::new(stream), svc)
-                .await
-            {
-                tracing::debug!(error = %e, "sys connection error");
-            }
-        });
-    }
+        async move { handle(req, &store, admin).await.unwrap_or_else(ApiError::into_response) }
+    })
+    .await
 }
 
 struct ApiError(StatusCode, String);
@@ -100,13 +80,7 @@ impl From<anyhow::Error> for ApiError {
 type ApiResult = Result<Response<Full<Bytes>>, ApiError>;
 
 fn respond(status: StatusCode, v: &Value) -> Response<Full<Bytes>> {
-    let mut r = Response::new(Full::new(Bytes::from(
-        serde_json::to_vec(v).unwrap_or_default(),
-    )));
-    *r.status_mut() = status;
-    r.headers_mut()
-        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    r
+    unix_http::reply(status, "application/json", serde_json::to_vec(v).unwrap_or_default())
 }
 
 fn ok(v: impl serde::Serialize) -> ApiResult {
@@ -255,60 +229,7 @@ async fn handle(req: Request<Incoming>, store: &Store, admin: bool) -> ApiResult
             );
             Ok(r)
         }
-        (&Method::PUT, ["workers", name]) => {
-            validate_worker_name(name)?;
-            let name = name.to_string();
-            let spec: DeploySpec = body_json(req).await?;
-            // A SYS deploy never grants SYS: it keeps whatever the CLI granted.
-            let current = store.get_worker(&name).await?;
-            if spec.create && current.is_some() {
-                return Err(ApiError::new(StatusCode::CONFLICT, format!("worker {name} exists")));
-            }
-            let sys = current.as_ref().and_then(|m| m.sys);
-            let mut labels = current.map(|m| m.labels).unwrap_or_default();
-            for (k, v) in spec.labels {
-                match v {
-                    Some(v) => labels.insert(k, v),
-                    None => labels.remove(&k),
-                };
-            }
-            let bad = |e: anyhow::Error| ApiError::new(StatusCode::BAD_REQUEST, format!("{e:#}"));
-            let config: Wrangler = serde_json::from_value(spec.config)
-                .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("invalid config: {e}")))?;
-            let mut hosts: Vec<String> = Vec::new();
-            for h in spec
-                .hosts
-                .iter()
-                .map(|h| h.to_ascii_lowercase())
-                .chain(config.hosts().map_err(bad)?)
-            {
-                if !hosts.contains(&h) {
-                    hosts.push(h);
-                }
-            }
-            let mut manifest = WorkerManifest {
-                name,
-                version: uuid::Uuid::now_v7().to_string(),
-                hosts,
-                main_module: spec.main_module,
-                sys,
-                labels,
-                ..Default::default()
-            };
-            if let Some(f) = config.project_fields().first() {
-                return Err(ApiError::new(
-                    StatusCode::BAD_REQUEST,
-                    format!("{f} needs the project's files: deploy it with `celeiro deploy`"),
-                ));
-            }
-            config.apply(&mut manifest).map_err(bad)?;
-            let mode = if spec.create { DeployMode::Create } else { DeployMode::Upsert };
-            let manifest = store
-                .deploy_worker(&manifest, Bytes::from(spec.code), mode)
-                .await?;
-            tracing::info!(worker = %manifest.name, version = %manifest.version, "deployed via SYS");
-            ok(manifest)
-        }
+        (&Method::PUT, ["workers", name]) => deploy(store, name, req).await,
         (&Method::GET, ["workers", name, "secrets"]) => {
             let m = store.get_worker(name).await?.ok_or_else(|| not_found("worker"))?;
             ok(m.secrets.map(|r| r.names).unwrap_or_default())
@@ -356,26 +277,7 @@ async fn handle(req: Request<Incoming>, store: &Store, admin: bool) -> ApiResult
             ok(json!({ "deleted": name }))
         }
 
-        (&Method::GET, ["nodes"]) => {
-            let now = now_ms();
-            let mut out = Vec::new();
-            for key in store.list("nodes/").await? {
-                let Some(raw) = store.get(&key).await? else {
-                    continue;
-                };
-                let Ok(report) = serde_json::from_slice::<NodeReport>(&raw) else {
-                    continue;
-                };
-                let age_ms = now.saturating_sub(report.updated_ms);
-                // Three missed heartbeats.
-                let stale = age_ms > report.interval_s.max(1) * 3000;
-                let mut v = serde_json::to_value(&report).map_err(anyhow::Error::from)?;
-                v["age_ms"] = json!(age_ms);
-                v["stale"] = json!(stale);
-                out.push(v);
-            }
-            ok(out)
-        }
+        (&Method::GET, ["nodes"]) => nodes(store).await,
         (&Method::GET, ["inventory"]) => ok(crate::inventory::get(store).await?),
         (&Method::DELETE, ["nodes", node]) => {
             if node.is_empty()
@@ -394,4 +296,72 @@ async fn handle(req: Request<Incoming>, store: &Store, admin: bool) -> ApiResult
             format!("no SYS route {method} {path}"),
         )),
     }
+}
+
+/// `PUT /workers/<name>`: a deploy from a config and one bundled module.
+async fn deploy(store: &Store, name: &str, req: Request<Incoming>) -> ApiResult {
+    validate_worker_name(name)?;
+    let name = name.to_string();
+    let spec: DeploySpec = body_json(req).await?;
+    // A SYS deploy never grants SYS: it keeps whatever the CLI granted.
+    let current = store.get_worker(&name).await?;
+    if spec.create && current.is_some() {
+        return Err(ApiError::new(StatusCode::CONFLICT, format!("worker {name} exists")));
+    }
+    let sys = current.as_ref().and_then(|m| m.sys);
+    let mut labels = current.map(|m| m.labels).unwrap_or_default();
+    for (k, v) in spec.labels {
+        match v {
+            Some(v) => labels.insert(k, v),
+            None => labels.remove(&k),
+        };
+    }
+    let bad = |e: anyhow::Error| ApiError::new(StatusCode::BAD_REQUEST, format!("{e:#}"));
+    let config: Wrangler = serde_json::from_value(spec.config)
+        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("invalid config: {e}")))?;
+    let hosts = Wrangler::deploy_hosts(&spec.hosts, Some(&config)).map_err(bad)?;
+    let mut manifest = WorkerManifest {
+        name,
+        version: uuid::Uuid::now_v7().to_string(),
+        hosts,
+        main_module: spec.main_module,
+        sys,
+        labels,
+        ..Default::default()
+    };
+    if let Some(f) = config.project_fields().first() {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            format!("{f} needs the project's files: deploy it with `celeiro deploy`"),
+        ));
+    }
+    config.apply(&mut manifest).map_err(bad)?;
+    let mode = if spec.create { DeployMode::Create } else { DeployMode::Upsert };
+    let manifest = store
+        .deploy_worker(&manifest, Bytes::from(spec.code), mode)
+        .await?;
+    tracing::info!(worker = %manifest.name, version = %manifest.version, "deployed via SYS");
+    ok(manifest)
+}
+
+/// `GET /nodes`: every node's last heartbeat, with how old it is.
+async fn nodes(store: &Store) -> ApiResult {
+    let now = now_ms();
+    let mut out = Vec::new();
+    for key in store.list("nodes/").await? {
+        let Some(raw) = store.get(&key).await? else {
+            continue;
+        };
+        let Ok(report) = serde_json::from_slice::<NodeReport>(&raw) else {
+            continue;
+        };
+        let age_ms = now.saturating_sub(report.updated_ms);
+        // Three missed heartbeats.
+        let stale = age_ms > report.interval_s.max(1) * 3000;
+        let mut v = serde_json::to_value(&report).map_err(anyhow::Error::from)?;
+        v["age_ms"] = json!(age_ms);
+        v["stale"] = json!(stale);
+        out.push(v);
+    }
+    ok(out)
 }

@@ -226,9 +226,32 @@ async fn start_generation(
     let sock_dir = dir.join("s");
     tokio::fs::create_dir_all(&sock_dir).await?;
 
-    // Secret values go to workerd's environment, never to disk. A worker
-    // whose secrets cannot be read or unsealed runs with them null (workerd's
-    // value for an unset variable) rather than keep every worker down.
+    let secret_env = secret_environment(store, workers).await;
+    let sockets = write_workers(cfg, store, workers, dir, &sock_dir, keep_assets).await?;
+    let config_path = dir.join("config.capnp");
+    // This instance's own copy of the Durable Objects it leads; the bucket's
+    // copy is the real one, so every generation starts empty.
+    let do_dir = dir.join("do");
+    tokio::fs::create_dir_all(&do_dir).await?;
+    let mut child = spawn_workerd(cfg, dir, port, &config_path, &do_dir, &secret_env)?;
+    wait_ready(&mut child, port, &sockets).await?;
+    let mut table = RouteTable::default();
+    for (w, (_, socket)) in workers.iter().zip(&sockets) {
+        for host in &w.hosts {
+            if table.lookup(host).is_some() {
+                tracing::warn!(%host, worker = %w.name, "host already claimed by another worker; ignoring");
+                continue;
+            }
+            table.insert(host, &w.name, socket.clone());
+        }
+    }
+    Ok((child, table))
+}
+
+/// Secret values go to workerd's environment, never to disk. A worker whose
+/// secrets cannot be read or unsealed runs with them null (workerd's value
+/// for an unset variable) rather than keep every worker down.
+async fn secret_environment(store: &Store, workers: &[WorkerManifest]) -> Vec<(String, String)> {
     let mut secret_env = Vec::new();
     for w in workers.iter().filter(|w| w.secrets.is_some()) {
         match store.secret_values(w).await {
@@ -240,7 +263,19 @@ async fn start_generation(
             Err(e) => tracing::error!(worker = %w.name, error = %format!("{e:#}"), "secrets unreadable; the worker runs with them null"),
         }
     }
+    secret_env
+}
 
+/// Writes each worker's modules and assets to disk, and the config naming
+/// them. Returns each worker's module path and socket, in order.
+async fn write_workers(
+    cfg: &RuntimeConfig,
+    store: &Store,
+    workers: &[WorkerManifest],
+    dir: &Path,
+    sock_dir: &Path,
+    keep_assets: &[(String, String)],
+) -> Result<Vec<(String, PathBuf)>> {
     let mut sockets = Vec::with_capacity(workers.len());
     let mut assets_dirs = Vec::with_capacity(workers.len());
     for (i, w) in workers.iter().enumerate() {
@@ -293,16 +328,22 @@ async fn start_generation(
         telemetry: cfg.telemetry_socket.as_deref(),
     };
     tokio::fs::write(&config_path, render(&locals, paths)?).await?;
-    // This instance's own copy of the Durable Objects it leads; the bucket's
-    // copy is the real one, so every generation starts empty.
-    let do_dir = dir.join("do");
-    tokio::fs::create_dir_all(&do_dir).await?;
+    Ok(sockets)
+}
 
+fn spawn_workerd(
+    cfg: &RuntimeConfig,
+    dir: &Path,
+    port: u16,
+    config_path: &Path,
+    do_dir: &Path,
+    secret_env: &[(String, String)],
+) -> Result<Child> {
     let c = &cfg.cluster;
     let mut cmd = Command::new(&cfg.workerd_bin);
     cmd.arg("serve")
         .arg("--experimental")
-        .arg(&config_path)
+        .arg(config_path)
         .arg("--cluster-addr")
         .arg(SocketAddr::new(c.bind_ip, port).to_string())
         .arg("--cluster-advertise")
@@ -328,10 +369,12 @@ async fn start_generation(
             Ok(())
         });
     }
-    let mut child = cmd
-        .spawn()
-        .with_context(|| format!("spawning {}", cfg.workerd_bin.display()))?;
+    cmd.spawn()
+        .with_context(|| format!("spawning {}", cfg.workerd_bin.display()))
+}
 
+/// Waits for workerd to join the cluster and open every worker's socket.
+async fn wait_ready(child: &mut Child, port: u16, sockets: &[(String, PathBuf)]) -> Result<()> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     let ready = SocketAddr::new(IpAddr::from([127, 0, 0, 1]), port);
     loop {
@@ -347,7 +390,7 @@ async fn start_generation(
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    for (_, socket) in &sockets {
+    for (_, socket) in sockets {
         loop {
             if let Some(status) = child.try_wait()? {
                 bail!("workerd exited during startup ({status}); see its output above");
@@ -362,18 +405,7 @@ async fn start_generation(
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
-
-    let mut table = RouteTable::default();
-    for (w, (_, socket)) in workers.iter().zip(&sockets) {
-        for host in &w.hosts {
-            if table.lookup(host).is_some() {
-                tracing::warn!(%host, worker = %w.name, "host already claimed by another worker; ignoring");
-                continue;
-            }
-            table.insert(host, &w.name, socket.clone());
-        }
-    }
-    Ok((child, table))
+    Ok(())
 }
 
 /// A version's asset files on local disk, in `<data dir>/assets/<worker>/<version>/`.

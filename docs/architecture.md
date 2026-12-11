@@ -52,7 +52,7 @@ Queues, Cron and Workflows on top. So celeiro ships no storage code of its own.
 | Secrets per worker, kept across deploys | `celeiro-storage`, `celeiro-runtime` | workerd reads secrets from its environment; something has to put them there on every node |
 | Turning manifests into one workerd config, identical on every node; zero-downtime reloads; crash restarts | `celeiro-runtime` | workerd reads a config file once |
 | Public HTTP: Host → Worker, `cf-connecting-ip`, `cf-celeiro-node` | `celeiro-router` | workerd binds fixed sockets per config |
-| SYS: celeiro's own API (server, the `env.SYS` JS wrapper, read/admin grants) | `celeiro-sys`, `celeiro-runtime/src/sys.js` | Cloudflare has no such binding |
+| SYS: celeiro's own API (server, the `env.SYS` JS wrapper, read/admin grants) | `celeiro-sys`, `celeiro-runtime/src/config/sys.js` | Cloudflare has no such binding |
 | Node heartbeats and request stats | `celeiro-router`, `celeiro-sys` | workerd has no metrics of this kind |
 | Counting workerd's traces (invocations, KV/R2/D1/queue calls) into metrics; storage per database, namespace and bucket | `celeiro-sys` | workerd exports spans (`tracing.otlp`) but keeps no counters |
 | Cluster settings: address, ports, key (generated into the bucket) | `celeiro-cli` | — |

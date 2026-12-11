@@ -30,7 +30,7 @@ metrics Worker of your own with `--sys read`: `env.SYS.nodes.list()` returns
 each node's heartbeat with its trace counts by worker, binding and Durable
 Object, `env.SYS.inventory()` the bucket's usage by database, bucket and
 class, and `env.SYS.workers.list()` the manifests. The built-in renderer,
-`crates/celeiro-ops/src/metrics.rs`, shows what each field means.
+`crates/celeiro-ops/src/metrics/`, shows what each field means.
 
 The trace counts use workerd's own OpenTelemetry export: celeiro sets
 `tracing.otlp` to a unix socket it serves and counts the spans (one per

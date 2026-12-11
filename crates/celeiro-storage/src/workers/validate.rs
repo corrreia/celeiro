@@ -1,0 +1,152 @@
+//! Checks of a whole manifest, and of an upload against it, before anything is written.
+
+use super::*;
+
+fn validate_hosts(m: &WorkerManifest) -> Result<()> {
+    let mut seen = std::collections::HashSet::new();
+    for h in &m.hosts {
+        validate_host(h)?;
+        if !seen.insert(h) {
+            bail!("invalid hosts: {h} is listed twice");
+        }
+    }
+    Ok(())
+}
+
+/// Everything a deploy or rollback checks before writing.
+pub(super) fn validate_manifest(m: &WorkerManifest) -> Result<()> {
+    validate_worker_name(&m.name)?;
+    validate_compatibility_date(&m.compatibility_date)?;
+    validate_module_name(&m.main_module)?;
+    validate_files(m)?;
+    validate_bindings(m)?;
+    validate_hosts(m)?;
+    validate_labels(&m.labels)
+}
+
+fn validate_files(m: &WorkerManifest) -> Result<()> {
+    if m.modules.len() > MAX_MODULES {
+        bail!("invalid modules: at most {MAX_MODULES}");
+    }
+    let mut seen = std::collections::HashSet::from([m.main_module.as_str()]);
+    for module in &m.modules {
+        validate_file_path("module name", &module.name)?;
+        if !seen.insert(&module.name) {
+            bail!("module {} is defined twice", module.name);
+        }
+    }
+    if let Some(a) = &m.assets {
+        if !a.config.is_object() {
+            bail!("invalid assets config: not an object");
+        }
+        if a.files > MAX_ASSET_FILES {
+            bail!("invalid assets: at most {MAX_ASSET_FILES} files");
+        }
+    }
+    Ok(())
+}
+
+/// The most a worker's vars may hold, JSON-encoded, as on Cloudflare
+/// (64 vars of up to 5 KiB each).
+const MAX_VARS: usize = 64;
+const MAX_VAR_BYTES: usize = 5 * 1024;
+
+pub(super) fn validate_bindings(m: &WorkerManifest) -> Result<()> {
+    let mut seen = std::collections::HashSet::new();
+    if m.vars.len() > MAX_VARS {
+        bail!("invalid vars: at most {MAX_VARS}");
+    }
+    for (k, v) in &m.vars {
+        let len = match v {
+            serde_json::Value::String(s) => s.len(),
+            other => other.to_string().len(),
+        };
+        if len > MAX_VAR_BYTES {
+            bail!("invalid var {k}: at most {MAX_VAR_BYTES} bytes");
+        }
+    }
+    let secrets = m.secrets.iter().flat_map(|s| s.names.iter());
+    let names = m
+        .vars
+        .keys()
+        .map(|k| (k, validate_binding_name(k)))
+        .chain(secrets.map(|k| (k, validate_binding_name(k))))
+        .chain(m.r2_buckets.iter().map(|b| (&b.binding, b.validate())))
+        .chain(m.kv_namespaces.iter().map(|b| (&b.binding, b.validate())))
+        .chain(m.durable_objects.iter().map(|b| (&b.binding, b.validate())))
+        .chain(m.d1_databases.iter().map(|b| (&b.binding, b.validate())))
+        .chain(m.queues.iter().map(|b| (&b.binding, b.validate())))
+        .chain(m.ratelimits.iter().map(|b| (&b.binding, b.validate())))
+        .chain(m.workflows.iter().map(|b| (&b.binding, b.validate())))
+        .chain(m.services.iter().map(|b| (&b.binding, b.validate())))
+        .chain(m.worker_loaders.iter().map(|b| (&b.binding, validate_binding_name(&b.binding))))
+        .chain(m.version_metadata.iter().map(|b| (b, validate_binding_name(b))))
+        .chain(m.assets.iter().flat_map(|a| &a.binding).map(|b| (b, validate_binding_name(b))));
+    for (name, valid) in names {
+        valid?;
+        if !seen.insert(name) {
+            bail!("binding {name} is defined twice");
+        }
+        if name == "SYS" {
+            bail!("binding name SYS is reserved");
+        }
+    }
+    let mut consumed = std::collections::HashSet::new();
+    for c in &m.queue_consumers {
+        c.validate()?;
+        if !consumed.insert(&c.queue) {
+            bail!("queue {} is consumed twice", c.queue);
+        }
+    }
+    for c in &m.crons {
+        validate_cron(c)?;
+    }
+    let mut classes = std::collections::HashSet::new();
+    let mut keys = std::collections::HashSet::new();
+    for c in &m.classes {
+        c.validate()?;
+        if !classes.insert(&c.class) || !keys.insert(&c.key) {
+            bail!("class {} is declared twice, or shares its storage key", c.class);
+        }
+    }
+    let mut workflows = std::collections::HashSet::new();
+    for w in &m.workflows {
+        if !workflows.insert(&w.name) {
+            bail!("workflow {} is defined twice", w.name);
+        }
+        if m.durable_objects.iter().any(|d| d.worker.is_none() && d.class == w.class)
+            || m.classes.iter().any(|c| c.class == w.class)
+        {
+            bail!("class {} can't be both a Durable Object and a Workflow", w.class);
+        }
+    }
+    // Rate limits, Workflows and Worker Loaders are reached over JS RPC.
+    if (!m.ratelimits.is_empty() || !m.workflows.is_empty() || !m.worker_loaders.is_empty())
+        && m.compatibility_date.as_str() < "2024-04-03"
+        && !m.compatibility_flags.iter().any(|f| f == "rpc")
+    {
+        bail!("rate limits, workflows and worker loaders need a compatibility date of 2024-04-03 or later, or the flag rpc");
+    }
+    Ok(())
+}
+
+/// The upload holds exactly the files the manifest names.
+pub(super) fn check_upload(m: &WorkerManifest, u: &Upload) -> Result<()> {
+    let names: std::collections::BTreeSet<&str> = u.modules.iter().map(|(n, _)| n.as_str()).collect();
+    let listed: std::collections::BTreeSet<&str> = m.modules.iter().map(|x| x.name.as_str()).collect();
+    if names != listed || names.len() != u.modules.len() {
+        bail!("the uploaded modules are not the ones the manifest lists");
+    }
+    match &m.assets {
+        None if !u.assets.is_empty() => bail!("asset files without an assets config"),
+        Some(a) if a.files != u.assets.len() => bail!("the manifest counts {} asset files, the upload has {}", a.files, u.assets.len()),
+        _ => {}
+    }
+    for (p, b) in &u.assets {
+        validate_file_path("asset path", p)?;
+        if b.len() > MAX_ASSET_BYTES {
+            bail!("asset {p}: at most {MAX_ASSET_BYTES} bytes");
+        }
+    }
+    Ok(())
+}

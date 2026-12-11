@@ -12,6 +12,29 @@ use serde::{Deserialize, Serialize};
 /// Upper bounds of the latency buckets, in milliseconds (time to response headers).
 pub const LATENCY_BUCKETS_MS: [u64; 10] = [5, 10, 25, 50, 100, 250, 500, 1000, 2500, 10000];
 
+/// Counts a latency of `ms` into cumulative `buckets` of
+/// [`LATENCY_BUCKETS_MS`], whose last entry is +Inf.
+pub fn observe_latency(buckets: &mut [u64], ms: f64) {
+    for (b, le) in buckets.iter_mut().zip(LATENCY_BUCKETS_MS) {
+        if ms <= le as f64 {
+            *b += 1;
+        }
+    }
+    if let Some(inf) = buckets.last_mut() {
+        *inf += 1;
+    }
+}
+
+/// Adds `from`'s bucket counts to `into`, growing it to fit.
+pub fn add_buckets(into: &mut Vec<u64>, from: &[u64]) {
+    if into.len() < from.len() {
+        into.resize(from.len(), 0);
+    }
+    for (t, c) in into.iter_mut().zip(from) {
+        *t += c;
+    }
+}
+
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WorkerStats {
     pub requests: u64,
@@ -33,12 +56,7 @@ impl WorkerStats {
         self.upstream_errors += u64::from(upstream_error);
         let ms = took.as_secs_f64() * 1000.0;
         self.latency_sum_ms += ms;
-        for (i, le) in LATENCY_BUCKETS_MS.iter().enumerate() {
-            if ms <= *le as f64 {
-                self.latency_buckets[i] += 1;
-            }
-        }
-        *self.latency_buckets.last_mut().unwrap() += 1;
+        observe_latency(&mut self.latency_buckets, ms);
     }
 }
 

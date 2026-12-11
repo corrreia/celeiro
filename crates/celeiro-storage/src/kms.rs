@@ -36,7 +36,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Store;
 use crate::bucket::{AwsKeys, credential_vars};
-use crate::cloud::{AzureKeyVault, aws_call, client, found, gcp_credentials};
+use crate::cloud::{AzureKeyVault, aws_call, client, found, gcp_credentials, snippet};
 
 /// Where the sealed data key is kept.
 pub const DATA_KEY: &str = "secrets/key.json";
@@ -184,7 +184,7 @@ impl Kms {
 
     async fn seal_key(&self, key: &[u8]) -> Result<SealedKey> {
         let (key_id, sealed) = match self {
-            Self::Local(master) => (None, seal_with(&local_key(master)?, DATA_KEY_CONTEXT, key)?),
+            Self::Local(master) => (None, seal_with(&aead_key(master)?, DATA_KEY_CONTEXT, key)?),
             Self::Aws(a) => {
                 #[derive(Deserialize)]
                 struct Out {
@@ -234,7 +234,7 @@ impl Kms {
         }
         match self {
             // Not DoesNotOpen: a wrong master key is not a damaged value.
-            Self::Local(master) => open_with(&local_key(master)?, DATA_KEY_CONTEXT, &k.sealed)
+            Self::Local(master) => open_with(&aead_key(master)?, DATA_KEY_CONTEXT, &k.sealed)
                 .map_err(|_| anyhow::anyhow!("CELEIRO_KMS_KEY is not the key that sealed the cluster's secrets")),
             Self::Aws(a) => {
                 #[derive(Deserialize)]
@@ -290,7 +290,7 @@ impl AwsKms {
         let (status, bytes) =
             aws_call(&self.http, &self.credentials, "kms", &self.region, &self.endpoint, target, body.to_string()).await?;
         if !status.is_success() {
-            bail!("AWS KMS {target}: {status}: {}", String::from_utf8_lossy(&bytes).chars().take(300).collect::<String>());
+            bail!("AWS KMS {target}: {status}: {}", snippet(&bytes));
         }
         Ok(bytes)
     }
@@ -309,10 +309,6 @@ impl GcpKms {
             .await?;
         found(resp, &format!("Cloud KMS {verb}")).await?.with_context(|| format!("Cloud KMS {verb}: no key {}", self.name))
     }
-}
-
-fn local_key(master: &[u8; 32]) -> Result<LessSafeKey> {
-    aead_key(master)
 }
 
 fn aead_key(key: &[u8]) -> Result<LessSafeKey> {

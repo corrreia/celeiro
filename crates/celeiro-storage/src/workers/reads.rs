@@ -1,0 +1,154 @@
+//! Reading workers back: live manifests, versions, their code, modules and assets.
+
+use super::*;
+
+/// When a version was created, from its UUIDv7 id, in RFC 3339, as
+/// Cloudflare's version metadata gives it.
+pub fn version_timestamp(id: &str) -> Option<String> {
+    let ms = i64::try_from(uuid_v7_ms(id)?).ok()?;
+    let t = chrono::DateTime::from_timestamp_millis(ms)?;
+    Some(t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+}
+
+/// Milliseconds since the epoch encoded in a UUIDv7.
+pub(super) fn uuid_v7_ms(id: &str) -> Option<u64> {
+    let hex: String = id.chars().filter(|c| *c != '-').take(12).collect();
+    let u = uuid::Uuid::parse_str(id).ok()?;
+    (u.get_version_num() == 7)
+        .then(|| u64::from_str_radix(&hex, 16).ok())
+        .flatten()
+}
+
+impl Store {
+    pub async fn get_worker(&self, name: &str) -> Result<Option<WorkerManifest>> {
+        validate_worker_name(name)?;
+        self.get_json(&format!("workers/{name}/manifest.json")).await
+    }
+
+    /// Stored versions, newest first.
+    pub async fn list_versions(&self, name: &str) -> Result<Vec<WorkerVersion>> {
+        validate_worker_name(name)?;
+        let base = format!("workers/{name}/versions/");
+        let mut by_id: std::collections::BTreeMap<String, Option<String>> = Default::default();
+        for key in self.list(&base).await? {
+            let Some((id, file)) = key.strip_prefix(&base).and_then(|r| r.split_once('/')) else {
+                continue;
+            };
+            if file.contains('/') {
+                // modules/ and assets/: not the main module.
+                by_id.entry(id.to_string()).or_default();
+                continue;
+            }
+            let entry = by_id.entry(id.to_string()).or_default();
+            if file != "manifest.json" {
+                *entry = Some(file.to_string());
+            }
+        }
+        let mut out: Vec<WorkerVersion> = by_id
+            .into_iter()
+            .map(|(id, main_module)| WorkerVersion {
+                created_ms: uuid_v7_ms(&id),
+                id,
+                main_module,
+            })
+            .collect();
+        out.sort_by(|a, b| b.id.cmp(&a.id));
+        Ok(out)
+    }
+
+    /// The manifest a version was deployed with.
+    pub async fn version_manifest(
+        &self,
+        name: &str,
+        version: &str,
+    ) -> Result<Option<WorkerManifest>> {
+        validate_worker_name(name)?;
+        if version.is_empty() || !version.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+            bail!("invalid version id {version:?}");
+        }
+        self.get_json(&format!("workers/{name}/versions/{version}/manifest.json")).await
+    }
+
+    /// A version's modules besides the main one, by name.
+    pub async fn version_modules(&self, manifest: &WorkerManifest) -> Result<Vec<(String, Bytes)>> {
+        use futures::{StreamExt, TryStreamExt};
+        futures::stream::iter(&manifest.modules)
+            .map(|m| async move {
+                let key = manifest.extra_module_key(&m.name);
+                let b = self.get(&key).await?.with_context(|| format!("{key} is missing"))?;
+                Ok::<_, anyhow::Error>((m.name.clone(), b))
+            })
+            .buffered(16)
+            .try_collect()
+            .await
+    }
+
+    /// A version's asset files, by path.
+    pub async fn version_assets(&self, manifest: &WorkerManifest) -> Result<Vec<(String, Bytes)>> {
+        use futures::{StreamExt, TryStreamExt};
+        if manifest.assets.is_none() {
+            return Ok(Vec::new());
+        }
+        let prefix = manifest.assets_prefix();
+        let keys = self.list(&prefix).await?;
+        let prefix = &prefix;
+        futures::stream::iter(keys)
+            .map(|key| async move {
+                let b = self.get(&key).await?.with_context(|| format!("{key} is missing"))?;
+                let path = key.strip_prefix(prefix.as_str()).unwrap_or(&key).to_string();
+                validate_file_path("asset path", &path)?;
+                Ok::<_, anyhow::Error>((path, b))
+            })
+            .buffer_unordered(16)
+            .try_collect()
+            .await
+    }
+
+    pub async fn version_code(&self, name: &str, version: &str) -> Result<Option<Bytes>> {
+        let Some(m) = self.version_manifest(name, version).await? else {
+            return Ok(None);
+        };
+        self.get(&m.module_key()).await
+    }
+
+    pub async fn list_workers(&self) -> Result<Vec<WorkerManifest>> {
+        let mut out = Vec::new();
+        for key in self.list("workers/").await? {
+            let Some(rest) = key.strip_prefix("workers/") else {
+                continue;
+            };
+            let Some(name) = rest.strip_suffix("/manifest.json") else {
+                continue;
+            };
+            if name.contains('/') {
+                continue;
+            }
+            let Some(raw) = self.get(&key).await? else {
+                continue;
+            };
+            match serde_json::from_slice::<WorkerManifest>(&raw) {
+                Ok(m)
+                    if m.name == name
+                        && validate_worker_name(name).is_ok()
+                        && validate_module_name(&m.main_module).is_ok()
+                        && validate_bindings(&m).is_ok() =>
+                {
+                    out.push(m)
+                }
+                Ok(_) => tracing::warn!(%key, "skipping manifest with mismatched or invalid name"),
+                Err(e) => tracing::warn!(%key, error = %e, "skipping unreadable manifest"),
+            }
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
+    }
+
+    pub async fn worker_code(&self, manifest: &WorkerManifest) -> Result<Bytes> {
+        self.get(&manifest.module_key()).await?.with_context(|| {
+            format!(
+                "code for {} version {} is missing",
+                manifest.name, manifest.version
+            )
+        })
+    }
+}

@@ -69,8 +69,8 @@ where the bundled Workers' source is embedded, and the tests of `ids.rs` and
 
 | Where | Depends on | Exit when |
 |---|---|---|
-| `crates/celeiro-runtime/src/config.rs` | Bundled Worker paths, props and DO class names (`KVNamespace`, `D1Database`, `QueueShard`, `Schedule`) | Upstream wires bindings from config (`wrangler.json` / `worker.config.json`) in cluster mode; render that instead of capnp |
-| `crates/celeiro-storage/src/wrangler.rs` | The fields and meanings of workerd's own wrangler reader (`server/cli/wrangler.rs`) | Same as above |
+| `crates/celeiro-runtime/src/config/` | Bundled Worker paths, props and DO class names (`KVNamespace`, `D1Database`, `QueueShard`, `Schedule`) | Upstream wires bindings from config (`wrangler.json` / `worker.config.json`) in cluster mode; render that instead of capnp |
+| `crates/celeiro-storage/src/wrangler/` | The fields and meanings of workerd's own wrangler reader (`server/cli/wrangler.rs`) | Same as above |
 | `crates/celeiro-storage/src/bucket.rs`, `aws.rs` | workerd's bucket URLs (`s3://`, `gs://`, `az://`), the environment variables it reads for each, their defaults and precedence (`workerd.capnp`, `server/cluster/{s3,gcs,azure,aws_auth}.rs`) | celeiro keeps nothing outside `workerd/` in the bucket, or workerd's bucket client can be called as a library |
 | `crates/celeiro-storage/src/workerd.rs` | Names both sides compute: `queues.js` shard names (`<queue>#<n>`, 1024 shards), the Workflows namespace key (`miniflare-workflows-<name>`) | Same as `ids.rs` |
 | `crates/celeiro-sys/src/ids.rs` | How workerd derives a Durable Object's path in the bucket | workerd exposes per-object listing or storage usage |
@@ -81,7 +81,7 @@ where the bundled Workers' source is embedded, and the tests of `ids.rs` and
 
 | Upstream change | celeiro removes |
 |---|---|
-| Config files with bindings work in cluster mode | Hand-written capnp for bindings in `config.rs`, and `wrangler.rs` if workerd's translation can be called per Worker |
+| Config files with bindings work in cluster mode | Hand-written capnp for bindings in `config/`, and `wrangler/` if workerd's translation can be called per Worker |
 | Per-object storage stats | `ids.rs`, most of `inventory.rs` |
 | Metrics export | The counting half of `telemetry.rs` |
 | Hot reload of deploys | Reconsider generations in `celeiro-runtime` (keep only if per-Worker swaps still need them) |
@@ -113,7 +113,7 @@ Ordered by what makes celeiro a platform, not a runtime:
    secrets are `fromEnvironment` bindings fed by each node, as workerd's own
    reader does for the Secrets Store, and sealed at rest under a KMS key.
 2. ~~Accept the same `wrangler.jsonc` workerd reads.~~ Done for the fields
-   celeiro can serve (`crates/celeiro-storage/src/wrangler.rs`);
+   celeiro can serve (`crates/celeiro-storage/src/wrangler/`);
    `secrets_store_secrets` (one value per name across every owner) and
    environments are refused.
 3. ~~Multi-module bundles (and bundling `main`, as wrangler and workerd do).~~

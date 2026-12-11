@@ -21,6 +21,11 @@ pub(crate) fn client() -> reqwest::Client {
         .expect("an HTTP client")
 }
 
+/// The start of an error response's body, for a message.
+pub(crate) fn snippet(body: &[u8]) -> String {
+    String::from_utf8_lossy(body).chars().take(300).collect()
+}
+
 /// Checks a response, mapping a 404 to None.
 pub(crate) async fn found(resp: reqwest::Response, what: &str) -> Result<Option<Bytes>> {
     let status = resp.status();
@@ -29,7 +34,7 @@ pub(crate) async fn found(resp: reqwest::Response, what: &str) -> Result<Option<
     }
     let body = resp.bytes().await?;
     if !status.is_success() {
-        bail!("{what}: {status}: {}", String::from_utf8_lossy(&body).chars().take(300).collect::<String>());
+        bail!("{what}: {status}: {}", snippet(&body));
     }
     Ok(Some(body))
 }

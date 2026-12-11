@@ -20,7 +20,6 @@
 pub mod metrics;
 
 use std::net::SocketAddr;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,11 +30,11 @@ use bytes::Bytes;
 use celeiro_router::{Health, Stats};
 use celeiro_storage::Store;
 use http_body_util::Full;
-use hyper::header::CONTENT_TYPE;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
-use tokio::net::{TcpListener, UnixListener};
+use celeiro_sys::unix_http::{self, reply};
+use tokio::net::TcpListener;
 
 /// How often the node checks its own workerd.
 const CHECK_EVERY: Duration = Duration::from_secs(1);
@@ -132,11 +131,11 @@ async fn handle<B>(
         return Ok(reply(
             StatusCode::METHOD_NOT_ALLOWED,
             "text/plain",
-            "GET only\n".into(),
+            "GET only\n",
         ));
     }
     Ok(match req.uri().path() {
-        "/livez" => reply(StatusCode::OK, "text/plain", "ok\n".into()),
+        "/livez" => reply(StatusCode::OK, "text/plain", "ok\n"),
         "/readyz" => readyz(&stats, &node),
         "/metrics" => match metrics::get(&store).await {
             Ok(text) => reply(
@@ -156,7 +155,7 @@ async fn handle<B>(
         _ => reply(
             StatusCode::NOT_FOUND,
             "text/plain",
-            "celeiro ops: /livez, /readyz, /metrics\n".into(),
+            "celeiro ops: /livez, /readyz, /metrics\n",
         ),
     })
 }
@@ -191,59 +190,22 @@ pub async fn serve_control(
     ready: tokio::sync::watch::Receiver<bool>,
     node: String,
 ) -> Result<()> {
-    let _ = std::fs::remove_file(socket);
-    let listener = UnixListener::bind(socket)?;
-    std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
+    let listener = unix_http::bind(socket, Some(0o600))?;
     let node: Arc<str> = node.into();
-    loop {
-        let (stream, _) = listener.accept().await?;
-        let (stats, draining, ready, node) =
-            (stats.clone(), draining.clone(), ready.clone(), node.clone());
-        tokio::spawn(async move {
-            let svc = service_fn(move |req: Request<hyper::body::Incoming>| {
-                let (stats, draining, ready, node) =
-                    (stats.clone(), draining.clone(), ready.clone(), node.clone());
-                async move {
-                    let hold = match (req.method(), req.uri().path()) {
-                        (&Method::POST, "/drain") => true,
-                        (&Method::POST, "/undrain") => false,
-                        _ => {
-                            return Ok::<_, std::convert::Infallible>(reply(
-                                StatusCode::NOT_FOUND,
-                                "text/plain",
-                                "POST /drain or /undrain\n".into(),
-                            ));
-                        }
-                    };
-                    draining.hold(hold);
-                    tracing::info!(
-                        drained = hold,
-                        "{}",
-                        if hold {
-                            "drained by request"
-                        } else {
-                            "undrained by request"
-                        }
-                    );
-                    let r = *ready.borrow();
-                    update(&stats, check(&stats, &draining, r).await);
-                    Ok(readyz(&stats, &node))
-                }
-            });
-            if let Err(e) = hyper::server::conn::http1::Builder::new()
-                .serve_connection(TokioIo::new(stream), svc)
-                .await
-            {
-                tracing::debug!(error = %e, "control connection error");
-            }
-        });
-    }
-}
-
-fn reply(code: StatusCode, kind: &'static str, body: String) -> Response<Full<Bytes>> {
-    let mut r = Response::new(Full::new(Bytes::from(body)));
-    *r.status_mut() = code;
-    r.headers_mut()
-        .insert(CONTENT_TYPE, hyper::header::HeaderValue::from_static(kind));
-    r
+    unix_http::serve(listener, "control", move |req| {
+        let (stats, draining, ready, node) = (stats.clone(), draining.clone(), ready.clone(), node.clone());
+        async move {
+            let hold = match (req.method(), req.uri().path()) {
+                (&Method::POST, "/drain") => true,
+                (&Method::POST, "/undrain") => false,
+                _ => return reply(StatusCode::NOT_FOUND, "text/plain", "POST /drain or /undrain\n"),
+            };
+            draining.hold(hold);
+            tracing::info!(drained = hold, "{}", if hold { "drained by request" } else { "undrained by request" });
+            let r = *ready.borrow();
+            update(&stats, check(&stats, &draining, r).await);
+            readyz(&stats, &node)
+        }
+    })
+    .await
 }

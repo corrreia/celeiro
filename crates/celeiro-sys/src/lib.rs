@@ -11,6 +11,7 @@ pub mod ids;
 pub mod inventory;
 mod process;
 pub mod telemetry;
+pub mod unix_http;
 
 pub use api::serve;
 pub use heartbeat::{NodeReport, heartbeat, node_key, now_ms};
