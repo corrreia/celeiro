@@ -391,7 +391,7 @@ async fn main() -> Result<()> {
             let bundle = match &cfg {
                 Some((c, dir)) if c.bundles() => {
                     let main = script.strip_prefix(dir).unwrap_or(&script);
-                    project::bundle(dir, main, c.minify == Some(true))?
+                    project::bundle(dir, main, c.minify == Some(true), &c.loaders()?)?
                 }
                 _ => project::Bundle {
                     main_module: script
@@ -423,7 +423,6 @@ async fn main() -> Result<()> {
                     all_hosts.push(h);
                 }
             }
-            anyhow::ensure!(!all_hosts.is_empty(), "no hostname: pass --host or add a custom domain to `routes`");
             let store = Store::connect(&bucket.resolve()?)?;
             let mut all_labels = match new {
                 true => Default::default(),
@@ -468,12 +467,11 @@ async fn main() -> Result<()> {
                 assets: asset_files.into_iter().map(|(p, b)| (p, b.into())).collect(),
             };
             let manifest = store.deploy_upload(&manifest, upload, mode).await?;
-            println!(
-                "deployed {} version {} → {}",
-                manifest.name,
-                manifest.version,
-                manifest.hosts.join(", ")
-            );
+            let to = match manifest.hosts.is_empty() {
+                true => "no hostname: reached only through service bindings".to_string(),
+                false => manifest.hosts.join(", "),
+            };
+            println!("deployed {} version {} → {to}", manifest.name, manifest.version);
             Ok(())
         }
         Cmd::Secret { cmd } => match cmd {

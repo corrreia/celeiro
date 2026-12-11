@@ -45,13 +45,15 @@ namespace is its `id`, an R2 bucket its `bucket_name`, a D1 database its
 `database_id`, each falling back to the binding name. Settings for deploys to
 Cloudflare (`observability`, `account_id`, ...) are ignored with a warning;
 unknown fields are errors. Hosts come from `--host` and from `routes` entries
-that are custom domains or bare hostnames. Not supported yet:
+that are custom domains or bare hostnames; a worker with none is reached only
+through service bindings. Not supported yet:
 `secrets_store_secrets`, environments (`env`) and wrangler.toml.
 
 `celeiro deploy` builds like wrangler: it runs `build.command`, then bundles
 `main` with esbuild and the flags workerd's own reader uses (`minify` is
 honoured). esbuild is `$WORKERD_ESBUILD`, else the project's
-`node_modules/.bin/esbuild`, else `esbuild` on `PATH`. `"no_bundle": true`
+`node_modules/.bin/esbuild`, else `esbuild` on `PATH`. `rules` by extension
+(`**/*.txt`) pick esbuild's loader. `"no_bundle": true`
 uploads `main` as is. `.wasm` imports become modules beside the bundle.
 `assets` are uploaded with the version and served by workerd's assets service
 (`_headers`, `_redirects` and `.assetsignore` included); each node keeps a

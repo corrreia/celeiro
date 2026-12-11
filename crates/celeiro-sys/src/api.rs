@@ -302,12 +302,6 @@ async fn handle(req: Request<Incoming>, store: &Store, admin: bool) -> ApiResult
                 ));
             }
             config.apply(&mut manifest).map_err(bad)?;
-            if manifest.hosts.is_empty() {
-                return Err(ApiError::new(
-                    StatusCode::BAD_REQUEST,
-                    "no hostname: give hosts, or custom domains in the config's routes",
-                ));
-            }
             let mode = if spec.create { DeployMode::Create } else { DeployMode::Upsert };
             let manifest = store
                 .deploy_worker(&manifest, Bytes::from(spec.code), mode)

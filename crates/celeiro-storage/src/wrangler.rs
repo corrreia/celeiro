@@ -85,6 +85,9 @@ pub struct Wrangler {
     no_bundle: Option<bool>,
     /// Minify the bundle.
     pub minify: Option<bool>,
+    /// Module rules: which files esbuild loads as text, data or Wasm.
+    #[serde(default)]
+    rules: Vec<Rule>,
     routes: Option<Vec<Route>>,
     route: Option<Route>,
     /// Run before bundling, by the CLI.
@@ -173,6 +176,26 @@ struct Service {
     _remote: Option<IgnoredAny>,
     #[serde(rename = "experimental_remote")]
     _experimental_remote: Option<IgnoredAny>,
+}
+
+/// A module rule, as wrangler reads it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rule {
+    #[serde(rename = "type")]
+    kind: RuleType,
+    globs: Vec<String>,
+    #[serde(rename = "fallthrough")]
+    _fallthrough: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+enum RuleType {
+    ESModule,
+    CommonJS,
+    CompiledWasm,
+    Text,
+    Data,
 }
 
 #[derive(Debug, Deserialize)]
@@ -424,8 +447,32 @@ impl Wrangler {
         let text = std::fs::read_to_string(&file)
             .with_context(|| format!("reading {}", file.display()))?;
         let cfg = Self::parse(&text).with_context(|| file.display().to_string())?;
+        let file = std::path::absolute(&file)?;
         let dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
         Ok((cfg, dir))
+    }
+
+    /// The esbuild loaders `rules` ask for, as `(extension, loader)`, after
+    /// wrangler's defaults. Only globs by extension (`**/*.txt`) are read.
+    pub fn loaders(&self) -> Result<Vec<(String, &'static str)>> {
+        let mut out = Vec::new();
+        for r in &self.rules {
+            let loader = match r.kind {
+                RuleType::Text => "text",
+                RuleType::Data => "binary",
+                RuleType::CompiledWasm => "copy",
+                RuleType::ESModule | RuleType::CommonJS => "js",
+            };
+            for g in &r.globs {
+                let ext = g
+                    .strip_prefix("**/*.")
+                    .or_else(|| g.strip_prefix("*."))
+                    .filter(|e| !e.is_empty() && e.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.'))
+                    .with_context(|| format!("rules: only globs by extension (\"**/*.txt\") are supported, not {g:?}"))?;
+                out.push((ext.to_string(), loader));
+            }
+        }
+        Ok(out)
     }
 
     /// Fields only `celeiro deploy` can act on, as they name the project's
@@ -840,6 +887,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(w.project_fields(), vec!["build", "assets"]);
+        let r = Wrangler::parse(r#"{"rules": [{"type": "Text", "globs": ["**/*.md"], "fallthrough": false}]}"#).unwrap();
+        assert_eq!(r.loaders().unwrap(), vec![("md".to_string(), "text")]);
+        let r = Wrangler::parse(r#"{"rules": [{"type": "Data", "globs": ["data/**"]}]}"#).unwrap();
+        assert!(r.loaders().is_err());
         assert!(w.ignored().is_empty());
         let mut m = manifest("app");
         w.apply(&mut m).unwrap();

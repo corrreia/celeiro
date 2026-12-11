@@ -203,7 +203,8 @@ pub async fn serve(
                 handle(req, routes.clone(), peer, node.clone(), stats.clone(), trusted.clone())
             });
             let conn = hyper::server::conn::http1::Builder::new()
-                .serve_connection(TokioIo::new(stream), svc);
+                .serve_connection(TokioIo::new(stream), svc)
+                .with_upgrades();
             if let Err(e) = conn.await {
                 tracing::debug!(%peer, error = %e, "connection closed with error");
             }
@@ -266,15 +267,34 @@ async fn handle(
     }
 }
 
-async fn forward(req: Request<Incoming>, socket: &PathBuf) -> Result<Response<Body>> {
+/// Sends `req` to the worker. An upgrade the worker accepts (a WebSocket)
+/// joins the client's connection to workerd's until either side closes.
+async fn forward(mut req: Request<Incoming>, socket: &PathBuf) -> Result<Response<Body>> {
     let stream = UnixStream::connect(socket).await?;
     let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
     tokio::spawn(async move {
-        if let Err(e) = conn.await {
+        if let Err(e) = conn.with_upgrades().await {
             tracing::debug!(error = %e, "upstream connection error");
         }
     });
-    let resp = sender.send_request(req).await?;
+    let upgrade = req.headers().contains_key(hyper::header::UPGRADE).then(|| hyper::upgrade::on(&mut req));
+    let mut resp = sender.send_request(req).await?;
+    if let Some(client) = upgrade
+        && resp.status() == StatusCode::SWITCHING_PROTOCOLS
+    {
+        let upstream = hyper::upgrade::on(&mut resp);
+        tokio::spawn(async move {
+            let joined = async {
+                let (client, upstream) = tokio::try_join!(client, upstream)?;
+                let (mut c, mut u) = (TokioIo::new(client), TokioIo::new(upstream));
+                tokio::io::copy_bidirectional(&mut c, &mut u).await?;
+                anyhow::Ok(())
+            };
+            if let Err(e) = joined.await {
+                tracing::debug!(error = %e, "upgraded connection closed with error");
+            }
+        });
+    }
     Ok(resp.map(|b| b.boxed()))
 }
 

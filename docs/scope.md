@@ -93,7 +93,7 @@ Google Cloud Storage (a service account key or the metadata server, so GKE
 Workload Identity) or Azure Blob Storage (an account key or AKS Workload
 Identity), all reached by workerd natively, with workerd's variables.
 
-Not yet: WebSockets through the router, TLS, Azure VM managed identity (workerd takes only Workload
+Not yet: TLS, Azure VM managed identity (workerd takes only Workload
 Identity), admission
 control (a burst on cold Durable Objects can overload the store).
 
@@ -110,6 +110,6 @@ Ordered by what makes celeiro a platform, not a runtime:
 3. ~~Multi-module bundles (and bundling `main`, as wrangler and workerd do).~~
    Done, with `build.command`, `assets`, `services`, `worker_loaders`,
    `exports` and `version_metadata`.
-4. TLS and WebSockets through the router.
+4. TLS through the router (WebSockets pass through it).
 5. Dashboard login; grants per tenant.
 6. Quotas and admission control per tenant.

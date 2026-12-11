@@ -81,17 +81,17 @@ const REQUIRE_BRIDGE: &str = r#"var require = (id) => {
 };"#;
 
 /// Bundles `main` (relative to `root`, or absolute) with esbuild.
-pub fn bundle(root: &Path, main: &Path, minify: bool) -> Result<Bundle> {
+pub fn bundle(root: &Path, main: &Path, minify: bool, loaders: &[(String, &str)]) -> Result<Bundle> {
     let root = std::path::absolute(root)?;
     let out = root.join(format!(".wrangler/tmp/celeiro-bundle-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&out);
     std::fs::create_dir_all(&out).with_context(|| format!("creating {}", out.display()))?;
-    let result = run_esbuild(&root, main, &out, minify);
+    let result = run_esbuild(&root, main, &out, minify, loaders);
     let _ = std::fs::remove_dir_all(&out);
     result
 }
 
-fn run_esbuild(root: &Path, main: &Path, out: &Path, minify: bool) -> Result<Bundle> {
+fn run_esbuild(root: &Path, main: &Path, out: &Path, minify: bool, loaders: &[(String, &str)]) -> Result<Bundle> {
     let esbuild = esbuild_path(root);
     let metafile = out.join("meta.json");
     let out_name = out.strip_prefix(root).unwrap_or(out).to_string_lossy().replace('\\', "/");
@@ -116,6 +116,7 @@ fn run_esbuild(root: &Path, main: &Path, out: &Path, minify: bool) -> Result<Bun
                 "--loader:.sql=text",
                 "--loader:.bin=binary",
             ])
+            .args(loaders.iter().map(|(ext, l)| format!("--loader:.{ext}={l}")))
             .args(NODE_BUILTINS.iter().flat_map(|m| [format!("--external:{m}"), format!("--external:{m}/*")]))
             .arg(format!("--banner:js={REQUIRE_BRIDGE}"))
             .arg("--outdir=.")
