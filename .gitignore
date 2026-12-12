@@ -3,3 +3,8 @@
 /.cellar
 /bin
 /dist
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+.terraform.tfstate.lock.info

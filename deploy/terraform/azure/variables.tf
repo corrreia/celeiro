@@ -1,0 +1,79 @@
+variable "location" {
+  type    = string
+  default = "westeurope"
+}
+
+variable "name" {
+  description = "Prefix of every resource's name; letters and digits, it also names the storage account and key vault."
+  type        = string
+  default     = "celeiro"
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9]{2,15}$", var.name))
+    error_message = "name: 3 to 16 lowercase letters and digits, starting with a letter."
+  }
+}
+
+variable "node_count" {
+  type    = number
+  default = 3
+}
+
+variable "vm_size" {
+  description = "Arm sizes (D*ps_v5...) need arch = arm64."
+  type        = string
+  default     = "Standard_B2s"
+}
+
+variable "arch" {
+  type    = string
+  default = "amd64"
+  validation {
+    condition     = contains(["amd64", "arm64"], var.arch)
+    error_message = "arch is amd64 or arm64."
+  }
+}
+
+variable "disk_gb" {
+  type    = number
+  default = 30
+}
+
+variable "vnet_cidr" {
+  type    = string
+  default = "10.42.0.0/16"
+}
+
+variable "ssh_public_key" {
+  description = "For the image's admin user (debian)."
+  type        = string
+}
+
+variable "ssh_cidrs" {
+  description = "Who may SSH to the nodes. Empty: nobody."
+  type        = list(string)
+  default     = []
+}
+
+variable "ops_cidrs" {
+  description = "Who may reach :8081 (/metrics) besides the load balancer."
+  type        = list(string)
+  default     = []
+}
+
+variable "celeiro_version" {
+  description = "A release tag without the v, e.g. 0.1.0."
+  type        = string
+  default     = "0.1.0"
+}
+
+variable "release_url" {
+  description = "Where celeiro-linux-<arch>.tar.gz and .sha256 are, if not the GitHub release."
+  type        = string
+  default     = null
+}
+
+variable "env" {
+  description = "More of /etc/celeiro/env: CELEIRO_OUTBOUND_ALLOW..."
+  type        = map(string)
+  default     = {}
+}

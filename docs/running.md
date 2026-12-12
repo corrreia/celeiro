@@ -1,6 +1,8 @@
 # Running nodes
 
-On servers with systemd:
+A whole cluster on Proxmox, AWS, Google Cloud or Azure:
+[deploy/terraform](../deploy/terraform/README.md). By hand, on servers with
+systemd:
 
 ```sh
 # binaries built for Debian trixie glibc, taken from the Docker image
