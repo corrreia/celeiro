@@ -72,10 +72,12 @@ is refused too, and `::ffff:a.b.c.d` counts as `a.b.c.d`. Where the cluster
 must stay on IPv4, carve it out with `CELEIRO_OUTBOUND_DENY`: the most
 specific rule wins, and a deny wins a tie.
 
-celeiro refuses to start if the outbound network covers its advertised or
-bind address, its ops address or the bucket, and, once the outbound
-network is widened, warns when the cluster ports or ops listen on every
-address. The router (`:8080`) is the public
+celeiro refuses to start if the widened network covers a private address of
+its own (advertised, bind, ops) or of the bucket. Public addresses are
+reachable by Workers either way: a public bucket (S3, GCS, R2) is protected
+by its credentials, and a node with a public cluster or ops address gets a
+warning. Once the network is widened, celeiro also warns when the cluster
+ports or ops listen on every address. The router (`:8080`) is the public
 entry and stays reachable. The setting is the same on every node: workerd's
 cluster needs identical configs. `CELEIRO_OUTBOUND_CA` adds an internal CA to
 the browser ones.

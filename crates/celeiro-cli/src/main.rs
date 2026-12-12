@@ -143,16 +143,24 @@ impl OutboundArgs {
 }
 
 /// Refuses an outbound network that lets workers reach this node's cluster
-/// port or the bucket. Listeners on every address can't be checked: warn.
+/// port, its ops port or the bucket at an address workerd's default would
+/// refuse: widening must not expose the cluster. Public addresses are
+/// reachable either way; only warn about a node's own.
 fn check_outbound(o: &Outbound, cluster: &ClusterConfig, bucket_ips: &[IpAddr], ops: SocketAddr) -> Result<()> {
+    let default = Outbound::default();
     let own = [("the cluster address", cluster.advertise_ip), ("the cluster bind address", cluster.bind_ip), ("the ops address", ops.ip())];
     let bucket = bucket_ips.iter().map(|ip| ("the bucket", *ip));
     for (what, ip) in own.into_iter().chain(bucket) {
-        if !ip.is_unspecified() && o.admits(ip) {
+        if !ip.is_unspecified() && o.admits(ip) && !default.admits(ip) {
             anyhow::bail!("CELEIRO_OUTBOUND_ALLOW lets workers reach {what} ({ip}); deny it with CELEIRO_OUTBOUND_DENY or keep the cluster on addresses outside it");
         }
     }
-    if *o != Outbound::default() {
+    for (what, ip) in own {
+        if o.admits(ip) && default.admits(ip) {
+            tracing::warn!("{what} ({ip}) is public: workers, like anyone, can reach it; keep the cluster on private addresses");
+        }
+    }
+    if *o != default {
         for (what, ip) in [("CELEIRO_CLUSTER_BIND", cluster.bind_ip), ("CELEIRO_OPS_LISTEN", ops.ip())] {
             if ip.is_unspecified() {
                 tracing::warn!("{what} listens on every address; workers reach it through any of them that CELEIRO_OUTBOUND_ALLOW covers");
@@ -715,5 +723,33 @@ async fn shutdown_signal() {
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {}
         _ = term.recv() => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cluster(ip: &str) -> ClusterConfig {
+        let ip: IpAddr = ip.parse().unwrap();
+        ClusterConfig { bucket_url: String::new(), env: Vec::new(), bind_ip: ip, advertise_ip: ip, port: 7400, stop_timeout: Duration::from_secs(8) }
+    }
+
+    #[test]
+    fn outbound_check_refuses_only_what_widening_exposes() {
+        let ops: SocketAddr = "0.0.0.0:8081".parse().unwrap();
+        let public_bucket = ["52.95.110.1".parse().unwrap()];
+        let lan_bucket = ["10.42.0.9".parse().unwrap()];
+        // workerd's default: a public bucket (S3, GCS, R2) is fine.
+        let default = Outbound::default();
+        assert!(check_outbound(&default, &cluster("10.42.0.5"), &public_bucket, ops).is_ok());
+        assert!(check_outbound(&default, &cluster("10.42.0.5"), &lan_bucket, ops).is_ok());
+        // Widened over the cluster's own range: refused, unless denied.
+        let wide = Outbound::parse("public,10.0.0.0/8", "", None).unwrap();
+        assert!(check_outbound(&wide, &cluster("10.42.0.5"), &public_bucket, ops).is_err());
+        assert!(check_outbound(&wide, &cluster("fd63::5"), &lan_bucket, ops).is_err());
+        assert!(check_outbound(&wide, &cluster("fd63::5"), &public_bucket, ops).is_ok());
+        let carved = Outbound::parse("public,10.0.0.0/8", "10.42.0.0/24", None).unwrap();
+        assert!(check_outbound(&carved, &cluster("10.42.0.5"), &lan_bucket, ops).is_ok());
     }
 }
