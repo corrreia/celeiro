@@ -70,9 +70,9 @@ variable "network_tags" {
 }
 
 variable "celeiro_version" {
-  description = "A release tag without the v, e.g. 0.3.0."
+  description = "A release tag without the v, e.g. 0.3.1."
   type        = string
-  default     = "0.3.0"
+  default     = "0.3.1"
 }
 
 variable "release_url" {

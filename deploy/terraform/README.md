@@ -33,7 +33,7 @@ network, and build on its outputs:
 
 ```hcl
 module "celeiro" {
-  source = "github.com/corrreia/celeiro//deploy/terraform/modules/azure?ref=v0.3.0"
+  source = "github.com/corrreia/celeiro//deploy/terraform/modules/azure?ref=v0.3.1"
 
   resource_group_name = azurerm_resource_group.apps.name
   subnet_id           = azurerm_subnet.apps.id
