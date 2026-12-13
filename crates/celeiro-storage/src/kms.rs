@@ -79,6 +79,16 @@ pub struct AwsKms {
     http: reqwest::Client,
 }
 
+impl AwsKms {
+    /// Whether CELEIRO_KMS's key is `arn`, the key a data key was sealed by:
+    /// the same ARN or key id. An alias cannot be told apart without asking
+    /// KMS, so it is taken to name it.
+    fn names(&self, arn: &str) -> bool {
+        let k = self.key.as_str();
+        k == arn || k.starts_with("alias/") || k.contains(":alias/") || arn.ends_with(&format!(":key/{k}"))
+    }
+}
+
 pub struct GcpKms {
     name: String,
     base: String,
@@ -241,6 +251,15 @@ impl Kms {
                 struct Out {
                     #[serde(rename = "Plaintext")]
                     plain: String,
+                }
+                // Decrypt with the key that sealed it, as recorded (an alias
+                // may since name another key), but only if CELEIRO_KMS names
+                // that key: KMS would otherwise unseal with any key these
+                // credentials may use.
+                if let Some(key) = &k.key
+                    && !a.names(key)
+                {
+                    bail!("{DATA_KEY} is sealed by {key}, but CELEIRO_KMS names {}", a.key);
                 }
                 let mut body = serde_json::json!({
                     "CiphertextBlob": k.sealed,
@@ -519,6 +538,33 @@ mod tests {
         assert_eq!(Kms::Aws(a).unseal_key(&sealed).await.unwrap(), [1u8; 32]);
         let r = req.await.unwrap();
         assert!(r.contains("TrentService.Decrypt") && r.contains(r#""KeyId":"arn:aws:kms:eu-west-1:1:key/k""#), "{r}");
+    }
+
+    #[tokio::test]
+    async fn aws_kms_refuses_a_data_key_sealed_by_another_key() {
+        let aws = |key: &str| {
+            Kms::Aws(AwsKms {
+                region: "eu-west-1".into(),
+                key: key.into(),
+                // Never called: the check comes first.
+                endpoint: "http://127.0.0.1:9".into(),
+                credentials: Arc::new(object_store::StaticCredentialProvider::new(AwsCredential {
+                    key_id: "AKID".into(),
+                    secret_key: "s".into(),
+                    token: None,
+                })),
+                http: client(),
+            })
+        };
+        let sealed = SealedKey { kms: "aws-kms://eu-west-1/k".into(), key: Some("arn:aws:kms:eu-west-1:1:key/k".into()), sealed: "YmxvYg==".into() };
+        for other in ["other", "arn:aws:kms:eu-west-1:1:key/other"] {
+            let e = aws(other).unseal_key(&sealed).await.unwrap_err().to_string();
+            assert!(e.contains("sealed by arn:aws:kms:eu-west-1:1:key/k, but CELEIRO_KMS names"), "{e}");
+        }
+        for same in ["k", "arn:aws:kms:eu-west-1:1:key/k", "alias/celeiro", "arn:aws:kms:eu-west-1:1:alias/celeiro"] {
+            let Kms::Aws(a) = aws(same) else { panic!() };
+            assert!(a.names("arn:aws:kms:eu-west-1:1:key/k"), "{same}");
+        }
     }
 
     #[tokio::test]
