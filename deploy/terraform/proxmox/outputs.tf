@@ -1,8 +1,8 @@
 output "nodes" {
-  description = "Each node's name and the addresses the guest agent reports."
+  description = "Each node's name and its IPv4 addresses, as the guest agent reports them."
   value = {
     for vm in proxmox_virtual_environment_vm.node :
-    vm.name => flatten(vm.ipv4_addresses)
+    vm.name => [for a in flatten(vm.ipv4_addresses) : a if !startswith(a, "127.")]
   }
 }
 
