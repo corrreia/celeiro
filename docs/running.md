@@ -59,6 +59,25 @@ Network and disk:
 | `CELEIRO_DRAIN_SECONDS` | `5` | seconds `/readyz` answers 503 before a stop |
 | `CELEIRO_TRUSTED_PROXIES` | none | load balancers whose `x-forwarded-for` gives `cf-connecting-ip` (addresses or CIDRs, comma-separated); otherwise it is the TCP peer's address |
 
+## Updating
+
+Deploying Workers touches no node. A new celeiro release replaces the
+binaries on every node and restarts each, one at a time: the node drains,
+hands its Durable Objects over and comes back. One release works in a
+cluster with the one before it; when a change to the bucket's contents
+prevents that, its release notes say so.
+
+- Cloud groups (AWS, Google Cloud, Azure): set `celeiro_version` and
+  `terraform apply`; the group replaces its VMs
+  ([deploy/terraform](../deploy/terraform/README.md#changing-a-running-cluster)).
+- Proxmox and hand-installed nodes:
+  `deploy/rolling-update.sh 0.1.1 debian@node1 debian@node2 debian@node3`.
+  It restarts a node only while every other one answers `/readyz`, waits
+  for it to answer again, and stops at the first that does not. Then set
+  `celeiro_version` to match, so that new VMs get the same release.
+
+Nodes never update themselves.
+
 ## Secrets
 
 Workers' secrets sit in the bucket sealed by the cluster's data key

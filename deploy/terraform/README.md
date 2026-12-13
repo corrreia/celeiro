@@ -54,8 +54,10 @@ the clouds' balancers, long enough for their checks to see the 503.
 
 A changed setup (version, `env`) makes a new template; the group replaces
 VMs one at a time (AWS: instance refresh; Google: one per zone; Azure:
-rolling upgrade). On Proxmox the user data is ignored after creation:
-replace nodes one at a time (`terraform apply -replace='proxmox_virtual_environment_vm.node[0]'`).
+rolling upgrade). On Proxmox the user data is ignored after creation: update
+the nodes in place with `deploy/rolling-update.sh <version> <hosts>` and then
+set `celeiro_version`, or replace them one at a time
+(`terraform apply -replace='proxmox_virtual_environment_vm.node[0]'`).
 
 ## Use
 
