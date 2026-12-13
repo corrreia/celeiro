@@ -114,9 +114,9 @@ variable "s3_secret_access_key" {
 }
 
 variable "celeiro_version" {
-  description = "A release tag without the v, e.g. 0.1.0."
+  description = "A release tag without the v, e.g. 0.2.0."
   type        = string
-  default     = "0.1.0"
+  default     = "0.2.0"
 }
 
 variable "release_url" {
