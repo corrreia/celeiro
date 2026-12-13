@@ -1,6 +1,6 @@
 # celeiro on Proxmox: node_count Debian 13 VMs from the cloud image, each
 # configured by cloud-init. No provider block: ../../proxmox configures it
-# and calls this. The bucket is yours (RustFS, MinIO...); secrets
+# and calls this. The bucket is yours (RustFS, Garage...); secrets
 # are sealed with a local KMS key kept in this state. No load balancer: point
 # DNS or your own balancer at the nodes' :8080, health check /readyz on :8081.
 

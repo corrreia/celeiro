@@ -94,7 +94,7 @@ variable "bucket" {
 }
 
 variable "s3_endpoint" {
-  description = "AWS_ENDPOINT_URL: your RustFS, MinIO, R2..."
+  description = "AWS_ENDPOINT_URL: your RustFS, Garage, Ceph RGW, R2..."
   type        = string
 }
 

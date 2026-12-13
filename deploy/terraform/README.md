@@ -17,7 +17,7 @@ hands its objects over.
 |---|---|---|---|---|
 | Nodes | VMs from Debian's cloud image | Auto Scaling group | regional managed instance group | VM scale set |
 | Image | Debian 13 | Debian 13 | Debian 13 (startup script, no cloud-init) | Debian 13 |
-| Bucket | yours (RustFS, MinIO, R2...) | S3 | Cloud Storage | Blob |
+| Bucket | yours (RustFS, Garage, Ceph RGW, R2...) | S3 | Cloud Storage | Blob |
 | Secrets (`CELEIRO_KMS`) | `local`, key in the state | KMS | Cloud KMS | Key Vault |
 | Credentials | in `/etc/celeiro/env` | instance role, copied to `AWS_CREDENTIALS_FILE` by a timer | service account | account key from Key Vault at boot, by managed identity |
 | Load balancer | none: DNS or your own | ALB, HTTPS with an ACM certificate | external Application LB, managed certificate | Standard LB, HTTP only |
@@ -100,8 +100,9 @@ sha256sum celeiro-linux-amd64.tar.gz > celeiro-linux-amd64.tar.gz.sha256
 
 Load balancers send traffic by `/readyz` on `:8081`; groups replace VMs by
 `/livez` (or the VM's state on AWS). Never the other way: `/readyz` answers
-503 until the first deploy and while a node drains, and a group acting on it
-would replace every VM of a new cluster. `CELEIRO_DRAIN_SECONDS` is 15 behind
+503 while a node starts, drains or waits for its workerd to get the cluster
+lease back, and a group acting on it would replace VMs that are about to
+recover. `CELEIRO_DRAIN_SECONDS` is 15 behind
 the clouds' balancers, long enough for their checks to see the 503.
 
 ## Changing a running cluster
