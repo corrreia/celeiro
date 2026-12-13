@@ -4,12 +4,23 @@
 # as a script run at every boot (`script`) where the image has no cloud-init.
 
 terraform {
-  required_version = ">= 1.6"
+  required_version = ">= 1.9"
+}
+
+variable "celeiro_version" {
+  description = "A release tag without the v: the GitHub release's binaries."
+  type        = string
+  default     = null
 }
 
 variable "release_url" {
-  description = "Base URL holding celeiro-linux-<amd64|arm64>.tar.gz and its .sha256."
+  description = "Instead: a base URL holding celeiro-linux-<amd64|arm64>.tar.gz and its .sha256."
   type        = string
+  default     = null
+  validation {
+    condition     = var.release_url != null || var.celeiro_version != null
+    error_message = "Set celeiro_version or release_url."
+  }
 }
 
 variable "env" {
@@ -58,7 +69,8 @@ variable "unit_after" {
 }
 
 locals {
-  install = <<-SH
+  release_url = var.release_url != null ? var.release_url : "https://github.com/corrreia/celeiro/releases/download/v${var.celeiro_version}"
+  install     = <<-SH
     #!/bin/sh
     # celeiro-install <base url>: the release for this machine, checked.
     set -eu
@@ -112,7 +124,7 @@ locals {
     packages    = local.packages
     write_files = local.files_all
     runcmd = concat(
-      [["/usr/local/sbin/celeiro-install", var.release_url]],
+      [["/usr/local/sbin/celeiro-install", local.release_url]],
       var.before_start,
       local.start,
     )
@@ -132,9 +144,9 @@ locals {
       "chmod ${f.permissions} '${f.path}'",
     ]]),
     [
-      "if [ \"$(cat /var/lib/celeiro-release 2>/dev/null)\" != '${var.release_url}' ]; then",
-      "  /usr/local/sbin/celeiro-install '${var.release_url}'",
-      "  echo '${var.release_url}' > /var/lib/celeiro-release",
+      "if [ \"$(cat /var/lib/celeiro-release 2>/dev/null)\" != '${local.release_url}' ]; then",
+      "  /usr/local/sbin/celeiro-install '${local.release_url}'",
+      "  echo '${local.release_url}' > /var/lib/celeiro-release",
       "fi",
     ],
     var.before_start,

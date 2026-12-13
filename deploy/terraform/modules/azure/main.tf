@@ -10,7 +10,7 @@
 # put Front Door or Application Gateway in front.
 
 terraform {
-  required_version = ">= 1.6"
+  required_version = ">= 1.9"
   required_providers {
     azurerm = { source = "hashicorp/azurerm", version = "~> 4.0" }
     time    = { source = "hashicorp/time", version = "~> 0.12" }
@@ -18,12 +18,11 @@ terraform {
 }
 
 locals {
-  release_url = coalesce(var.release_url, "https://github.com/corrreia/celeiro/releases/download/v${var.celeiro_version}")
-  location    = coalesce(var.location, data.azurerm_resource_group.this.location)
-  suffix      = substr(md5("${data.azurerm_resource_group.this.id}/${var.name}"), 0, 6)
-  key_env     = "/etc/celeiro/env.azure"
-  lb          = var.load_balancer != "none"
-  public      = var.load_balancer == "public"
+  location = coalesce(var.location, data.azurerm_resource_group.this.location)
+  suffix   = substr(md5("${data.azurerm_resource_group.this.id}/${var.name}"), 0, 6)
+  key_env  = "/etc/celeiro/env.azure"
+  lb       = var.load_balancer != "none"
+  public   = var.load_balancer == "public"
 
   vault_id  = var.key_vault_id != null ? var.key_vault_id : azurerm_key_vault.this[0].id
   vault_uri = var.key_vault_id != null ? data.azurerm_key_vault.existing[0].vault_uri : azurerm_key_vault.this[0].vault_uri
@@ -297,8 +296,9 @@ resource "azurerm_key_vault_secret" "storage_key" {
 # --- Nodes ---------------------------------------------------------------
 
 module "cloud_init" {
-  source      = "../cloud-init"
-  release_url = local.release_url
+  source          = "../cloud-init"
+  celeiro_version = var.celeiro_version
+  release_url     = var.release_url
   env = merge({
     CELEIRO_BUCKET        = "az://${azurerm_storage_container.this.name}"
     AZURE_STORAGE_ACCOUNT = azurerm_storage_account.this.name

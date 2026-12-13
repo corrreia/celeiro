@@ -37,7 +37,7 @@ The full rule, goals and non-goals: [docs/scope.md](docs/scope.md).
 | `crates/celeiro-sys` | SYS API, node heartbeats, traces, bucket inventory |
 | `crates/celeiro-ops` | `/livez`, `/readyz`, `/metrics` |
 | `system/dash` | the dashboard Worker |
-| `deploy/terraform` | a cluster on Proxmox, AWS, Google Cloud or Azure |
+| `deploy/terraform` | a cluster on Proxmox, AWS, Google Cloud or Azure: a module each, and an example that calls it |
 | `examples/` | small Workers to deploy |
 
 ## Working on it
@@ -45,6 +45,7 @@ The full rule, goals and non-goals: [docs/scope.md](docs/scope.md).
 ```sh
 ./scripts/fetch-workerd.sh               # pinned workerd into ./bin
 cargo test && cargo clippy --all-targets # both must be clean
+scripts/check-terraform.sh               # after touching deploy/terraform
 ```
 
 After bumping `WORKERD_VERSION`, run `./scripts/check-workerd.sh`.

@@ -1,0 +1,25 @@
+# deploy/terraform: formatting, validate and terraform test (mocked
+# providers, no cloud account).
+name: terraform
+on:
+  push:
+    branches: [master]
+    paths: ["deploy/terraform/**", "deploy/celeiro.service", "scripts/check-terraform.sh", ".github/workflows/terraform.yml"]
+  pull_request:
+    paths: ["deploy/terraform/**", "deploy/celeiro.service", "scripts/check-terraform.sh", ".github/workflows/terraform.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~1.15"
+          terraform_wrapper: false
+      - run: mkdir -p /tmp/tf-plugins && scripts/check-terraform.sh
+        env:
+          TF_PLUGIN_CACHE_DIR: /tmp/tf-plugins

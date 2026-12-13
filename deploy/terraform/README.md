@@ -1,12 +1,11 @@
 # Terraform
 
-One directory per place celeiro runs, each on its own: `proxmox/`, `aws/`,
-`gcp/`, `azure/`. Each builds a whole cluster, network included. They share
-`modules/cloud-init/`, which sets up a node the same way everywhere: the
-release's `celeiro` and `workerd`,
+Each place celeiro runs has a module, `modules/<proxmox|aws|gcp|azure>/`,
+that puts a cluster in a network you already have, and an example,
+`<proxmox|aws|gcp|azure>/`, that makes the network and calls it. Every
+module sets its nodes up with `modules/cloud-init/`, the same way
+everywhere: the release's `celeiro` and `workerd`,
 [`deploy/celeiro.service`](../celeiro.service), and `/etc/celeiro/env`.
-For Azure, the cluster itself is also a module, `modules/azure/`, for a
-network you already have ([below](#in-your-own-network)).
 
 VMs, not Kubernetes: celeiro and workerd already place Durable Objects,
 forward requests and take over a dead node's objects. What is left is the
@@ -24,19 +23,18 @@ hands its objects over.
 | Load balancer | none: DNS or your own | ALB, HTTPS with an ACM certificate | external Application LB, managed certificate | Standard LB, HTTP only |
 | Cluster network | DHCP, or an IPv6 ULA (`cluster_ipv6_prefix`) | VPC | VPC, no public IPs | VNet |
 
-Every module: `node_count` (3), `celeiro_version`, `env` for any other
-`/etc/celeiro/env` setting (`CELEIRO_OUTBOUND_ALLOW`...), and
-`release_url`.
+The examples' defaults: a public load balancer, and a bucket and key of
+their own.
 
 ## In your own network
 
-`modules/azure` takes an existing resource group and subnet, makes no VNet
-and leaves the subnet's own rules alone: its network security group sits on
-the nodes' NICs. Call it from your own Terraform, at a release tag:
+Call the module from your own Terraform, at a release tag, with your
+network, and build on its outputs:
 
 ```hcl
 module "celeiro" {
-  source              = "github.com/corrreia/celeiro//deploy/terraform/modules/azure?ref=v0.2.0"
+  source = "github.com/corrreia/celeiro//deploy/terraform/modules/azure?ref=v0.3.0"
+
   resource_group_name = azurerm_resource_group.apps.name
   subnet_id           = azurerm_subnet.apps.id
   ssh_public_key      = file("~/.ssh/id_ed25519.pub")
@@ -49,27 +47,37 @@ module "celeiro" {
   ops_cidrs                            = [local.agw_subnet] # probe /readyz on :8081
   env                                  = { CELEIRO_TRUSTED_PROXIES = local.agw_subnet }
 
-  key_vault_id = azurerm_key_vault.platform.id # optional: a vault of yours, RBAC mode
+  key_vault_id = azurerm_key_vault.platform.id # optional: a vault of yours
 }
 
-# Then attach your own: role assignments, rules, diagnostics.
 resource "azurerm_monitor_diagnostic_setting" "celeiro" {
   target_resource_id = module.celeiro.scale_set_id
   # ...
 }
 ```
 
+The modules take the same settings under the same names:
+
 | | |
 |---|---|
-| `load_balancer` | `public` (default): its own, which also gives the nodes egress. `internal`: a private address in the subnet. `none`: yours, through `load_balancer_backend_pool_ids` or `application_gateway_backend_pool_ids` |
-| Egress | without `public`, the subnet's: a NAT gateway or a firewall that lets the nodes reach the bucket, the vault, the release and whatever Workers fetch |
-| `key_vault_id` | an existing vault; the module adds a key and a secret named after `name`, and gives the nodes' identity access to those two only. `grant_caller_vault_admin = false` if whoever runs Terraform already may write to it |
-| `zones` | `["1", "2", "3"]`; `[]` where the region has none |
-| Also | `tags`, `vm_size`, `arch`, `disk_type`, `storage_replication_type`, `extra_files`, `extra_packages`, `env` |
-| Outputs | `address`, `bucket`, `kms`, and the ids to build on: `scale_set_id`, `identity`, `network_security_group_id`, `application_security_group_id`, `storage_account_id`, `key_vault_id`, `load_balancer_id`, `backend_pool_id` |
+| Nodes | `name`, `node_count`, `arch`, `disk_gb`, the machine size (`instance_type`, `machine_type`, `vm_size`; `cores`/`memory_mb` on Proxmox), your own image (`ami_id`, `image`, `image_file_id`) |
+| Release | `celeiro_version`, or `release_url` for a mirror of the release files |
+| Node setup | `env` (any `/etc/celeiro/env` setting), `extra_files`, `extra_packages` |
+| Load balancer (clouds) | `load_balancer`: `public` (default), `internal` (AWS, Azure) or `none`, then yours: `target_group_arns` (AWS), `instance_group` output (Google), `*_backend_pool_ids` (Azure) |
+| Who reaches the nodes (clouds) | `router_cidrs` (:8080), `ops_cidrs` (:8081), `ssh_cidrs` |
+| Bucket and key (clouds) | made, or yours: `create_bucket = false`, `kms_key_arn` (AWS), `kms_key_id` (Google), `key_vault_id` (Azure) |
+| Labels | `tags` (`labels` on Google) on everything |
+| Outputs | `bucket` and `kms` for `celeiro deploy` and `celeiro secret put`, the address, and ids to build on: the nodes' identity (role, service account, managed identity), their security group or network tag, the group of VMs, the load balancer |
 
-Pin `?ref=` and move it to upgrade. `terraform test` in `modules/azure`
-plans each shape against a mocked Azure.
+What stays yours: the network, and the nodes' egress to the bucket, the key,
+the release and whatever Workers fetch. On Azure a `public` load balancer
+gives them egress; elsewhere, and with `internal` or `none`, it is a NAT
+gateway, Cloud NAT, a firewall or public addresses. Each module's
+`variables.tf` says the rest.
+
+Pin `?ref=` and move it to upgrade. `scripts/check-terraform.sh` formats,
+validates and plans every module and example against mocked providers
+(`terraform test`), with no cloud account; CI runs it.
 
 ## Releases
 

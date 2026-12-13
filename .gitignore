@@ -8,3 +8,4 @@
 *.tfstate.*
 *.tfvars
 .terraform.tfstate.lock.info
+deploy/terraform/modules/*/.terraform.lock.hcl

@@ -1,115 +1,29 @@
-# celeiro on Proxmox: node_count Debian 13 VMs from the cloud image, each
-# configured by cloud-init. The bucket is yours (RustFS, MinIO...); secrets
-# are sealed with a local KMS key kept in this state. No load balancer: point
-# DNS or your own balancer at the nodes' :8080, health check /readyz on :8081.
+# celeiro on Proxmox: ../modules/proxmox with the provider configured. There
+# is no network to make: the VMs join var.bridge. To set the provider up
+# your own way, call ../modules/proxmox yourself (README.md).
 
-locals {
-  release_url = coalesce(var.release_url, "https://github.com/corrreia/celeiro/releases/download/v${var.celeiro_version}")
-  ula         = var.cluster_ipv6_prefix == null ? [] : [for i in range(var.node_count) : cidrhost(var.cluster_ipv6_prefix, 17 + i)]
-}
-
-resource "random_bytes" "kms" {
-  length = 32
-}
-
-resource "proxmox_download_file" "debian" {
-  node_name    = var.proxmox_node
-  datastore_id = var.image_datastore
-  content_type = "iso"
-  file_name    = "debian-13-genericcloud-amd64.img"
-  url          = "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2"
-  overwrite    = false
-}
-
-module "cloud_init" {
-  source              = "../modules/cloud-init"
-  count               = var.node_count
-  release_url         = local.release_url
-  ssh_authorized_keys = var.ssh_authorized_keys
-  packages            = ["qemu-guest-agent"]
-  before_start        = ["systemctl enable --now qemu-guest-agent"]
-  env = merge(
-    {
-      CELEIRO_BUCKET        = var.bucket
-      AWS_ENDPOINT_URL      = var.s3_endpoint
-      AWS_REGION            = var.s3_region
-      AWS_ACCESS_KEY_ID     = var.s3_access_key_id
-      AWS_SECRET_ACCESS_KEY = var.s3_secret_access_key
-      CELEIRO_KMS           = "local"
-      CELEIRO_KMS_KEY       = random_bytes.kms.base64
-      CELEIRO_NODE_NAME     = "${var.name}-${count.index + 1}"
-    },
-    var.cluster_ipv6_prefix == null ? {} : {
-      CELEIRO_CLUSTER_ADVERTISE = local.ula[count.index]
-      CELEIRO_OPS_LISTEN        = "[${local.ula[count.index]}]:8081"
-    },
-    var.env,
-  )
-}
-
-resource "proxmox_virtual_environment_file" "user_data" {
-  count        = var.node_count
-  node_name    = var.proxmox_node
-  datastore_id = var.snippets_datastore
-  content_type = "snippets"
-  source_raw {
-    file_name = "${var.name}-${count.index + 1}-user-data.yaml"
-    data      = module.cloud_init[count.index].user_data
-  }
-}
-
-resource "proxmox_virtual_environment_vm" "node" {
-  count     = var.node_count
-  node_name = var.proxmox_node
-  vm_id     = var.vm_id_start + count.index
-  name      = "${var.name}-${count.index + 1}"
-  tags      = ["celeiro"]
-
-  agent {
-    enabled = true
-  }
-  cpu {
-    cores = var.cores
-    type  = "host"
-  }
-  memory {
-    dedicated = var.memory_mb
-  }
-  disk {
-    datastore_id = var.datastore
-    file_id      = proxmox_download_file.debian.id
-    interface    = "scsi0"
-    size         = var.disk_gb
-    discard      = "on"
-    ssd          = true
-  }
-  network_device {
-    bridge  = var.bridge
-    vlan_id = var.vlan_id
-  }
-  operating_system {
-    type = "l26"
-  }
-  serial_device {}
-
-  initialization {
-    datastore_id      = var.datastore
-    user_data_file_id = proxmox_virtual_environment_file.user_data[count.index].id
-    ip_config {
-      ipv4 {
-        address = "dhcp"
-      }
-      dynamic "ipv6" {
-        for_each = var.cluster_ipv6_prefix == null ? [] : [1]
-        content {
-          address = "${local.ula[count.index]}/${split("/", var.cluster_ipv6_prefix)[1]}"
-        }
-      }
-    }
-  }
-
-  # Changing the user data recreates nothing: roll nodes one at a time.
-  lifecycle {
-    ignore_changes = [initialization[0].user_data_file_id]
-  }
+module "celeiro" {
+  source               = "../modules/proxmox"
+  proxmox_node         = var.proxmox_node
+  name                 = var.name
+  node_count           = var.node_count
+  vm_id_start          = var.vm_id_start
+  cores                = var.cores
+  memory_mb            = var.memory_mb
+  disk_gb              = var.disk_gb
+  datastore            = var.datastore
+  image_datastore      = var.image_datastore
+  snippets_datastore   = var.snippets_datastore
+  bridge               = var.bridge
+  vlan_id              = var.vlan_id
+  cluster_ipv6_prefix  = var.cluster_ipv6_prefix
+  ssh_authorized_keys  = var.ssh_authorized_keys
+  bucket               = var.bucket
+  s3_endpoint          = var.s3_endpoint
+  s3_region            = var.s3_region
+  s3_access_key_id     = var.s3_access_key_id
+  s3_secret_access_key = var.s3_secret_access_key
+  celeiro_version      = var.celeiro_version
+  release_url          = var.release_url
+  env                  = var.env
 }
