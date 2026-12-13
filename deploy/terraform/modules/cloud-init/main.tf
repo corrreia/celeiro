@@ -32,6 +32,12 @@ variable "env" {
   }
 }
 
+variable "hostname" {
+  description = "Where the platform doesn't name the machine (Proxmox with your own user data)."
+  type        = string
+  default     = null
+}
+
 variable "ssh_authorized_keys" {
   description = "Keys for the image's default user."
   type        = list(string)
@@ -112,7 +118,7 @@ locals {
   packages = concat(["curl", "ca-certificates"], var.packages)
   start    = ["systemctl daemon-reload", "systemctl enable --now celeiro"]
 
-  config = {
+  config = merge(var.hostname == null ? {} : { hostname = var.hostname, preserve_hostname = false }, {
     ssh_authorized_keys = var.ssh_authorized_keys
     users = ["default", {
       name           = "celeiro"
@@ -128,7 +134,7 @@ locals {
       var.before_start,
       local.start,
     )
-  }
+  })
 
   # Every boot: files rewritten, the release installed when it changed.
   script = join("\n", concat(

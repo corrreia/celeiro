@@ -33,6 +33,10 @@ run "defaults" {
     condition     = strcontains(module.cloud_init[0].user_data, "releases/download/v0.3.1")
     error_message = "the release of celeiro_version"
   }
+  assert {
+    condition     = strcontains(module.cloud_init[1].user_data, "\"hostname\": \"celeiro-2\"")
+    error_message = "each VM named after itself"
+  }
 }
 
 run "own_image_ula_and_extras" {

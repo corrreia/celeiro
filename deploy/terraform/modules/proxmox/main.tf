@@ -36,6 +36,7 @@ module "cloud_init" {
   celeiro_version     = var.celeiro_version
   release_url         = var.release_url
   ssh_authorized_keys = var.ssh_authorized_keys
+  hostname            = "${var.name}-${count.index + 1}"
   packages            = concat(["qemu-guest-agent"], var.extra_packages)
   files               = var.extra_files
   before_start        = ["systemctl enable --now qemu-guest-agent"]
