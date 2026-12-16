@@ -1,5 +1,5 @@
 //! The operations port (`CELEIRO_OPS_LISTEN`, `:8081` by default), for load
-//! balancers and Prometheus, not for clients:
+//! balancers and probes, not for clients:
 //!
 //!   GET /livez     200 while this process answers: for a liveness probe,
 //!                  which restarts the node when it fails
@@ -8,16 +8,16 @@
 //!                  load balancers and readiness probes. Never use it for
 //!                  liveness: a draining or briefly unavailable node would
 //!                  be killed for it
-//!   GET /metrics   the whole cluster in Prometheus text, the same on every
-//!                  node: scrape one address (see [`metrics`])
 //!
-//! It answers while workerd is down, which is when it matters most.
+//! It answers while workerd is down, which is when it matters most. Metrics
+//! are pushed, not served: see [`otlp`].
 //!
 //! `celeiro drain` and `celeiro undrain` reach the node through a unix
 //! socket in the data dir ([`serve_control`]), not this port: only who can
 //! open that file (the node's user, root) can take a node out of service.
 
 pub mod metrics;
+pub mod otlp;
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
@@ -28,7 +28,6 @@ use std::time::Duration;
 use anyhow::Result;
 use bytes::Bytes;
 use celeiro_router::{Health, Stats};
-use celeiro_storage::Store;
 use http_body_util::Full;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
@@ -103,16 +102,15 @@ pub async fn watch_health(
     }
 }
 
-pub async fn serve(addr: SocketAddr, store: Store, stats: Arc<Stats>, node: String) -> Result<()> {
+pub async fn serve(addr: SocketAddr, stats: Arc<Stats>, node: String) -> Result<()> {
     let listener = TcpListener::bind(addr).await?;
-    tracing::info!(%addr, "ops listening (/livez, /readyz, /metrics)");
+    tracing::info!(%addr, "ops listening (/livez, /readyz)");
     let node: Arc<str> = node.into();
     loop {
         let (stream, peer) = listener.accept().await?;
-        let (store, stats, node) = (store.clone(), stats.clone(), node.clone());
+        let (stats, node) = (stats.clone(), node.clone());
         tokio::spawn(async move {
-            let svc =
-                service_fn(move |req| handle(req, store.clone(), stats.clone(), node.clone()));
+            let svc = service_fn(move |req| handle(req, stats.clone(), node.clone()));
             let conn = hyper::server::conn::http1::Builder::new()
                 .serve_connection(TokioIo::new(stream), svc);
             if let Err(e) = conn.await {
@@ -124,7 +122,6 @@ pub async fn serve(addr: SocketAddr, store: Store, stats: Arc<Stats>, node: Stri
 
 async fn handle<B>(
     req: Request<B>,
-    store: Store,
     stats: Arc<Stats>,
     node: Arc<str>,
 ) -> Result<Response<Full<Bytes>>, std::convert::Infallible> {
@@ -138,25 +135,10 @@ async fn handle<B>(
     Ok(match req.uri().path() {
         "/livez" => reply(StatusCode::OK, "text/plain", "ok\n"),
         "/readyz" => readyz(&stats, &node),
-        "/metrics" => match metrics::get(&store).await {
-            Ok(text) => reply(
-                StatusCode::OK,
-                "text/plain; version=0.0.4; charset=utf-8",
-                text,
-            ),
-            Err(e) => {
-                tracing::warn!(error = %format!("{e:#}"), "metrics failed");
-                reply(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "text/plain",
-                    format!("# celeiro metrics failed: {e:#}\n"),
-                )
-            }
-        },
         _ => reply(
             StatusCode::NOT_FOUND,
             "text/plain",
-            "celeiro ops: /livez, /readyz, /metrics\n",
+            "celeiro ops: /livez, /readyz\n",
         ),
     })
 }

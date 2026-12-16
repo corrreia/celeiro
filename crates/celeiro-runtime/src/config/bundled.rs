@@ -4,7 +4,11 @@
 use super::*;
 
 /// The bundled Workers some worker uses, and only those.
-pub(super) fn workers(out: &mut Out, manifests: &[&WorkerManifest]) -> Result<()> {
+///
+/// A bucket service keeps its objects in the cluster's bucket; with `local`,
+/// for a check outside the cluster, on the disk service [`DO_STORAGE`].
+pub(super) fn workers(out: &mut Out, manifests: &[&WorkerManifest], local: bool) -> Result<()> {
+    let disk = if local { format!(", localDisk = {}", q(DO_STORAGE)) } else { String::new() };
     let uses = |f: fn(&WorkerManifest) -> bool| manifests.iter().any(|m| f(m));
     if uses(|m| !m.r2_buckets.is_empty()) {
         let objects = format!("{R2}-objects");
@@ -16,7 +20,7 @@ pub(super) fn workers(out: &mut Out, manifests: &[&WorkerManifest]) -> Result<()
             None,
             &[format!("(name = \"BLOBS\", service = {})", q(&objects))],
         )?;
-        writeln!(out.services, "    (name = {}, bucket = (path = \"r2\")),", q(&objects))?;
+        writeln!(out.services, "    (name = {}, bucket = (path = \"r2\"{disk})),", q(&objects))?;
     }
     if uses(|m| !m.kv_namespaces.is_empty()) {
         let blobs = format!("{KV}-blobs");
@@ -32,7 +36,7 @@ pub(super) fn workers(out: &mut Out, manifests: &[&WorkerManifest]) -> Result<()
                 "(name = \"CLUSTERED\", json = \"true\")".into(),
             ],
         )?;
-        writeln!(out.services, "    (name = {}, bucket = (path = \"kv\")),", q(&blobs))?;
+        writeln!(out.services, "    (name = {}, bucket = (path = \"kv\"{disk})),", q(&blobs))?;
     }
     if uses(|m| !m.d1_databases.is_empty()) {
         bundled(

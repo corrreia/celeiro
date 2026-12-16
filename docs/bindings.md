@@ -43,18 +43,50 @@ Each field means what it means to workerd
 (`crates/celeiro-storage/src/wrangler/` lists where celeiro differs): a KV
 namespace is its `id`, an R2 bucket its `bucket_name`, a D1 database its
 `database_id`, each falling back to the binding name. Settings for deploys to
-Cloudflare (`observability`, `account_id`, ...) are ignored with a warning;
-unknown fields are errors. Hosts come from `--host` and from `routes` entries
-that are custom domains or bare hostnames; a worker with none is reached only
-through service bindings. Not supported yet: environments (`env`) and
-`wrangler.toml`. Not supported: the Secrets Store (below).
+Cloudflare are ignored with a warning: `observability`, `account_id`,
+`workers_dev`, `preview_urls`, `upload_source_maps` and `logpush`, as workerd
+ignores them, and `placement`, `limits` and `cache`, which choose where
+Cloudflare runs the Worker, its CPU limit and its edge cache. So are
+environments (`env`): the top-level settings are deployed, as by `wrangler
+deploy` without `--env`. Any other field celeiro does not read is an error,
+unless it is empty: wrangler's normalized config lists every binding, most as
+`[]`. So a binding workerd has no implementation of (`ai`, `browser`,
+`vectorize`, `send_email`, `analytics_engine_datasets`, `images`, ...) is
+refused at deploy rather than left to fail when the Worker uses it.
+`secrets.required` names the secrets the Worker needs: a deploy warns about
+those not set. Hosts come from `--host` and from `routes` entries that are
+custom domains or bare hostnames; a worker with none is reached only through
+service bindings. Not supported yet: `wrangler.toml`. Not supported: the
+Secrets Store (below), which may only be empty.
+
+A project with a `cloudflare.config.ts`, which the `cf` CLI builds, is
+deployed as `cf deploy` deploys it: `celeiro deploy` runs `cf build` (not
+with `--prebuilt`), then reads the Build Output it writes
+(`.cloudflare/output/v1/workers/default/`): `worker.config.json`, the code
+in `bundle/`, uploaded as it is, and the files in `assets/`. Its bindings
+(`env`, each `{ "type": "kv" }`, `"d1"`, `"durable-object"`, ...), `exports`,
+`triggers` and `domains` mean what the same settings mean in a wrangler
+config, and the same are refused or ignored. Only the default Worker is
+deployed.
+
+The config is the directory's `wrangler.jsonc` or `wrangler.json`, or the one
+its `.wrangler/deploy/config.json` names, as wrangler deploys it: the Vite
+plugin's build writes the Worker it built there, with a config of its own. A
+config file passed to `-c` is read as it is.
 
 `celeiro deploy` builds like wrangler: it runs `build.command`, then bundles
-`main` with esbuild and the flags workerd's own reader uses (`minify` is
-honoured). esbuild is `$WORKERD_ESBUILD`, else the project's
-`node_modules/.bin/esbuild`, else `esbuild` on `PATH`. `rules` by extension
-(`**/*.txt`) pick esbuild's loader. `"no_bundle": true`
-uploads `main` as is. `.wasm` imports become modules beside the bundle.
+`main` with esbuild and the flags workerd's own reader uses, and the settings
+wrangler passes it: `minify`, `define`, `alias`, `keep_names` (on unless
+false) and `jsx_factory` / `jsx_fragment`. esbuild is `$WORKERD_ESBUILD`,
+else the project's `node_modules/.bin/esbuild`, else `esbuild` on `PATH`.
+`rules` by extension (`**/*.txt`) pick esbuild's loader. `"no_bundle": true`
+uploads `main` as is, with every file in its directory and below whose
+extension `rules` or wrangler's defaults (`.js`, `.mjs`, `.cjs`, `.wasm`,
+`.txt`, `.html`, `.sql`, `.bin`) name as a module beside it, as workerd's
+reader does: the chunks a framework's build leaves next to its entry. `.wasm`
+imports become modules beside the bundle. A config without `main` deploys a
+worker of `assets` alone, served by workerd's assets service with no Worker
+behind it; it can have no bindings.
 `assets` are uploaded with the version and served by workerd's assets service
 (`_headers`, `_redirects` and `.assetsignore` included); each node keeps a
 local copy per version. `build` and `assets` need the project's files, so SYS
@@ -77,6 +109,14 @@ without a deploy, and every node restarts the worker's generation with the new
 value. Their values are kept in the bucket at `secrets/<worker>/`, never in a
 manifest, and reach workerd through its environment, never its config file.
 Two workers can each have a `TOKEN` of their own.
+
+Vars can also change without a deploy, as from Cloudflare's dashboard:
+`celeiro var put LIMIT 5 --json --name demo`, `env.SYS.workers.vars.put` or
+the dashboard's "Add variable" store a new version, the live one with that var
+changed, and make it live. Its code is copied, so rollbacks work as for any
+version. The next deploy sets the vars its config has and drops the others,
+unless the config has `"keep_vars": true`, as with wrangler: then the live
+version's other vars stay.
 
 Secrets are sealed at rest: their values sit in the bucket sealed with
 AES-256-GCM under the cluster's data key, at `secrets/key.json`, itself sealed
@@ -107,6 +147,10 @@ KV namespaces, D1 databases and queues are shared by name across workers.
 - **KV** caches reads on each node for `cacheTtl` (default 60 s), like
   Cloudflare: a write is seen at once on the node that made it, elsewhere
   within the TTL.
+- **Cache API** (`caches.default`, `caches.open()`): each worker has its
+  own cache, kept by workerd on the nodes' disks and shared by them: an
+  entry lives on one node, as on Cloudflare it lives in one data centre. It
+  starts empty with each generation, so after any deploy to the cluster.
 - **R2** objects are plain objects at `workerd/services/r2/<bucket>/<key>`,
   readable with any S3 tool. On an S3 store, `complete()` needs its parts in
   ascending order.

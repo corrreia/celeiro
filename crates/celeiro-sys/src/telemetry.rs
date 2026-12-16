@@ -401,18 +401,19 @@ fn duration_ms(span: &Value) -> f64 {
 }
 
 /// Serves OTLP/HTTP JSON on `socket` until the process ends.
-pub async fn serve(socket: &Path, telemetry: std::sync::Arc<Telemetry>) -> Result<()> {
+/// Exports are also forwarded to the cluster's collector by `exporter`.
+pub async fn serve(socket: &Path, telemetry: std::sync::Arc<Telemetry>, exporter: std::sync::Arc<crate::otlp::Exporter>) -> Result<()> {
     let listener = unix_http::bind(socket, None)?;
     telemetry.enabled.store(true, Ordering::Relaxed);
     tracing::info!(socket = %socket.display(), "telemetry collector listening");
     unix_http::serve(listener, "telemetry", move |req| {
-        let telemetry = telemetry.clone();
-        async move { handle(req, &telemetry).await }
+        let (telemetry, exporter) = (telemetry.clone(), exporter.clone());
+        async move { handle(req, &telemetry, &exporter).await }
     })
     .await
 }
 
-async fn handle(req: Request<Incoming>, telemetry: &Telemetry) -> Response<Full<Bytes>> {
+async fn handle(req: Request<Incoming>, telemetry: &Telemetry, exporter: &crate::otlp::Exporter) -> Response<Full<Bytes>> {
     let reply = |status: StatusCode, body: &'static str| unix_http::reply(status, "application/json", body);
     let path = req.uri().path().to_string();
     let body = match Limited::new(req.into_body(), MAX_BODY).collect().await {
@@ -423,6 +424,7 @@ async fn handle(req: Request<Incoming>, telemetry: &Telemetry) -> Response<Full<
         "/v1/traces" => match serde_json::from_slice::<Value>(&body) {
             Ok(v) => {
                 telemetry.ingest(&v);
+                exporter.forward("traces", v);
                 reply(StatusCode::OK, "{}")
             }
             Err(_) => {
@@ -430,8 +432,13 @@ async fn handle(req: Request<Incoming>, telemetry: &Telemetry) -> Response<Full<
                 reply(StatusCode::BAD_REQUEST, "{}")
             }
         },
-        // Logs stay in workerd's own output (the node's journal).
-        "/v1/logs" => reply(StatusCode::OK, "{}"),
+        // Logs also stay in workerd's own output (the node's journal).
+        "/v1/logs" => {
+            if let Ok(v) = serde_json::from_slice::<Value>(&body) {
+                exporter.forward("logs", v);
+            }
+            reply(StatusCode::OK, "{}")
+        }
         _ => reply(StatusCode::NOT_FOUND, "{}"),
     }
 }

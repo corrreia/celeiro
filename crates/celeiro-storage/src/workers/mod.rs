@@ -28,6 +28,7 @@ mod names;
 mod reads;
 mod secrets;
 mod usage;
+mod vars;
 mod validate;
 
 pub use bindings::*;
@@ -59,6 +60,23 @@ mod tests {
         assert!(validate_labels(&(0..33).map(|i| (format!("k{i}"), String::new())).collect()).is_err());
         assert_eq!(parse_label("owner=").unwrap(), ("owner".into(), String::new()));
         assert!(parse_label("owner").is_err());
+    }
+
+    #[test]
+    fn a_worker_without_main_serves_only_assets() {
+        let site = WorkerManifest {
+            name: "site".into(),
+            compatibility_date: "2026-12-01".into(),
+            assets: Some(Assets { binding: None, config: serde_json::json!({}), files: 1 }),
+            ..Default::default()
+        };
+        assert!(site.is_assets_only());
+        assert!(validate_main(&site).is_ok());
+        let none = WorkerManifest { assets: None, ..site.clone() };
+        assert!(validate_main(&none).unwrap_err().to_string().contains("has none"));
+        let mut vars = site.clone();
+        vars.vars.insert("A".into(), "b".into());
+        assert_eq!(validate_main(&vars).unwrap_err().to_string(), "vars needs a Worker, but there is no main module");
     }
 
     #[test]

@@ -72,11 +72,12 @@ impl Store {
     /// A version's modules besides the main one, by name.
     pub async fn version_modules(&self, manifest: &WorkerManifest) -> Result<Vec<(String, Bytes)>> {
         use futures::{StreamExt, TryStreamExt};
-        futures::stream::iter(&manifest.modules)
-            .map(|m| async move {
-                let key = manifest.extra_module_key(&m.name);
+        // Owned keys: a stream over borrowed modules isn't `Send` for every lifetime.
+        let keys: Vec<(String, String)> = manifest.modules.iter().map(|m| (m.name.clone(), manifest.extra_module_key(&m.name))).collect();
+        futures::stream::iter(keys)
+            .map(|(name, key)| async move {
                 let b = self.get(&key).await?.with_context(|| format!("{key} is missing"))?;
-                Ok::<_, anyhow::Error>((m.name.clone(), b))
+                Ok::<_, anyhow::Error>((name, b))
             })
             .buffered(16)
             .try_collect()
@@ -108,6 +109,9 @@ impl Store {
         let Some(m) = self.version_manifest(name, version).await? else {
             return Ok(None);
         };
+        if m.is_assets_only() {
+            return Ok(Some(Bytes::new()));
+        }
         self.get(&m.module_key()).await
     }
 
@@ -130,7 +134,7 @@ impl Store {
                 Ok(m)
                     if m.name == name
                         && validate_worker_name(name).is_ok()
-                        && validate_module_name(&m.main_module).is_ok()
+                        && super::validate::validate_main(&m).is_ok()
                         && validate_bindings(&m).is_ok() =>
                 {
                     out.push(m)
@@ -143,7 +147,11 @@ impl Store {
         Ok(out)
     }
 
+    /// The main module's code: empty for an assets-only worker.
     pub async fn worker_code(&self, manifest: &WorkerManifest) -> Result<Bytes> {
+        if manifest.is_assets_only() {
+            return Ok(Bytes::new());
+        }
         self.get(&manifest.module_key()).await?.with_context(|| {
             format!(
                 "code for {} version {} is missing",

@@ -8,7 +8,9 @@ pub struct WorkerManifest {
     pub version: String,
     /// Hostnames routed to this worker.
     pub hosts: Vec<String>,
-    /// File name of the ES module entrypoint.
+    /// File name of the ES module entrypoint. Empty for a worker that only
+    /// serves its assets, as a wrangler config without `main` deploys.
+    #[serde(default)]
     pub main_module: String,
     pub compatibility_date: String,
     #[serde(default)]
@@ -136,6 +138,8 @@ pub enum ModuleKind {
     Text,
     Data,
     Wasm,
+    /// A JSON module, which only a Build Output names.
+    Json,
 }
 
 /// A module besides the main one, by its name as the main module imports it.
@@ -159,8 +163,9 @@ pub struct Assets {
 }
 
 /// The most modules and asset files a version may have, and the largest
-/// asset, as on Cloudflare.
-pub const MAX_MODULES: usize = 256;
+/// asset, as on Cloudflare. Cloudflare limits a Worker's size, not its
+/// modules: a framework's build can leave hundreds of chunks.
+pub const MAX_MODULES: usize = 4096;
 pub const MAX_ASSET_FILES: usize = 20_000;
 pub const MAX_ASSET_BYTES: usize = 25 * 1024 * 1024;
 
@@ -186,6 +191,12 @@ pub struct SecretsRef {
 }
 
 impl WorkerManifest {
+    /// A worker with no code, which only serves its assets (workerd's assets
+    /// service without a user Worker).
+    pub fn is_assets_only(&self) -> bool {
+        self.main_module.is_empty()
+    }
+
     pub fn module_key(&self) -> String {
         format!(
             "workers/{}/versions/{}/{}",

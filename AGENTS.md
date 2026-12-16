@@ -32,10 +32,10 @@ The full rule, goals and non-goals: [docs/scope.md](docs/scope.md).
 |---|---|
 | `crates/celeiro-cli` | the `celeiro` binary; `deploy` builds, bundles and uploads a project |
 | `crates/celeiro-runtime` | renders workerd's config (`config/`), runs and swaps generations |
-| `crates/celeiro-storage` | bucket access, Worker manifests (`workers/`), `wrangler.jsonc` reader (`wrangler/`), names shared with workerd (`workerd.rs`) |
+| `crates/celeiro-storage` | bucket access, Worker manifests (`workers/`), `wrangler.jsonc` and Build Output (`cf build`) reader (`wrangler/`), names shared with workerd (`workerd.rs`) |
 | `crates/celeiro-router` | Host → Worker ingress, WebSockets included |
 | `crates/celeiro-sys` | SYS API, node heartbeats, traces, bucket inventory |
-| `crates/celeiro-ops` | `/livez`, `/readyz`, `/metrics` |
+| `crates/celeiro-ops` | `/livez`, `/readyz`, metrics pushed over OTLP |
 | `system/dash` | the dashboard Worker |
 | `deploy/terraform` | a cluster on Proxmox, AWS, Google Cloud or Azure: a module each, and an example that calls it |
 | `examples/` | small Workers to deploy |
@@ -64,7 +64,7 @@ commits.
 | [docs/cluster.md](docs/cluster.md) | nodes, Durable Objects, generations, leases |
 | [docs/bindings.md](docs/bindings.md) | what a `wrangler.jsonc` can use, and how deploy builds it |
 | [docs/sys.md](docs/sys.md) | the SYS API |
-| [docs/metrics.md](docs/metrics.md) | every `/metrics` series |
+| [docs/metrics.md](docs/metrics.md) | every metric series, and the OTLP collector |
 | [docs/naming.md](docs/naming.md) | the shared namespace: Worker names, hosts, labels |
 | [docs/running.md](docs/running.md) | running nodes |
 | [docs/results.md](docs/results.md) | scale, load and failover results, and what broke |

@@ -12,6 +12,7 @@ base64.workspace = true
 chrono.workspace = true
 reqwest.workspace = true
 url.workspace = true
+percent-encoding = "2"
 tokio.workspace = true
 bytes.workspace = true
 clap.workspace = true

@@ -2,7 +2,7 @@
 
 use super::*;
 
-pub(super) fn node_health(m: &mut Exposition, n: &NodeReport, node: &Labels) {
+pub(super) fn node_health(m: &mut Metrics, n: &NodeReport, node: &Labels) {
     m.add(
         "celeiro_node_info",
         "gauge",
@@ -50,6 +50,13 @@ pub(super) fn node_health(m: &mut Exposition, n: &NodeReport, node: &Labels) {
         "Workers loaded in the node's workerd.",
         node,
         n.workers_loaded as f64,
+    );
+    m.add(
+        "celeiro_node_workers_refused",
+        "gauge",
+        "Deployed workers whose version workerd refused to start on the node.",
+        node,
+        n.refused.len() as f64,
     );
     m.add(
         "celeiro_workerd_restarts_total",
@@ -118,7 +125,7 @@ pub(super) fn node_health(m: &mut Exposition, n: &NodeReport, node: &Labels) {
 }
 
 /// The router's counts for all workers together.
-pub(super) fn router_stats(m: &mut Exposition, n: &NodeReport, node: &Labels) {
+pub(super) fn router_stats(m: &mut Metrics, n: &NodeReport, node: &Labels) {
     let mut codes = [0u64; 5];
     let (mut count, mut ms, mut upstream) = (0u64, 0f64, 0u64);
     let mut buckets: Vec<u64> = Vec::new();

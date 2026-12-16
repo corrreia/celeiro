@@ -7,11 +7,13 @@ mod bucket;
 mod conformance;
 mod cloud;
 pub mod kms;
+mod settings;
 pub mod workerd;
 mod workers;
 pub mod wrangler;
 
 pub use bucket::{Bucket, BucketArgs};
+pub use settings::{ClusterSettings, OtlpSettings, SETTINGS_KEY};
 pub use conformance::{CheckResult, run_conformance};
 pub use workers::{
     Assets, Conflict, D1Binding, DeployMode, DurableObjectBinding, DurableObjectClass, KvNamespaceBinding,
@@ -126,7 +128,11 @@ impl Store {
         Ok(metas
             .into_iter()
             .map(|m| {
-                let key = m.location.as_ref()[strip..].trim_start_matches('/').to_string();
+                // object_store percent-encodes what it can't store as is (`[`,
+                // `%`, ...) when [`Self::key`] builds a path: decode, so that
+                // a listed key reads back with `get`.
+                let key = m.location.as_ref()[strip..].trim_start_matches('/');
+                let key = percent_encoding::percent_decode_str(key).decode_utf8_lossy().into_owned();
                 (key, m.size)
             })
             .collect())
@@ -174,6 +180,30 @@ impl Store {
                 | object_store::Error::Precondition { .. },
             ) => Ok(CondPut::PreconditionFailed),
             Err(e) => Err(e).with_context(|| format!("conditional put {key}")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn listed_keys_read_back() {
+        let store = Store {
+            inner: Arc::new(object_store::memory::InMemory::new()),
+            prefix: Path::from("p"),
+            generations: false,
+            keyring: None,
+        };
+        for key in ["a/[trpc]/route.js", "a/100%.txt", "a/plain.js"] {
+            store.put(key, Bytes::from_static(b"x")).await.unwrap();
+        }
+        let mut keys = store.list("a").await.unwrap();
+        keys.sort();
+        assert_eq!(keys, ["a/100%.txt", "a/[trpc]/route.js", "a/plain.js"]);
+        for k in &keys {
+            assert!(store.get(k).await.unwrap().is_some(), "{k}");
         }
     }
 }

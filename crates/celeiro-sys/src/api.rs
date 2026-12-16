@@ -9,8 +9,12 @@
 //!   GET    /workers/<name>/secrets           secret names (never values)
 //!   PUT    /workers/<name>/secrets/<key>     {"value": "..."}       (admin)
 //!   DELETE /workers/<name>/secrets/<key>                            (admin)
+//!   PUT    /workers/<name>/vars/<key>        {"value": ...}: a new version (admin)
+//!   DELETE /workers/<name>/vars/<key>        a new version without it (admin)
 //!   POST   /workers/<name>/rollback          {"version": "..."}     (admin)
 //!   DELETE /workers/<name>                   undeploy               (admin)
+//!   GET    /settings                         the cluster's settings (header names only)
+//!   PUT    /settings                         {"otlp": {...}, "otlp_headers": {...}} (admin)
 //!   GET    /nodes                            node heartbeats
 //!   DELETE /nodes/<node>                     forget a node          (admin)
 //!   GET    /inventory                        storage per area, database, namespace,
@@ -22,7 +26,7 @@ use std::path::Path;
 use anyhow::Result;
 use bytes::Bytes;
 use celeiro_storage::wrangler::Wrangler;
-use celeiro_storage::{Conflict, DeployMode, Store, WorkerManifest, validate_worker_name};
+use celeiro_storage::{ClusterSettings, Conflict, DeployMode, Store, WorkerManifest, validate_worker_name};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
 use hyper::header::{CONTENT_TYPE, HeaderValue};
@@ -162,6 +166,13 @@ struct SecretValue {
     value: String,
 }
 
+/// A var's value: a string is a text var, anything else a JSON one.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VarValue {
+    value: Value,
+}
+
 fn default_module() -> String {
     "worker.js".into()
 }
@@ -251,6 +262,17 @@ async fn handle(req: Request<Incoming>, store: &Store, admin: bool) -> ApiResult
             tracing::info!(worker = %name, secret = %key, "secret deleted via SYS");
             ok(names)
         }
+        (&Method::PUT, ["workers", name, "vars", key]) => {
+            let VarValue { value } = body_json(req).await?;
+            let m = store.set_var(name, key, Some(value)).await?.ok_or_else(|| not_found("worker"))?;
+            tracing::info!(worker = %name, var = %key, version = %m.version, "var set via SYS");
+            ok(m)
+        }
+        (&Method::DELETE, ["workers", name, "vars", key]) => {
+            let m = store.set_var(name, key, None).await?.ok_or_else(|| not_found("worker"))?;
+            tracing::info!(worker = %name, var = %key, version = %m.version, "var deleted via SYS");
+            ok(m)
+        }
         (&Method::POST, ["workers", name, "rollback"]) => {
             validate_worker_name(name)?;
             let name = name.to_string();
@@ -277,6 +299,20 @@ async fn handle(req: Request<Incoming>, store: &Store, admin: bool) -> ApiResult
             ok(json!({ "deleted": name }))
         }
 
+        (&Method::GET, ["settings"]) => ok(store.cluster_settings().await?),
+        (&Method::PUT, ["settings"]) => {
+            // The settings, and `otlp_headers` beside them: header values go
+            // in, sealed, and never come out.
+            let mut v: Value = body_json(req).await?;
+            let headers = match v.as_object_mut().and_then(|o| o.remove("otlp_headers")) {
+                None | Some(Value::Null) => None,
+                Some(h) => Some(serde_json::from_value::<BTreeMap<String, String>>(h).map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("invalid otlp_headers: {e}")))?),
+            };
+            let settings: ClusterSettings = serde_json::from_value(v).map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("invalid settings: {e}")))?;
+            let saved = store.put_cluster_settings(settings, headers).await?;
+            tracing::info!("cluster settings changed via SYS");
+            ok(saved)
+        }
         (&Method::GET, ["nodes"]) => nodes(store).await,
         (&Method::GET, ["inventory"]) => ok(crate::inventory::get(store).await?),
         (&Method::DELETE, ["nodes", node]) => {
@@ -336,6 +372,9 @@ async fn deploy(store: &Store, name: &str, req: Request<Incoming>) -> ApiResult 
         ));
     }
     config.apply(&mut manifest).map_err(bad)?;
+    if config.keep_vars {
+        store.keep_live_vars(&mut manifest).await?;
+    }
     let mode = if spec.create { DeployMode::Create } else { DeployMode::Upsert };
     let manifest = store
         .deploy_worker(&manifest, Bytes::from(spec.code), mode)

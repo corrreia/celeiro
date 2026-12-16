@@ -92,9 +92,11 @@ Or with Docker: `docker compose up --build` (reads `.env`). On servers:
 [Running nodes](docs/running.md).
 
 A Worker is deployed from its own `wrangler.jsonc`, built and bundled as
-wrangler does, with Durable Objects, D1, KV, R2, Queues, cron, Workflows, rate
-limits, service bindings, Worker Loaders, static assets, vars and secrets. Not
-supported yet: `env`, `wrangler.toml`; probably never: `secrets_store_secrets`. See
+wrangler does, or from the Build Output of a `cloudflare.config.ts` project,
+built by `cf build` as `cf deploy` does, with Durable Objects, D1, KV, R2, Queues, cron, Workflows, rate
+limits, service bindings, Worker Loaders, static assets, vars and secrets.
+Bindings workerd has no implementation of, such as `ai`, are refused. Not
+supported yet: `wrangler.toml`; probably never: `secrets_store_secrets`. See
 [Bindings, vars and secrets](docs/bindings.md).
 
 ## Commands
@@ -118,7 +120,7 @@ supported yet: `env`, `wrangler.toml`; probably never: `secrets_store_secrets`. 
 | [Running nodes](docs/running.md) | systemd, ops port, ports, variables |
 | [Bindings, vars and secrets](docs/bindings.md) | `wrangler.jsonc` fields and per-binding differences |
 | [SYS](docs/sys.md) | API for system Workers |
-| [Metrics](docs/metrics.md) | `/metrics` series |
+| [Metrics](docs/metrics.md) | the series pushed over OpenTelemetry |
 | [Naming](docs/naming.md) | names, hosts and labels |
 | [What it has held](docs/results.md) | scale, load and failover tests, and what broke |
 

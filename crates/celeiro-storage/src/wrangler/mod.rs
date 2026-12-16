@@ -29,8 +29,17 @@
 //! - `build.command`, bundling with esbuild and `assets` are the CLI's
 //!   (`celeiro deploy`), which reads the project's files: a config sent
 //!   through SYS can have none of them.
-//! - Not supported yet: environments (`env`). Probably never:
-//!   `secrets_store_secrets` (one value per name across every owner).
+//! - A field it does not read is an error unless it is empty (`[]`, `{}`):
+//!   wrangler's normalized config, which the Vite plugin writes and a deploy
+//!   follows (`.wrangler/deploy/config.json`), lists every binding. The
+//!   bookkeeping of that config is ignored, and so are `placement`,
+//!   `limits` and `cache`, Cloudflare's settings for running the Worker.
+//! - `define`, `alias`, `keep_names` and `jsx_*` are passed to esbuild, as
+//!   wrangler passes them.
+//! - Environments (`env`) are ignored, as wrangler ignores them without
+//!   `--env`: the top-level settings are deployed. Probably never:
+//!   `secrets_store_secrets` (one value per name across every owner), which
+//!   may only be empty.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -40,6 +49,7 @@ use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::Value;
 
+use crate::ModuleKind;
 use crate::workers::{
     D1Binding, DurableObjectBinding, DurableObjectClass, KvNamespaceBinding, QueueBinding,
     QueueConsumer, R2BucketBinding, RateLimitBinding, ServiceBinding, WorkerLoaderBinding,
@@ -47,13 +57,20 @@ use crate::workers::{
 };
 
 mod apply;
+mod build_output;
 mod jsonc;
+
+pub use build_output::BuildOutput;
 
 use jsonc::strip_jsonc;
 
 /// A wrangler config, as the file has it.
+///
+/// Fields celeiro does not read are in `other`, checked by [`check_other`]:
+/// wrangler's own bookkeeping is ignored, deploy-to-Cloudflare settings are
+/// ignored with a warning, an empty field asks for nothing, and any other
+/// field is an error.
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Wrangler {
     #[serde(rename = "$schema")]
     _schema: Option<IgnoredAny>,
@@ -89,30 +106,139 @@ pub struct Wrangler {
     #[serde(default)]
     ratelimits: Vec<Ratelimit>,
     no_bundle: Option<bool>,
-    /// Minify the bundle.
-    pub minify: Option<bool>,
-    /// Module rules: which files esbuild loads as text, data or Wasm.
+    /// Module rules: which files esbuild loads as text, data or Wasm, and
+    /// under `no_bundle` which files are modules.
     #[serde(default)]
     rules: Vec<Rule>,
+    /// esbuild's settings, as wrangler passes them.
+    #[serde(flatten)]
+    pub esbuild: Esbuild,
     routes: Option<Vec<Route>>,
     route: Option<Route>,
     /// Run before bundling, by the CLI.
     pub build: Option<Build>,
     /// Uploaded and served by the CLI's deploy.
     pub assets: Option<AssetsConfig>,
+    /// The secrets the Worker needs, which a deploy warns about while unset.
+    pub secrets: Option<Secrets>,
+    /// Refused unless empty: one value per name across every owner.
+    #[serde(default)]
+    secrets_store_secrets: Vec<IgnoredAny>,
+    /// Keep the vars the live version has and this config doesn't set, such
+    /// as those set from the dashboard, as wrangler does.
+    #[serde(default)]
+    pub keep_vars: bool,
+    /// Every other field.
+    #[serde(flatten)]
+    other: BTreeMap<String, Value>,
+    /// The modules beside `main`, when the config comes from a Build Output
+    /// (`cf build`), whose bundle is uploaded as it is.
+    #[serde(skip)]
+    prebuilt: Option<Vec<(String, ModuleKind)>>,
+    /// Warnings about what a Build Output sets that celeiro ignores.
+    #[serde(skip)]
+    notes: Vec<String>,
+}
 
-    // Not supported yet: refused with a reason rather than ignored.
-    secrets_store_secrets: Option<IgnoredAny>,
-    env: Option<IgnoredAny>,
+/// The settings wrangler gives esbuild when it bundles `main`.
+#[derive(Debug, Default, Deserialize)]
+pub struct Esbuild {
+    /// Minify the bundle.
+    pub minify: Option<bool>,
+    /// Keep functions' and classes' names (`--keep-names`); true unless
+    /// false, as in wrangler.
+    pub keep_names: Option<bool>,
+    /// Identifiers replaced with an expression (`--define`).
+    #[serde(default)]
+    pub define: BTreeMap<String, String>,
+    /// Imports resolved to another module (`--alias`).
+    #[serde(default)]
+    pub alias: BTreeMap<String, String>,
+    pub jsx_factory: Option<String>,
+    pub jsx_fragment: Option<String>,
+}
 
-    // Deploy-to-Cloudflare settings: ignored with a warning, as workerd does.
-    observability: Option<IgnoredAny>,
-    account_id: Option<IgnoredAny>,
-    workers_dev: Option<IgnoredAny>,
-    preview_urls: Option<IgnoredAny>,
-    upload_source_maps: Option<IgnoredAny>,
-    logpush: Option<IgnoredAny>,
-    keep_vars: Option<IgnoredAny>,
+/// `secrets`: the names of the secrets the Worker needs.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Secrets {
+    #[serde(default)]
+    pub required: Vec<String>,
+}
+
+/// Settings of a deploy to Cloudflare, which celeiro ignores with a warning,
+/// as workerd ignores the first six (`deploy_only`). `placement`, `limits`
+/// and `cache` choose where Cloudflare runs the Worker, its CPU limit and
+/// its edge cache: nothing in the Worker's code depends on them.
+const CLOUDFLARE_ONLY: &[&str] = &[
+    "observability",
+    "account_id",
+    "workers_dev",
+    "preview_urls",
+    "upload_source_maps",
+    "logpush",
+    "placement",
+    "limits",
+    "cache",
+    "previews",
+];
+
+/// What wrangler writes for itself: `wrangler dev`'s settings and the
+/// bookkeeping of the config it normalizes (the Vite plugin's output).
+/// Ignored without a word.
+const WRANGLER_OWN: &[&str] = &[
+    "dev",
+    "configPath",
+    "userConfigPath",
+    "topLevelName",
+    "definedEnvironments",
+    "targetEnvironment",
+    "legacy_env",
+    "python_modules",
+    "send_metrics",
+    "unsafe_hello_world",
+];
+
+/// A field's value asks for nothing: absent, `""`, `false`, `[]`, or an
+/// object of such values, as `"logfwdr": { "bindings": [] }`.
+fn is_empty(v: &Value) -> bool {
+    match v {
+        Value::Null => true,
+        Value::Bool(b) => !b,
+        Value::String(s) => s.is_empty(),
+        Value::Array(a) => a.is_empty(),
+        Value::Object(o) => o.values().all(is_empty),
+        Value::Number(_) => false,
+    }
+}
+
+/// Refuses a field celeiro does not read, unless it is wrangler's own, a
+/// deploy-to-Cloudflare setting, or empty: what a normalized config lists
+/// with nothing in it (`"vectorize": []`) asks for nothing.
+fn check_other(other: &BTreeMap<String, Value>) -> Result<()> {
+    let refused: Vec<&str> = other
+        .iter()
+        .filter(|(k, v)| {
+            !CLOUDFLARE_ONLY.contains(&k.as_str()) && !WRANGLER_OWN.contains(&k.as_str()) && k.as_str() != "env" && !is_empty(v)
+        })
+        .map(|(k, _)| k.as_str())
+        .collect();
+    if refused.contains(&"images") {
+        // OpenNext's template binds Cloudflare Images for `next/image`.
+        bail!(
+            "images is not supported by celeiro: workerd has no implementation of Cloudflare Images. \
+             Remove `images` from the config (OpenNext then serves `next/image` without resizing){}",
+            match refused.len() {
+                1 => String::new(),
+                _ => format!("; also not supported: {}", refused.iter().filter(|r| **r != "images").copied().collect::<Vec<_>>().join(", ")),
+            }
+        );
+    }
+    match refused.as_slice() {
+        [] => Ok(()),
+        [one] => bail!("{one} is not supported by celeiro: workerd has no such binding, or celeiro does not wire it yet"),
+        many => bail!("{} are not supported by celeiro: workerd has no such bindings, or celeiro does not wire them yet", many.join(", ")),
+    }
 }
 
 /// `build`: a command run before bundling, as wrangler runs it.
@@ -221,17 +347,22 @@ struct VersionMetadata {
 #[serde(deny_unknown_fields)]
 struct Export {
     #[serde(rename = "type")]
-    _type: ExportType,
+    kind: ExportType,
+    #[serde(rename = "cache")]
+    _cache: Option<IgnoredAny>,
     #[serde(default)]
     state: ExportState,
     storage: Option<ExportStorage>,
     renamed_to: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "kebab-case")]
 enum ExportType {
     DurableObject,
+    /// A `WorkerEntrypoint` class, with Cloudflare's settings for it (its
+    /// `cache`): nothing to do, since the code defines it.
+    Worker,
 }
 
 #[derive(Debug, Default, Deserialize, PartialEq)]
@@ -480,7 +611,7 @@ mod tests {
             }"#,
         )
         .unwrap();
-        assert_eq!(w.ignored(), vec!["observability"]);
+        assert_eq!(w.ignored(), vec!["ignoring `observability`: it only applies to deploys to Cloudflare"]);
         assert_eq!(w.hosts().unwrap(), vec!["app.example.com", "www.example.com"]);
         let mut m = manifest("app");
         w.apply(&mut m).unwrap();
@@ -503,7 +634,10 @@ mod tests {
     fn refuses_what_it_cannot_do() {
         let apply = |s: &str| Wrangler::parse(s).and_then(|w| w.apply(&mut manifest("app")));
         assert!(apply(r#"{"compatibility_date": "2026-12-01", "nope": 1}"#).is_err(), "unknown field");
-        assert!(apply(r#"{"compatibility_date": "2026-12-01", "secrets_store_secrets": []}"#).is_err());
+        assert!(apply(r#"{"compatibility_date": "2026-12-01", "secrets_store_secrets": [{"binding": "K"}]}"#).is_err());
+        assert!(apply(r#"{"compatibility_date": "2026-12-01", "ai": {"binding": "AI"}}"#).is_err(), "a binding workerd lacks");
+        let both = Wrangler::parse(r#"{"vectorize": [{"binding": "V"}], "browser": {"binding": "B"}}"#).unwrap_err();
+        assert!(both.to_string().starts_with("browser, vectorize are not supported"), "{both}");
         assert!(apply(r#"{"compatibility_date": "2026-12-01", "services": [{"binding": "B"}]}"#).is_err(), "no service");
         assert!(apply(
             r#"{"compatibility_date": "2026-12-01", "workflows": [{"binding": "F", "name": "f", "class_name": "F", "script_name": "other"}]}"#
@@ -511,6 +645,47 @@ mod tests {
         .is_err());
         let w = Wrangler::parse(r#"{"compatibility_date": "2026-12-01", "routes": ["example.com/api/*"]}"#).unwrap();
         assert!(w.hosts().is_err(), "paths are not routed");
+    }
+
+    #[test]
+    fn reads_wranglers_normalized_config() {
+        // What the Vite plugin writes: every binding listed, most empty, and
+        // wrangler's own bookkeeping.
+        let w = Wrangler::parse(
+            r#"{ "name": "app", "main": "index.js", "compatibility_date": "2026-12-01", "no_bundle": true,
+                 "configPath": "/p/wrangler.jsonc", "userConfigPath": "/p/wrangler.jsonc", "topLevelName": "app",
+                 "definedEnvironments": [], "legacy_env": true, "dev": { "port": 8787 }, "jsx_factory": "React.createElement",
+                 "ai_search": [], "vectorize": [], "send_email": [], "logfwdr": { "bindings": [] }, "secrets_store_secrets": [], "unsafe_hello_world": [],
+                 "python_modules": { "exclude": ["**/*.pyc"] }, "tail_consumers": [],
+                 "placement": { "mode": "smart" }, "limits": { "cpu_ms": 100 },
+                 "env": { "staging": { "vars": { "A": "b" } } },
+                 "exports": { "Api": { "type": "worker", "cache": { "enabled": true } } },
+                 "secrets": { "required": ["TOKEN"] } }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            w.ignored(),
+            vec![
+                "ignoring `limits`: it only applies to deploys to Cloudflare",
+                "ignoring `placement`: it only applies to deploys to Cloudflare",
+                "ignoring `env`: the top-level settings are deployed, as by `wrangler deploy` without --env",
+            ]
+        );
+        assert_eq!(w.secrets.as_ref().unwrap().required, ["TOKEN"]);
+        let mut m = manifest("app");
+        w.apply(&mut m).unwrap();
+        assert!(m.classes.is_empty(), "a Worker export is no Durable Object");
+    }
+
+    #[test]
+    fn esbuild_settings() {
+        let w = Wrangler::parse(
+            r#"{ "define": { "__VERSION__": "\"1\"" }, "alias": { "fs": "./fs.js" }, "keep_names": true, "minify": true }"#,
+        )
+        .unwrap();
+        assert_eq!(w.esbuild.define["__VERSION__"], "\"1\"");
+        assert_eq!(w.esbuild.alias["fs"], "./fs.js");
+        assert_eq!((w.esbuild.keep_names, w.esbuild.minify), (Some(true), Some(true)));
     }
 
     #[test]

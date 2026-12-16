@@ -81,6 +81,20 @@ workerd's rule that cluster instances share one configuration. For a few
 seconds after a deploy, nodes run different versions; workerd allows this as
 a rolling upgrade.
 
+workerd refuses a whole config if one Worker fails to start: a module it
+cannot find, an exception at the top level. So when a generation fails, the
+node starts its Workers once more outside the cluster, with workerd's
+structured logging and the bucket services on local disk, to learn which
+ones workerd names (`service <name>: ...`), and starts the generation again
+without them. A refused version is replaced by the version the live
+generation serves, so a broken deploy leaves the previous version up; a node
+that served none, such as a fresh one, leaves the worker out, and with it
+any worker whose Durable Object bindings need it. The refused version stays
+out until another is deployed. Each node reports what it refuses in its
+heartbeat: `celeiro list`, the dashboard and
+`celeiro_node_workers_refused` show it. A failure workerd names no Worker
+for keeps the live generation, as before.
+
 Before workerd 1.20261203, celeiro implemented the R2 and KV protocols over
 S3 itself; workerd's bundled Workers replaced them. The bucket's credentials
 are given to workerd in the variables it reads (`AWS_*`,
@@ -136,4 +150,4 @@ code is missing.
 | `celeiro-runtime` | renders workerd's config; runs and swaps generations |
 | `celeiro-storage` | bucket access, manifests, `wrangler.jsonc`, secrets, conformance checks |
 | `celeiro-sys` | SYS API, heartbeats, trace collector, bucket inventory |
-| `celeiro-ops` | the ops port: `/livez`, `/readyz`, `/metrics` |
+| `celeiro-ops` | the ops port (`/livez`, `/readyz`) and the metrics pushed over OTLP |

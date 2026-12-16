@@ -1,44 +1,74 @@
 #!/usr/bin/env python3
-"""Print each node's state from /metrics: watch.py URL [SECONDS].
+"""Print each node's state as the nodes push it: watch.py [PORT].
 
-URL is any node's ops port, e.g. http://ops.celeiro.example.com:8081/metrics.
-With SECONDS, repeats every SECONDS until stopped.
+A minimal OTLP/HTTP (JSON) receiver for celeiro's metrics, on PORT (4318 by
+default). Point the cluster at it, metrics only:
+
+    celeiro settings otlp http://<this host>:4318 --no-traces --no-logs --metrics-interval 10
+
+Every node pushes its own series; one node also pushes the cluster's,
+including celeiro_node_up for every node. A line per node, per push.
 """
-import collections
-import re
+import json
 import sys
 import time
-import urllib.request
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
-PAT = re.compile(r'celeiro_(node_up|node_generation|node_workers_loaded|workerd_restarts_total|generation_failures_total'
-                 r'|workerd_processes|process_resident_memory_bytes)'
-                 r'\{node="([^"]+)"(?:,process="([^"]+)")?\} (\S+)')
-
-
-def once(url):
-    try:
-        txt = urllib.request.urlopen(url, timeout=30).read().decode()
-    except Exception as e:
-        print(time.strftime("%H:%M:%S"), "metrics unreachable:", e, flush=True)
-        return
-    v = collections.defaultdict(dict)
-    for line in txt.splitlines():
-        m = PAT.match(line)
-        if m:
-            v[m.group(2)][m.group(1) + ("." + m.group(3) if m.group(3) else "")] = float(m.group(4))
-    print("==", time.strftime("%H:%M:%S"), flush=True)
-    for n, d in sorted(v.items()):
-        g = lambda k: d.get(k, 0)
-        print(f"{n}: up={g('node_up'):.0f} gen={g('node_generation'):.0f} loaded={g('node_workers_loaded'):.0f} "
-              f"workerd={g('workerd_processes'):.0f} rss_workerd={g('process_resident_memory_bytes.workerd') / 2**20:.0f}MiB "
-              f"rss_celeiro={g('process_resident_memory_bytes.celeiro') / 2**20:.0f}MiB "
-              f"restarts={g('workerd_restarts_total'):.0f} genfail={g('generation_failures_total'):.0f}", flush=True)
+WANT = {
+    "celeiro_node_up": "up",
+    "celeiro_node_generation": "gen",
+    "celeiro_node_workers_loaded": "loaded",
+    "celeiro_workerd_processes": "workerd",
+    "celeiro_workerd_restarts": "restarts",
+    "celeiro_generation_failures": "genfail",
+}
+RSS = "celeiro_process_resident_memory_bytes"
+state = {}
 
 
-url = sys.argv[1]
-every = float(sys.argv[2]) if len(sys.argv) > 2 else 0
-while True:
-    once(url)
-    if not every:
-        break
-    time.sleep(every)
+def points(metric):
+    for kind in ("gauge", "sum"):
+        if kind in metric:
+            return metric[kind].get("dataPoints", [])
+    return []
+
+
+def attrs(p):
+    return {a["key"]: a["value"].get("stringValue", "") for a in p.get("attributes", [])}
+
+
+class Receiver(BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("content-length", 0)))
+        self.send_response(200)
+        self.end_headers()
+        if self.path != "/v1/metrics":
+            return
+        seen = set()
+        for rm in json.loads(body).get("resourceMetrics", []):
+            for sm in rm.get("scopeMetrics", []):
+                for m in sm.get("metrics", []):
+                    name = m["name"]
+                    for p in points(m):
+                        a = attrs(p)
+                        node = a.get("node")
+                        if not node:
+                            continue
+                        key = WANT.get(name) or (f"rss_{a.get('process')}" if name == RSS else None)
+                        if key:
+                            state.setdefault(node, {})[key] = p.get("asDouble", 0)
+                            seen.add(node)
+        for n in sorted(seen):
+            d = state[n]
+            g = lambda k: d.get(k, 0)
+            print(f"{time.strftime('%H:%M:%S')} {n}: up={g('up'):.0f} gen={g('gen'):.0f} loaded={g('loaded'):.0f} "
+                  f"workerd={g('workerd'):.0f} rss_workerd={g('rss_workerd') / 2**20:.0f}MiB "
+                  f"rss_celeiro={g('rss_celeiro') / 2**20:.0f}MiB "
+                  f"restarts={g('restarts'):.0f} genfail={g('genfail'):.0f}", flush=True)
+
+    def log_message(self, *_):
+        pass
+
+
+port = int(sys.argv[1]) if len(sys.argv) > 1 else 4318
+HTTPServer(("", port), Receiver).serve_forever()

@@ -10,6 +10,15 @@
 //! them) in the bucket under `workerd/`, and forwards requests for an object
 //! to the instance leading it. A retiring generation gets SIGTERM, so it
 //! hands its objects to its peers (the new generation among them) first.
+//!
+//! One Worker that fails to start (a missing module, a top-level throw)
+//! makes workerd refuse the whole config. So when a generation fails, the
+//! node starts its workers once more outside the cluster, with workerd's
+//! structured logging, to learn which ones workerd refuses (it names each
+//! as `service <name>: ...`), and starts the generation again without them:
+//! a refused version is replaced by the one the live generation serves, if
+//! any, and is otherwise left out until a new version is deployed. The
+//! heartbeat reports what is refused.
 
 mod config;
 mod outbound;
@@ -23,7 +32,9 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use std::sync::atomic::Ordering;
 
-use celeiro_router::{RouteTable, SharedRoutes, Stats};
+use std::collections::{BTreeMap, BTreeSet};
+
+use celeiro_router::{Refused, RouteTable, SharedRoutes, Stats};
 use celeiro_storage::{Store, WorkerManifest};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UnixStream};
@@ -85,8 +96,18 @@ pub fn probe_ip(bind: IpAddr) -> IpAddr {
     }
 }
 
+/// How many generations a node starts, leaving out more refused workers
+/// each time, before it keeps the live one.
+const MAX_ATTEMPTS: usize = 4;
+
+/// Versions workerd refused to start, by `(worker, version)`, with its error.
+type RefusedVersions = BTreeMap<(String, String), String>;
+
 struct Generation {
+    /// Of the workers deployed when it started.
     fingerprint: String,
+    /// The manifests it serves.
+    workers: Vec<WorkerManifest>,
     /// The `(worker, version)` whose asset files this generation serves.
     assets: Vec<(String, String)>,
     child: Child,
@@ -116,6 +137,7 @@ pub async fn run(
 
     let mut current: Option<Generation> = None;
     let mut failed_fingerprint: Option<String> = None;
+    let mut refused = RefusedVersions::new();
     let mut counter: u64 = 0;
     let mut retiring: Vec<tokio::task::JoinHandle<()>> = Vec::new();
     let mut tick = tokio::time::interval(cfg.poll_interval);
@@ -173,6 +195,7 @@ pub async fn run(
         if workers.is_empty() {
             tracing::info!("no workers deployed");
             routes.store(Arc::new(RouteTable::default()));
+            stats.set_refused(BTreeMap::new());
             stats.workers_loaded.store(0, Ordering::Relaxed);
             stats.live_port.store(0, Ordering::Relaxed);
             if let Some(old) = current.take() {
@@ -190,40 +213,67 @@ pub async fn run(
             Some(g) if g.port == cfg.cluster.port => cfg.cluster.port + 1,
             _ => cfg.cluster.port,
         };
-        counter += 1;
-        let dir = gen_root.join(counter.to_string());
-        let keep = current.as_ref().map(|g| g.assets.clone()).unwrap_or_default();
-        match start_generation(&cfg, &store, &workers, &dir, port, &keep).await {
-            Ok((child, table)) => {
-                tracing::info!(
-                    generation = counter,
-                    workers = workers.len(),
-                    hosts = table.len(),
-                    "generation live"
-                );
-                routes.store(Arc::new(table));
-                stats.generation.store(counter, Ordering::Relaxed);
-                stats.live_port.store(u64::from(port), Ordering::Relaxed);
-                stats
-                    .workers_loaded
-                    .store(workers.len() as u64, Ordering::Relaxed);
-                failed_fingerprint = None;
-                let new = Generation {
-                    fingerprint: fp,
-                    assets: asset_versions(&workers),
-                    child,
-                    dir,
-                    port,
-                };
-                if let Some(old) = current.replace(new) {
+        refused.retain(|(n, v), _| workers.iter().any(|w| w.name == *n && w.version == *v));
+        for _ in 0..MAX_ATTEMPTS {
+            let (serve, left_out) = select(&workers, &refused, current.as_ref().map(|g| g.workers.as_slice()));
+            if serve.is_empty() {
+                tracing::error!("every deployed worker is refused; serving none");
+                routes.store(Arc::new(RouteTable::default()));
+                stats.workers_loaded.store(0, Ordering::Relaxed);
+                stats.live_port.store(0, Ordering::Relaxed);
+                stats.set_refused(left_out);
+                if let Some(old) = current.take() {
                     retiring.push(retire(old, cfg.cluster.stop_timeout));
                 }
+                failed_fingerprint = Some(fp.clone());
+                break;
             }
-            Err(e) => {
-                tracing::error!(generation = counter, error = %format!("{e:#}"), "failed to start generation; keeping previous");
-                failed_fingerprint = Some(fp);
-                stats.generation_failures.fetch_add(1, Ordering::Relaxed);
-                let _ = tokio::fs::remove_dir_all(&dir).await;
+            counter += 1;
+            let dir = gen_root.join(counter.to_string());
+            let keep = current.as_ref().map(|g| g.assets.clone()).unwrap_or_default();
+            match start_generation(&cfg, &store, &serve, &dir, port, &keep).await {
+                Ok((child, table)) => {
+                    tracing::info!(
+                        generation = counter,
+                        workers = serve.len(),
+                        refused = left_out.len(),
+                        hosts = table.len(),
+                        "generation live"
+                    );
+                    routes.store(Arc::new(table));
+                    stats.generation.store(counter, Ordering::Relaxed);
+                    stats.live_port.store(u64::from(port), Ordering::Relaxed);
+                    stats.workers_loaded.store(serve.len() as u64, Ordering::Relaxed);
+                    stats.set_refused(left_out);
+                    failed_fingerprint = None;
+                    let new = Generation {
+                        fingerprint: fp.clone(),
+                        assets: asset_versions(&serve),
+                        workers: serve,
+                        child,
+                        dir,
+                        port,
+                    };
+                    if let Some(old) = current.replace(new) {
+                        retiring.push(retire(old, cfg.cluster.stop_timeout));
+                    }
+                    break;
+                }
+                Err(Failure { error, refused: named }) => {
+                    stats.generation_failures.fetch_add(1, Ordering::Relaxed);
+                    let _ = tokio::fs::remove_dir_all(&dir).await;
+                    let mut more = false;
+                    for w in &serve {
+                        let Some(e) = named.get(&w.name) else { continue };
+                        tracing::error!(worker = %w.name, version = %w.version, error = %e, "workerd refused the worker; starting the generation without it");
+                        more |= refused.insert((w.name.clone(), w.version.clone()), e.clone()).is_none();
+                    }
+                    if !more {
+                        tracing::error!(generation = counter, error = %format!("{error:#}"), "failed to start generation; keeping previous");
+                        failed_fingerprint = Some(fp.clone());
+                        break;
+                    }
+                }
             }
         }
         // The first attempt is decided either way: open the router, which
@@ -236,6 +286,66 @@ fn fingerprint(workers: &[WorkerManifest]) -> String {
     serde_json::to_string(workers).unwrap_or_default()
 }
 
+/// What a generation serves of the `deployed` workers, and what it leaves
+/// out, by name. A version workerd refused is replaced by the version the
+/// `live` generation serves, unless that one was refused too, and otherwise
+/// left out. So is a worker whose Durable Object bindings need a worker that
+/// is not served: workerd binds a class only in its worker's config.
+fn select(
+    deployed: &[WorkerManifest],
+    refused: &RefusedVersions,
+    live: Option<&[WorkerManifest]>,
+) -> (Vec<WorkerManifest>, BTreeMap<String, Refused>) {
+    let is_refused = |w: &WorkerManifest| refused.contains_key(&(w.name.clone(), w.version.clone()));
+    let mut serve = Vec::new();
+    let mut out = BTreeMap::new();
+    for w in deployed {
+        let Some(error) = refused.get(&(w.name.clone(), w.version.clone())) else {
+            serve.push(w.clone());
+            continue;
+        };
+        let previous = live
+            .into_iter()
+            .flatten()
+            .find(|l| l.name == w.name && l.version != w.version && !is_refused(l));
+        out.insert(
+            w.name.clone(),
+            Refused { version: w.version.clone(), error: error.clone(), serving: previous.map(|p| p.version.clone()) },
+        );
+        serve.extend(previous.cloned());
+    }
+    loop {
+        let names: BTreeSet<&str> = serve.iter().map(|w| w.name.as_str()).collect();
+        let missing = serve.iter().enumerate().find_map(|(i, w)| {
+            let owner = w.durable_objects.iter().map(|b| b.owner(&w.name)).find(|o| !names.contains(o))?;
+            Some((i, owner.to_string()))
+        });
+        let Some((i, owner)) = missing else { break };
+        let w = serve.remove(i);
+        let error = format!("needs worker {owner}, which is not served");
+        out.entry(w.name.clone())
+            .and_modify(|r: &mut Refused| {
+                r.serving = None;
+                r.error = format!("{}; and {error}", r.error);
+            })
+            .or_insert(Refused { version: w.version.clone(), error, serving: None });
+    }
+    (serve, out)
+}
+
+/// A generation that did not start, and the workers workerd refused in it,
+/// by name, with its errors.
+struct Failure {
+    error: anyhow::Error,
+    refused: BTreeMap<String, String>,
+}
+
+impl From<anyhow::Error> for Failure {
+    fn from(error: anyhow::Error) -> Self {
+        Self { error, refused: BTreeMap::new() }
+    }
+}
+
 async fn start_generation(
     cfg: &RuntimeConfig,
     store: &Store,
@@ -243,21 +353,32 @@ async fn start_generation(
     dir: &Path,
     port: u16,
     keep_assets: &[(String, String)],
-) -> Result<(Child, RouteTable)> {
+) -> Result<(Child, RouteTable), Failure> {
     let sock_dir = dir.join("s");
-    tokio::fs::create_dir_all(&sock_dir).await?;
+    tokio::fs::create_dir_all(&sock_dir).await.map_err(anyhow::Error::from)?;
 
     let secret_env = secret_environment(store, workers).await;
-    let sockets = write_workers(cfg, store, workers, dir, &sock_dir, keep_assets).await?;
+    let files = materialize(cfg, store, workers, dir, keep_assets).await?;
     let config_path = dir.join("config.capnp");
+    let sockets = write_config(cfg, workers, &files, &config_path, &sock_dir, false).await?;
     // This instance's own copy of the Durable Objects it leads; the bucket's
     // copy is the real one, so every generation starts empty.
     let do_dir = dir.join("do");
-    tokio::fs::create_dir_all(&do_dir).await?;
+    tokio::fs::create_dir_all(&do_dir).await.map_err(anyhow::Error::from)?;
     let mut child = spawn_workerd(cfg, dir, port, &config_path, &do_dir, &secret_env)?;
-    wait_ready(&mut child, cfg.cluster.probe_ip(), port, &sockets).await?;
+    if let Err(error) = wait_ready(&mut child, cfg.cluster.probe_ip(), port, &sockets).await {
+        let _ = child.kill().await;
+        let refused = match check(cfg, workers, &files, dir, &secret_env).await {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!(error = %format!("{e:#}"), "could not learn which workers workerd refuses");
+                BTreeMap::new()
+            }
+        };
+        return Err(Failure { error, refused });
+    }
     let mut table = RouteTable::default();
-    for (w, (_, socket)) in workers.iter().zip(&sockets) {
+    for (w, socket) in workers.iter().zip(&sockets) {
         for host in &w.hosts {
             if table.lookup(host).is_some() {
                 tracing::warn!(%host, worker = %w.name, "host already claimed by another worker; ignoring");
@@ -267,6 +388,111 @@ async fn start_generation(
         }
     }
     Ok((child, table))
+}
+
+/// How long a check of a failed generation's workers may take.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a check waits for workerd to refuse once its sockets are open.
+const CHECK_GRACE: Duration = Duration::from_secs(3);
+
+/// Starts a failed generation's workers once more, outside the cluster, with
+/// workerd's structured logging, and returns the ones workerd refuses, by
+/// name, with its errors. workerd reports every error in a service's config
+/// or startup as `service <name>: ...` before it refuses to serve; services
+/// that start are not named. The check stops when workerd exits, or a while
+/// after it opens every socket: then it refuses nothing outside the cluster.
+async fn check(
+    cfg: &RuntimeConfig,
+    workers: &[WorkerManifest],
+    files: &Files,
+    dir: &Path,
+    secret_env: &[(String, String)],
+) -> Result<BTreeMap<String, String>> {
+    let sock_dir = dir.join("c");
+    let do_dir = dir.join("check-do");
+    tokio::fs::create_dir_all(&sock_dir).await?;
+    tokio::fs::create_dir_all(&do_dir).await?;
+    let config_path = dir.join("check.capnp");
+    let sockets = write_config(cfg, workers, files, &config_path, &sock_dir, true).await?;
+    let mut child = Command::new(&cfg.workerd_bin)
+        .arg("serve")
+        .arg("--experimental")
+        .arg(&config_path)
+        .arg("--directory-path")
+        .arg(format!("{DO_STORAGE}={}", do_dir.display()))
+        .envs(secret_env.iter().map(|(k, v)| (k, v)))
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .with_context(|| format!("spawning {}", cfg.workerd_bin.display()))?;
+    let stderr = child.stderr.take().context("no stderr")?;
+    let names: BTreeSet<String> = workers.iter().map(|w| w.name.clone()).collect();
+    let reading = tokio::spawn(async move {
+        use tokio::io::AsyncBufReadExt;
+        let mut refused: BTreeMap<String, String> = BTreeMap::new();
+        let mut lines = tokio::io::BufReader::new(stderr).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let Some((worker, error)) = refused_service(&line, &names) else {
+                let v: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
+                if matches!(v["level"].as_str(), Some("error" | "fatal")) || v.is_null() {
+                    let message = v["message"].as_str().unwrap_or(&line);
+                    tracing::warn!(%message, "workerd error in the check, about no worker");
+                }
+                continue;
+            };
+            let e = refused.entry(worker).or_default();
+            if e.len() < 2000 {
+                if !e.is_empty() {
+                    e.push('\n');
+                }
+                e.push_str(&error);
+            }
+        }
+        refused
+    });
+    // workerd binds its sockets before it starts the workers, and refuses
+    // after: once every socket is open, it gets a while to exit.
+    let deadline = tokio::time::Instant::now() + CHECK_TIMEOUT;
+    let mut open_since = None;
+    loop {
+        let now = tokio::time::Instant::now();
+        if child.try_wait()?.is_some() || now > deadline || open_since.is_some_and(|t| now > t + CHECK_GRACE) {
+            break;
+        }
+        if open_since.is_none() {
+            let mut open = true;
+            for s in &sockets {
+                open &= UnixStream::connect(s).await.is_ok();
+            }
+            open_since = open.then_some(now);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let status = child.try_wait()?;
+    let _ = child.kill().await;
+    let refused = reading.await?;
+    tracing::info!(
+        exited = ?status,
+        refused = %refused.keys().cloned().collect::<Vec<_>>().join(","),
+        "checked the generation's workers outside the cluster"
+    );
+    Ok(refused)
+}
+
+/// The worker a line of workerd's structured log refuses, and the error: an
+/// error-level `service <name>: <error>` naming one of `workers`, or one of
+/// its own services (`celeiro-assets:<name>`, `celeiro-workflows:<name>`).
+fn refused_service(line: &str, workers: &BTreeSet<String>) -> Option<(String, String)> {
+    let v: serde_json::Value = serde_json::from_str(line).ok()?;
+    if !matches!(v["level"].as_str(), Some("error" | "fatal")) {
+        return None;
+    }
+    let (service, error) = v["message"].as_str()?.strip_prefix("service ")?.split_once(": ")?;
+    let worker = service.rsplit_once(':').map_or(service, |(_, w)| w);
+    workers.contains(worker).then(|| (worker.to_string(), error.to_string()))
 }
 
 /// Secret values go to workerd's environment, never to disk. A worker whose
@@ -287,34 +513,70 @@ async fn secret_environment(store: &Store, workers: &[WorkerManifest]) -> Vec<(S
     secret_env
 }
 
-/// Writes each worker's modules and assets to disk, and the config naming
-/// them. Returns each worker's module path and socket, in order.
-async fn write_workers(
+/// A generation's files on disk, by worker: its main module's path from the
+/// generation's directory, and its assets' directory.
+struct Files {
+    modules: Vec<String>,
+    assets: Vec<Option<PathBuf>>,
+}
+
+/// Writes each worker's modules and assets to disk.
+async fn materialize(
     cfg: &RuntimeConfig,
     store: &Store,
     workers: &[WorkerManifest],
     dir: &Path,
-    sock_dir: &Path,
     keep_assets: &[(String, String)],
-) -> Result<Vec<(String, PathBuf)>> {
-    let mut sockets = Vec::with_capacity(workers.len());
-    let mut assets_dirs = Vec::with_capacity(workers.len());
-    for (i, w) in workers.iter().enumerate() {
-        let code = store.worker_code(w).await?;
+) -> Result<Files> {
+    let mut files = Files { modules: Vec::with_capacity(workers.len()), assets: Vec::with_capacity(workers.len()) };
+    for w in workers {
         let rel = format!("workers/{}/{}", w.name, w.main_module);
-        let path = dir.join(&rel);
-        tokio::fs::create_dir_all(path.parent().unwrap()).await?;
-        tokio::fs::write(&path, &code).await?;
+        if !w.is_assets_only() {
+            let code = store.worker_code(w).await?;
+            let path = dir.join(&rel);
+            tokio::fs::create_dir_all(path.parent().unwrap()).await?;
+            tokio::fs::write(&path, &code).await?;
+        }
         for (name, bytes) in store.version_modules(w).await? {
             let p = dir.join(format!("workers/{}/{name}", w.name));
             tokio::fs::create_dir_all(p.parent().unwrap()).await?;
             tokio::fs::write(&p, &bytes).await?;
         }
-        assets_dirs.push(match &w.assets {
+        files.assets.push(match &w.assets {
             Some(_) => Some(materialize_assets(&cfg.data_dir, store, w).await?),
             None => None,
         });
+        files.modules.push(rel);
+    }
+    let mut keep = asset_versions(workers);
+    keep.extend_from_slice(keep_assets);
+    prune_assets(&cfg.data_dir, &keep).await;
+    if workers.iter().any(|w| w.sys.is_some()) {
+        tokio::fs::write(dir.join(SYS_MODULE_FILE), SYS_MODULE_SOURCE).await?;
+    }
+    Ok(files)
+}
 
+/// Writes the config naming the generation's files, at `config_path` in the
+/// generation's directory, with each worker's socket in `sock_dir`. Returns
+/// the sockets, in order.
+async fn write_config(
+    cfg: &RuntimeConfig,
+    workers: &[WorkerManifest],
+    files: &Files,
+    config_path: &Path,
+    sock_dir: &Path,
+    check: bool,
+) -> Result<Vec<PathBuf>> {
+    // Each worker's Cache API entries, beside the config: workerd's current
+    // directory. A generation starts with an empty cache, as workerd empties
+    // an instance's share of a cluster's cache when it starts.
+    let dir = config_path.parent().context("config path has no directory")?;
+    for w in workers.iter().filter(|w| !w.is_assets_only()) {
+        tokio::fs::create_dir_all(dir.join(config::cache_dir(&w.name))).await?;
+    }
+    let mut sockets = Vec::with_capacity(workers.len());
+    for i in 0..workers.len() {
         let socket = sock_dir.join(format!("{i}.sock"));
         if socket.as_os_str().len() > MAX_SOCKET_PATH {
             bail!(
@@ -322,34 +584,27 @@ async fn write_workers(
                 socket.display()
             );
         }
-        sockets.push((rel, socket));
+        sockets.push(socket);
     }
-
-    let mut keep = asset_versions(workers);
-    keep.extend_from_slice(keep_assets);
-    prune_assets(&cfg.data_dir, &keep).await;
     let locals: Vec<LocalWorker<'_>> = workers
         .iter()
         .zip(&sockets)
-        .zip(&assets_dirs)
-        .map(|((m, (rel, socket)), assets)| LocalWorker {
+        .zip(files.modules.iter().zip(&files.assets))
+        .map(|((m, socket), (rel, assets))| LocalWorker {
             manifest: m,
             module_path: rel.clone(),
             socket,
             assets_dir: assets.as_deref(),
         })
         .collect();
-    if workers.iter().any(|w| w.sys.is_some()) {
-        tokio::fs::write(dir.join(SYS_MODULE_FILE), SYS_MODULE_SOURCE).await?;
-    }
-    let config_path = dir.join("config.capnp");
     let paths = RenderOptions {
         sys_read: cfg.sys_read_socket.as_deref(),
         sys_admin: cfg.sys_admin_socket.as_deref(),
         telemetry: cfg.telemetry_socket.as_deref(),
         outbound: Some(&cfg.outbound),
+        check,
     };
-    tokio::fs::write(&config_path, render(&locals, paths)?).await?;
+    tokio::fs::write(config_path, render(&locals, paths)?).await?;
     Ok(sockets)
 }
 
@@ -396,7 +651,7 @@ fn spawn_workerd(
 }
 
 /// Waits for workerd to join the cluster and open every worker's socket.
-async fn wait_ready(child: &mut Child, ip: IpAddr, port: u16, sockets: &[(String, PathBuf)]) -> Result<()> {
+async fn wait_ready(child: &mut Child, ip: IpAddr, port: u16, sockets: &[PathBuf]) -> Result<()> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     let ready = SocketAddr::new(ip, port);
     loop {
@@ -412,7 +667,7 @@ async fn wait_ready(child: &mut Child, ip: IpAddr, port: u16, sockets: &[(String
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    for (_, socket) in sockets {
+    for socket in sockets {
         loop {
             if let Some(status) = child.try_wait()? {
                 bail!("workerd exited during startup ({status}); see its output above");
@@ -510,4 +765,56 @@ fn retire(mut old: Generation, stop_timeout: Duration) -> tokio::task::JoinHandl
         }
         let _ = tokio::fs::remove_dir_all(&old.dir).await;
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use celeiro_storage::DurableObjectBinding;
+
+    fn w(name: &str, version: &str) -> WorkerManifest {
+        WorkerManifest { name: name.into(), version: version.into(), main_module: "w.js".into(), ..Default::default() }
+    }
+
+    fn names(ws: &[WorkerManifest]) -> Vec<String> {
+        ws.iter().map(|w| format!("{}@{}", w.name, w.version)).collect()
+    }
+
+    #[test]
+    fn a_refused_version_gives_way() {
+        let mut uses = w("uses", "1");
+        uses.durable_objects.push(DurableObjectBinding { binding: "R".into(), class: "Room".into(), worker: Some("bad".into()) });
+        let deployed = [w("bad", "2"), w("good", "1"), uses];
+        let refused = RefusedVersions::from([(("bad".into(), "2".into()), "Uncaught Error: No such module".into())]);
+
+        // A node that served version 1 keeps serving it.
+        let live = [w("bad", "1"), w("good", "1")];
+        let (serve, out) = select(&deployed, &refused, Some(&live));
+        assert_eq!(names(&serve), ["bad@1", "good@1", "uses@1"]);
+        assert_eq!(out["bad"], Refused { version: "2".into(), error: "Uncaught Error: No such module".into(), serving: Some("1".into()) });
+
+        // A fresh node serves the rest; what binds its classes goes too.
+        let (serve, out) = select(&deployed, &refused, None);
+        assert_eq!(names(&serve), ["good@1"]);
+        assert_eq!(out["bad"].serving, None);
+        assert_eq!(out["uses"].error, "needs worker bad, which is not served");
+    }
+
+    #[test]
+    fn reads_workerds_refusals() {
+        let workers = BTreeSet::from(["app".to_string(), "site".to_string()]);
+        let line = |level: &str, message: &str| serde_json::json!({ "timestamp": 1, "level": level, "source": "x", "message": message }).to_string();
+        assert_eq!(
+            refused_service(&line("error", "service app: Uncaught Error: No such module \"node:http\"."), &workers),
+            Some(("app".into(), "Uncaught Error: No such module \"node:http\".".into()))
+        );
+        assert_eq!(
+            refused_service(&line("error", "service celeiro-assets:site: bad config"), &workers).map(|r| r.0),
+            Some("site".into())
+        );
+        let flag = "service app: The compatibility flag nodejs_compat became the default";
+        assert_eq!(refused_service(&line("warn", flag), &workers), None, "a warning refuses nothing");
+        assert_eq!(refused_service(&line("error", "service celeiro-kv: x"), &workers), None, "not a worker");
+        assert_eq!(refused_service("service app: Uncaught Error", &workers), None, "not structured");
+    }
 }

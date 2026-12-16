@@ -6,18 +6,29 @@ impl Wrangler {
     /// Parses a config's text: JSON, or JSONC (comments, trailing commas).
     pub fn parse(text: &str) -> Result<Self> {
         let json = strip_jsonc(text);
-        serde_json::from_str(&json).map_err(|e| anyhow::anyhow!("invalid wrangler config: {e}"))
+        let cfg: Self = serde_json::from_str(&json).map_err(|e| anyhow::anyhow!("invalid wrangler config: {e}"))?;
+        check_other(&cfg.other)?;
+        Ok(cfg)
     }
 
-    /// Reads a config file, or the `wrangler.jsonc` / `wrangler.json` in a
-    /// directory. Returns the config and the directory `main` is relative to.
+    /// Reads a config file, or the config a directory holds. Returns the
+    /// config and the directory `main` is relative to.
+    ///
+    /// A directory's config is the one its `.wrangler/deploy/config.json`
+    /// names, as wrangler deploys it: a build tool such as the Vite plugin
+    /// writes the Worker it built there, with its own config. Else it is the
+    /// directory's `wrangler.jsonc` or `wrangler.json`. A config file named
+    /// on its own is read as it is, also as in wrangler.
     pub fn load(path: &Path) -> Result<(Self, PathBuf)> {
         let file = if path.is_dir() {
-            ["wrangler.jsonc", "wrangler.json"]
-                .iter()
-                .map(|f| path.join(f))
-                .find(|f| f.is_file())
-                .with_context(|| format!("no wrangler.jsonc or wrangler.json in {}", path.display()))?
+            match Self::redirect(path)? {
+                Some(file) => file,
+                None => ["wrangler.jsonc", "wrangler.json"]
+                    .iter()
+                    .map(|f| path.join(f))
+                    .find(|f| f.is_file())
+                    .with_context(|| format!("no wrangler.jsonc or wrangler.json in {}", path.display()))?,
+            }
         } else {
             path.to_path_buf()
         };
@@ -32,16 +43,58 @@ impl Wrangler {
         Ok((cfg, dir))
     }
 
+    /// The config `dir/.wrangler/deploy/config.json` names
+    /// (`{"configPath": "<relative to that file>"}`), if there is one.
+    pub fn redirect(dir: &Path) -> Result<Option<PathBuf>> {
+        let at = dir.join(".wrangler/deploy/config.json");
+        let text = match std::fs::read_to_string(&at) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e).with_context(|| at.display().to_string()),
+        };
+        #[derive(Deserialize)]
+        struct Redirect {
+            #[serde(rename = "configPath")]
+            config_path: String,
+        }
+        let r: Redirect = serde_json::from_str(&strip_jsonc(&text)).with_context(|| at.display().to_string())?;
+        let file = at.parent().unwrap_or(dir).join(&r.config_path);
+        if !file.is_file() {
+            bail!("{} names {}, which does not exist: build the project first", at.display(), file.display());
+        }
+        Ok(Some(file))
+    }
+
     /// The esbuild loaders `rules` ask for, as `(extension, loader)`, after
     /// wrangler's defaults. Only globs by extension (`**/*.txt`) are read.
     pub fn loaders(&self) -> Result<Vec<(String, &'static str)>> {
+        Ok(self
+            .rule_kinds()?
+            .into_iter()
+            .map(|(ext, kind)| {
+                let loader = match kind {
+                    ModuleKind::Text => "text",
+                    ModuleKind::Data => "binary",
+                    ModuleKind::Wasm => "copy",
+                    ModuleKind::EsModule | ModuleKind::CommonJs => "js",
+                    ModuleKind::Json => "json",
+                };
+                (ext, loader)
+            })
+            .collect())
+    }
+
+    /// The module kinds `rules` give file extensions, in order. Only globs by
+    /// extension (`**/*.txt`) are read.
+    pub fn rule_kinds(&self) -> Result<Vec<(String, ModuleKind)>> {
         let mut out = Vec::new();
         for r in &self.rules {
-            let loader = match r.kind {
-                RuleType::Text => "text",
-                RuleType::Data => "binary",
-                RuleType::CompiledWasm => "copy",
-                RuleType::ESModule | RuleType::CommonJS => "js",
+            let kind = match r.kind {
+                RuleType::Text => ModuleKind::Text,
+                RuleType::Data => ModuleKind::Data,
+                RuleType::CompiledWasm => ModuleKind::Wasm,
+                RuleType::ESModule => ModuleKind::EsModule,
+                RuleType::CommonJS => ModuleKind::CommonJs,
             };
             for g in &r.globs {
                 let ext = g
@@ -49,7 +102,7 @@ impl Wrangler {
                     .or_else(|| g.strip_prefix("*."))
                     .filter(|e| !e.is_empty() && e.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.'))
                     .with_context(|| format!("rules: only globs by extension (\"**/*.txt\") are supported, not {g:?}"))?;
-                out.push((ext.to_string(), loader));
+                out.push((ext.to_string(), kind));
             }
         }
         Ok(out)
@@ -81,20 +134,23 @@ impl Wrangler {
             used.push(k.clone());
             k
         };
-        if !self.exports.is_empty() && !self.migrations.is_empty() {
+        if self.exports.values().any(|e| e.kind == ExportType::DurableObject) && !self.migrations.is_empty() {
             bail!("exports and migrations cannot both declare Durable Objects");
         }
-        let live = |c: &str| self.exports.get(c).is_some_and(|e| e.state == ExportState::Created);
-        for (c, e) in &self.exports {
+        let objects: BTreeMap<&String, &Export> =
+            self.exports.iter().filter(|(_, e)| e.kind == ExportType::DurableObject).collect();
+        let live = |c: &str| objects.iter().any(|(n, e)| n.as_str() == c && e.state == ExportState::Created);
+        for (c, e) in &objects {
+            let c = *c;
             match (&e.state, &e.storage, &e.renamed_to) {
                 (ExportState::Created, Some(_), None) => {
-                    let from = self.exports.iter().find(|(_, e)| e.renamed_to.as_ref() == Some(c));
+                    let from = objects.iter().find(|(_, e)| e.renamed_to.as_ref() == Some(c));
                     let k = key(from.map_or(c, |(f, _)| f));
                     classes.push((c.clone(), k));
                 }
                 (ExportState::Deleted, None, None) => {}
                 (ExportState::Renamed, None, Some(to)) => {
-                    if self.exports.values().filter(|e| e.renamed_to.as_ref() == Some(to)).count() > 1 {
+                    if objects.values().filter(|e| e.renamed_to.as_ref() == Some(to)).count() > 1 {
                         bail!("exports: more than one class is renamed to {to}");
                     }
                     if !live(to) {
@@ -132,21 +188,20 @@ impl Wrangler {
         Ok(classes)
     }
 
-    /// Fields that only matter to a deploy to Cloudflare, which celeiro
-    /// ignores: print them as warnings.
-    pub fn ignored(&self) -> Vec<&'static str> {
-        [
-            ("observability", self.observability.is_some()),
-            ("account_id", self.account_id.is_some()),
-            ("workers_dev", self.workers_dev.is_some()),
-            ("preview_urls", self.preview_urls.is_some()),
-            ("upload_source_maps", self.upload_source_maps.is_some()),
-            ("logpush", self.logpush.is_some()),
-            ("keep_vars", self.keep_vars.is_some()),
-        ]
-        .into_iter()
-        .filter_map(|(f, set)| set.then_some(f))
-        .collect()
+    /// What the config sets that celeiro ignores, as warnings to print:
+    /// deploy-to-Cloudflare settings, and environments.
+    pub fn ignored(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .other
+            .keys()
+            .filter(|k| CLOUDFLARE_ONLY.contains(&k.as_str()))
+            .map(|k| format!("ignoring `{k}`: it only applies to deploys to Cloudflare"))
+            .collect();
+        if self.other.get("env").is_some_and(|v| !is_empty(v)) {
+            out.push("ignoring `env`: the top-level settings are deployed, as by `wrangler deploy` without --env".into());
+        }
+        out.extend(self.notes.iter().cloned());
+        out
     }
 
     /// Whether `main` is bundled with esbuild, as wrangler and workerd do;
@@ -196,11 +251,8 @@ impl Wrangler {
     pub fn apply(&self, m: &mut WorkerManifest) -> Result<()> {
         // workerd gives a Secrets Store name one value in every store: in a
         // cluster of many owners, any worker could read any other's.
-        if self.secrets_store_secrets.is_some() {
+        if !self.secrets_store_secrets.is_empty() {
             bail!("secrets_store_secrets is probably never going to be supported by celeiro; use `celeiro secret put`");
-        }
-        if self.env.is_some() {
-            bail!("env is not supported by celeiro yet");
         }
         m.classes = self
             .do_classes()?

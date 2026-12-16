@@ -12,7 +12,7 @@ Workflows, alarms, crons and redeploys going on at once?
 | `plan.py` | Plans N apps: a profile for each, bindings over shared pools, action weights → `plan.json` |
 | `deploy.py` | `up [START END]` deploys them with the CLI, labelled `test=stress`; `down` deletes them |
 | `load.py` | Random traffic straight at the nodes; a stats line per minute and a summary by action and node |
-| `watch.py` | Each node's state (generation, workers loaded, memory, restarts) from `/metrics` |
+| `watch.py` | Each node's state (generation, workers loaded, memory, restarts) as the nodes push it: a small OTLP receiver |
 
 ## Profiles
 
@@ -42,7 +42,8 @@ export CELEIRO_BUCKET=s3://... AWS_ENDPOINT_URL=... AWS_ACCESS_KEY_ID=... AWS_SE
 python3 deploy.py up 0 100                 # in stages, watching memory
 echo 100 > active                          # how many apps load.py drives
 python3 load.py --nodes 192.0.2.1:8080,192.0.2.2:8080 --duration 7200 > load.log &
-python3 watch.py http://ops.celeiro.example.com:8081/metrics 60 > nodes.log &
+python3 watch.py 4318 > nodes.log &          # then, once:
+celeiro settings otlp http://<this host>:4318 --no-traces --no-logs --metrics-interval 60
 python3 deploy.py up 100 300 && echo 300 > active
 ...
 python3 deploy.py down

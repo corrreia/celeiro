@@ -17,11 +17,43 @@ fn validate_hosts(m: &WorkerManifest) -> Result<()> {
 pub(super) fn validate_manifest(m: &WorkerManifest) -> Result<()> {
     validate_worker_name(&m.name)?;
     validate_compatibility_date(&m.compatibility_date)?;
-    validate_module_name(&m.main_module)?;
+    validate_main(m)?;
     validate_files(m)?;
     validate_bindings(m)?;
     validate_hosts(m)?;
     validate_labels(&m.labels)
+}
+
+/// The main module's name; or, for an assets-only worker, that it has assets
+/// and nothing that needs a Worker, as workerd's reader checks (`assets_only`).
+pub(super) fn validate_main(m: &WorkerManifest) -> Result<()> {
+    if !m.is_assets_only() {
+        return validate_module_name(&m.main_module);
+    }
+    let needs_worker = [
+        ("assets", m.assets.is_none()),
+        ("modules", !m.modules.is_empty()),
+        ("vars", !m.vars.is_empty()),
+        ("secrets", m.secrets.as_ref().is_some_and(|s| !s.names.is_empty())),
+        ("durable_objects", !m.durable_objects.is_empty() || !m.classes.is_empty()),
+        ("kv_namespaces", !m.kv_namespaces.is_empty()),
+        ("r2_buckets", !m.r2_buckets.is_empty()),
+        ("d1_databases", !m.d1_databases.is_empty()),
+        ("queues", !m.queues.is_empty() || !m.queue_consumers.is_empty()),
+        ("triggers.crons", !m.crons.is_empty()),
+        ("ratelimits", !m.ratelimits.is_empty()),
+        ("workflows", !m.workflows.is_empty()),
+        ("services", !m.services.is_empty()),
+        ("worker_loaders", !m.worker_loaders.is_empty()),
+        ("version_metadata", m.version_metadata.is_some()),
+        ("assets.binding", m.assets.as_ref().is_some_and(|a| a.binding.is_some())),
+        ("sys", m.sys.is_some()),
+    ];
+    match needs_worker.iter().find(|(_, set)| *set) {
+        Some(("assets", _)) => bail!("no main module: a worker without one serves only its assets, and has none"),
+        Some((field, _)) => bail!("{field} needs a Worker, but there is no main module"),
+        None => Ok(()),
+    }
 }
 
 fn validate_files(m: &WorkerManifest) -> Result<()> {

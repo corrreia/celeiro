@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en" data-theme="celeiro" data-mode="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="/logo.svg" />
+    <title>celeiro</title>
+    <script>
+      // Before the first paint, so a light theme doesn't flash dark.
+      if (localStorage.getItem("theme") === "light") document.documentElement.dataset.mode = "light";
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

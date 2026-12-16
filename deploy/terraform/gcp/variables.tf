@@ -61,7 +61,7 @@ variable "ssh_cidrs" {
 }
 
 variable "ops_cidrs" {
-  description = "Who may reach :8081 (/metrics) besides the load balancer."
+  description = "Who may reach :8081 (/livez, /readyz) besides the load balancer."
   type        = list(string)
   default     = []
 }

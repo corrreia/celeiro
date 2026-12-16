@@ -36,13 +36,27 @@ enum Cmd {
     /// and compatibility settings come from its wrangler.jsonc, the file
     /// workerd and wrangler read; flags override it, as with `wrangler deploy`.
     /// Runs `build.command`, bundles `main` with esbuild (unless
-    /// `"no_bundle": true`) and uploads `assets`, as wrangler does.
+    /// `"no_bundle": true`) and uploads `assets`, as wrangler does. A project
+    /// with a cloudflare.config.ts is built with `cf build` and deployed from
+    /// its Build Output, as `cf deploy` does.
     Deploy(DeployArgs),
     /// A worker's secrets: text bindings whose values only the worker sees.
     /// Like `wrangler secret`; they follow the worker across deploys.
     Secret {
         #[command(subcommand)]
         cmd: SecretCmd,
+    },
+    /// A worker's vars, outside a deploy: each change deploys a new version,
+    /// the live one with that var changed, as Cloudflare's dashboard does.
+    /// The next deploy drops them unless its config has `"keep_vars": true`.
+    Var {
+        #[command(subcommand)]
+        cmd: VarCmd,
+    },
+    /// The cluster's settings, kept in the bucket and read by every node.
+    Settings {
+        #[command(subcommand)]
+        cmd: SettingsCmd,
     },
     /// On a node: stop asking for traffic (/readyz answers 503) until
     /// `celeiro undrain` or a restart. Requests in flight finish.
@@ -77,8 +91,8 @@ struct ServeArgs {
     bucket: BucketArgs,
     #[arg(long, env = "CELEIRO_LISTEN", default_value = "0.0.0.0:8080")]
     listen: SocketAddr,
-    /// /livez and /readyz (this node), /metrics (the whole cluster), for load
-    /// balancers and Prometheus. Keep it off the public internet.
+    /// /livez and /readyz, for load balancers and probes. Keep it off the
+    /// public internet.
     #[arg(long, env = "CELEIRO_OPS_LISTEN", default_value = "0.0.0.0:8081")]
     ops_listen: SocketAddr,
     /// Seconds between a stop signal and the stop itself, while /readyz
@@ -104,7 +118,7 @@ struct ServeArgs {
     #[arg(long, env = "CELEIRO_HEARTBEAT_INTERVAL", default_value_t = 10)]
     heartbeat_interval: u64,
     /// Count invocations and binding calls (KV, R2, D1, queues, Durable
-    /// Objects) from workerd's traces, for /metrics.
+    /// Objects) from workerd's traces, for the metrics pushed to the collector.
     #[arg(long, env = "CELEIRO_TELEMETRY", default_value_t = true, action = clap::ArgAction::Set)]
     telemetry: bool,
     #[command(flatten)]
@@ -176,10 +190,15 @@ struct DeployArgs {
     bucket: BucketArgs,
     /// The worker's entry module. Defaults to `main` in the config.
     script: Option<PathBuf>,
-    /// The wrangler.jsonc or wrangler.json, or a directory holding one.
-    /// Defaults to the current directory's, if it has one.
+    /// The wrangler.jsonc or wrangler.json, or a project's directory: its
+    /// Build Output if it has a cloudflare.config.ts (`cf build` is run
+    /// first), else its wrangler config. Defaults to the current directory.
     #[arg(long, short = 'c')]
     config: Option<PathBuf>,
+    /// Deploy the existing Build Output without running `cf build`, as
+    /// `cf deploy --prebuilt`.
+    #[arg(long)]
+    prebuilt: bool,
     /// The worker's name. Defaults to `name` in the config.
     #[arg(long)]
     name: Option<String>,
@@ -212,6 +231,74 @@ struct ListArgs {
     /// Only workers with this label, as key=value (repeatable: all must match).
     #[arg(long = "label", value_parser = parse_label)]
     labels: Vec<(String, String)>,
+}
+
+#[derive(Subcommand)]
+enum VarCmd {
+    /// Set a var. The value is text, or JSON with `--json`.
+    Put {
+        #[command(flatten)]
+        bucket: BucketArgs,
+        key: String,
+        value: String,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        name: String,
+    },
+    /// Delete a var.
+    Delete {
+        #[command(flatten)]
+        bucket: BucketArgs,
+        key: String,
+        #[arg(long)]
+        name: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum SettingsCmd {
+    /// Print the settings (OTLP header names, never their values).
+    Show {
+        #[command(flatten)]
+        bucket: BucketArgs,
+    },
+    /// The OpenTelemetry collector every node pushes to (OTLP/HTTP, JSON):
+    /// workerd's traces and logs, and celeiro's metrics: each node its own,
+    /// one node the cluster's. Nodes pick a change up within 15 seconds.
+    Otlp {
+        #[command(flatten)]
+        bucket: BucketArgs,
+        #[command(flatten)]
+        kms: KmsArgs,
+        /// Base URL, as OTEL_EXPORTER_OTLP_ENDPOINT: signals go to
+        /// <endpoint>/v1/traces, /v1/logs and /v1/metrics.
+        #[arg(required_unless_present = "off")]
+        endpoint: Option<String>,
+        /// Stop exporting.
+        #[arg(long, conflicts_with = "endpoint")]
+        off: bool,
+        #[arg(long)]
+        no_traces: bool,
+        #[arg(long)]
+        no_logs: bool,
+        #[arg(long)]
+        no_metrics: bool,
+        /// Seconds between metric pushes.
+        #[arg(long, default_value_t = 30)]
+        metrics_interval: u64,
+        /// A header sent with every export, `name=value`, repeatable; sealed
+        /// with the KMS. Replaces the ones set before; without any, those stay.
+        #[arg(long = "header", value_parser = parse_header)]
+        headers: Vec<(String, String)>,
+        /// Remove the headers set before.
+        #[arg(long, conflicts_with = "headers")]
+        clear_headers: bool,
+    },
+}
+
+fn parse_header(s: &str) -> Result<(String, String), String> {
+    s.split_once('=').map(|(k, v)| (k.trim().to_ascii_lowercase(), v.to_string())).ok_or_else(|| "use name=value".into())
 }
 
 #[derive(Subcommand)]
@@ -376,6 +463,52 @@ async fn main() -> Result<()> {
                 Ok(())
             }
         },
+        Cmd::Var { cmd } => {
+            let (store, name, key, value) = match cmd {
+                VarCmd::Put { bucket, key, value, json, name } => {
+                    let v = match json {
+                        true => serde_json::from_str(&value).context("--json: the value is not JSON")?,
+                        false => serde_json::Value::String(value),
+                    };
+                    (Store::connect(&bucket.resolve()?)?, name, key, Some(v))
+                }
+                VarCmd::Delete { bucket, key, name } => (Store::connect(&bucket.resolve()?)?, name, key, None),
+            };
+            let set = value.is_some();
+            let m = store.set_var(&name, &key, value).await?.with_context(|| format!("worker {name} is not deployed"))?;
+            println!("{} var {key} of {name}: version {} is live", if set { "set" } else { "deleted" }, m.version);
+            Ok(())
+        }
+        Cmd::Settings { cmd } => match cmd {
+            SettingsCmd::Show { bucket } => {
+                let s = Store::connect(&bucket.resolve()?)?.cluster_settings().await?;
+                println!("{}", serde_json::to_string_pretty(&s)?);
+                Ok(())
+            }
+            SettingsCmd::Otlp { bucket, kms, endpoint, off, no_traces, no_logs, no_metrics, metrics_interval, headers, clear_headers } => {
+                let store = Store::connect(&bucket.resolve()?)?.with_kms(kms.resolve()?);
+                let mut s = store.cluster_settings().await?;
+                s.otlp = match (off, endpoint) {
+                    (false, Some(endpoint)) => Some(celeiro_storage::OtlpSettings {
+                        endpoint,
+                        traces: !no_traces,
+                        logs: !no_logs,
+                        metrics: !no_metrics,
+                        metrics_interval_s: metrics_interval,
+                        headers: Vec::new(),
+                    }),
+                    _ => None,
+                };
+                let headers = match (clear_headers, headers.is_empty()) {
+                    (true, _) => Some(Default::default()),
+                    (false, true) => None,
+                    (false, false) => Some(headers.into_iter().collect()),
+                };
+                let s = store.put_cluster_settings(s, headers).await?;
+                println!("{}", serde_json::to_string_pretty(&s)?);
+                Ok(())
+            }
+        },
         Cmd::List(a) => list(a).await,
         Cmd::Delete { bucket, name } => {
             Store::connect(&bucket.resolve()?)?.delete_worker(&name).await?;
@@ -461,6 +594,7 @@ async fn serve(a: ServeArgs) -> Result<()> {
     let telemetry_socket = telemetry.then(|| data_dir.join("telemetry.sock"));
     let control_socket = data_dir.join("ops.sock");
     let collector = Arc::new(celeiro_sys::Telemetry::default());
+    let exporter = Arc::new(celeiro_sys::otlp::Exporter::new(node_name.clone()));
     let cfg = RuntimeConfig {
         workerd_bin,
         data_dir,
@@ -492,22 +626,34 @@ async fn serve(a: ServeArgs) -> Result<()> {
     };
     let probe_ip = cfg.cluster.probe_ip();
     let (ready_tx, ready_rx) = tokio::sync::watch::channel(false);
-    tokio::select! {
+    let reports = Arc::new(celeiro_sys::Reports::new(
+        node_name.clone(),
+        Duration::from_secs(heartbeat_interval.max(1)),
+        stats.clone(),
+        collector.clone(),
+        exporter.clone(),
+    ));
+    let r = tokio::select! {
         r = celeiro_runtime::run(cfg, store.clone(), routes.clone(), stats.clone(), ready_tx, shutdown) => r,
         r = celeiro_router::serve(listen, routes, node_name.clone(), stats.clone(), Arc::new(trusted_proxies), ready_rx.clone()) => r,
         r = celeiro_ops::watch_health(stats.clone(), draining.clone(), ready_rx.clone(), probe_ip) => r,
         r = celeiro_ops::serve_control(&control_socket, stats.clone(), draining, ready_rx, node_name.clone(), probe_ip) => r,
-        r = celeiro_ops::serve(ops_listen, store.clone(), stats.clone(), node_name.clone()) => r,
+        r = celeiro_ops::serve(ops_listen, stats.clone(), node_name.clone()) => r,
         r = celeiro_sys::serve(&sys_read_socket, store.clone(), false) => r,
         r = celeiro_sys::serve(&sys_admin_socket, store.clone(), true) => r,
-        r = celeiro_sys::heartbeat(store, stats, collector.clone(), node_name, Duration::from_secs(heartbeat_interval.max(1))) => r,
+        r = celeiro_sys::otlp::watch(store.clone(), exporter.clone()) => r,
+        r = celeiro_ops::otlp::push(store.clone(), exporter.clone(), reports.clone()) => r,
+        r = celeiro_sys::heartbeat(store.clone(), reports.clone()) => r,
         r = async {
             match &telemetry_socket {
-                Some(sock) => celeiro_sys::telemetry::serve(sock, collector.clone()).await,
+                Some(sock) => celeiro_sys::telemetry::serve(sock, collector.clone(), exporter.clone()).await,
                 None => std::future::pending().await,
             }
         } => r,
-    }
+    };
+    // What the node counted since its last push, before it goes.
+    celeiro_ops::otlp::push_last(&store, &exporter, &reports).await;
+    r
 }
 
 /// Builds and bundles the project, then uploads it and makes it live.
@@ -523,15 +669,17 @@ async fn deploy(a: DeployArgs) -> Result<()> {
         sys,
         labels,
         new,
+        prebuilt,
     } = a;
-    let cfg = match config {
-        Some(path) => Some(Wrangler::load(&path)?),
-        None => {
-            let here = std::env::current_dir()?;
-            let found = ["wrangler.jsonc", "wrangler.json"].iter().any(|f| here.join(f).is_file());
-            found.then(|| Wrangler::load(&here)).transpose()?
+    let cfg = find_config(config, prebuilt)?;
+    if let Some((c, dir)) = &cfg
+        && dir.as_path() != std::env::current_dir()?.as_path()
+    {
+        match c.prebuilt() {
+            Some(_) => eprintln!("deploying the Build Output in {}", dir.display()),
+            None => eprintln!("using the config in {}", dir.display()),
         }
-    };
+    }
     let name = name
         .or_else(|| cfg.as_ref().and_then(|(c, _)| c.name.clone()))
         .context("no worker name: set `name` in the config or pass --name")?;
@@ -541,29 +689,38 @@ async fn deploy(a: DeployArgs) -> Result<()> {
     {
         project::run_build(b, dir)?;
     }
-    let script = match script {
-        Some(s) => s,
-        None => {
-            let (c, dir) = cfg.as_ref().context("no script: pass one, or a config with `main`")?;
-            dir.join(c.main.as_ref().context("no script: the config has no `main`")?)
-        }
+    let script = match (script, &cfg) {
+        (Some(s), _) => Some(s),
+        (None, Some((c, dir))) => c.main.as_ref().map(|m| dir.join(m)),
+        (None, None) => None,
     };
-    let bundle = match &cfg {
-        Some((c, dir)) if c.bundles() => {
-            let main = script.strip_prefix(dir).unwrap_or(&script);
-            project::bundle(dir, main, c.minify == Some(true), &c.loaders()?)?
+    if script.as_ref().is_some_and(|s| s.extension().is_some_and(|e| e == "py")) {
+        anyhow::bail!("Python Workers are not supported by celeiro: main is a .py file");
+    }
+    let bundle = match (&script, &cfg) {
+        (Some(script), Some((c, _))) if c.prebuilt().is_some() => project::prebuilt(script, c.prebuilt().unwrap_or_default())?,
+        (Some(script), Some((c, dir))) if c.bundles() => {
+            let main = script.strip_prefix(dir).unwrap_or(script);
+            project::bundle(dir, main, &c.esbuild, &c.loaders()?)?
         }
-        _ => project::Bundle {
+        (Some(script), Some((c, _))) => project::unbundled(script, &c.rule_kinds()?)?,
+        (Some(script), None) => project::Bundle {
             main_module: script
                 .file_name()
                 .and_then(|n| n.to_str())
                 .context("script path has no file name")?
                 .to_string(),
-            code: tokio::fs::read(&script)
+            code: tokio::fs::read(script)
                 .await
                 .with_context(|| format!("reading {}", script.display()))?,
             modules: Vec::new(),
         },
+        // No `main`: a worker of assets alone, as wrangler deploys one.
+        (None, Some((c, _))) if c.assets.is_some() => {
+            project::Bundle { main_module: String::new(), code: Vec::new(), modules: Vec::new() }
+        }
+        (None, Some(_)) => anyhow::bail!("no script: the config has neither `main` nor `assets`"),
+        (None, None) => anyhow::bail!("no script: pass one, or a config with `main`"),
     };
     let (assets, asset_files) = match &cfg {
         Some((c, dir)) => match &c.assets {
@@ -600,10 +757,13 @@ async fn deploy(a: DeployArgs) -> Result<()> {
         ..Default::default()
     };
     if let Some((c, _)) = &cfg {
-        for field in c.ignored() {
-            eprintln!("warning: ignoring `{field}`: it only applies to deploys to Cloudflare");
+        for warning in c.ignored() {
+            eprintln!("warning: {warning}");
         }
         c.apply(&mut manifest)?;
+        if c.keep_vars {
+            store.keep_live_vars(&mut manifest).await?;
+        }
     }
     if let Some(d) = compatibility_date {
         manifest.compatibility_date = d;
@@ -620,21 +780,63 @@ async fn deploy(a: DeployArgs) -> Result<()> {
         assets: asset_files.into_iter().map(|(p, b)| (p, b.into())).collect(),
     };
     let manifest = store.deploy_upload(&manifest, upload, mode).await?;
+    let required = cfg.as_ref().and_then(|(c, _)| c.secrets.as_ref()).map(|s| s.required.as_slice()).unwrap_or_default();
+    let set: Vec<&String> = manifest.secrets.iter().flat_map(|s| &s.names).collect();
+    for missing in required.iter().filter(|r| !set.contains(r)) {
+        eprintln!("warning: secret {missing} is required but not set: `celeiro secret put {missing} --name {}`", manifest.name);
+    }
     let to = match manifest.hosts.is_empty() {
         true => "no hostname: reached only through service bindings".to_string(),
         false => manifest.hosts.join(", "),
     };
     println!("deployed {} version {} → {to}", manifest.name, manifest.version);
+    eprintln!("nodes start it within seconds; `celeiro list` says if workerd refuses it");
     Ok(())
+}
+
+/// The config to deploy and the directory its paths are relative to: the
+/// file or directory `-c` names, else the current directory's, if any.
+///
+/// A directory with a `cloudflare.config.ts` is deployed from its Build
+/// Output, after `cf build` unless `prebuilt`, as `cf deploy` deploys it;
+/// one with a Build Output alone, from that; else from its wrangler config.
+fn find_config(config: Option<PathBuf>, prebuilt: bool) -> Result<Option<(Wrangler, PathBuf)>> {
+    let dir = match config {
+        Some(path) if !path.is_dir() => return Ok(Some(Wrangler::load(&path)?)),
+        Some(path) => path,
+        None => std::env::current_dir()?,
+    };
+    let cf = Wrangler::is_cf_project(&dir);
+    if cf && !prebuilt {
+        project::cf_build(&dir)?;
+    }
+    if let Some(out) = Wrangler::load_build_output(&dir)? {
+        if !out.others.is_empty() {
+            eprintln!("warning: deploying the default Worker only; the build also has {}", out.others.join(", "));
+        }
+        return Ok(Some((out.config, out.dir)));
+    }
+    if cf {
+        anyhow::bail!("{} has a cloudflare.config.ts but no Build Output (.cloudflare/output/v1): run `cf build`", dir.display());
+    }
+    let found = Wrangler::redirect(&dir)?.is_some()
+        || ["wrangler.jsonc", "wrangler.json"].iter().any(|f| dir.join(f).is_file());
+    match found {
+        true => Ok(Some(Wrangler::load(&dir)?)),
+        false if dir == std::env::current_dir()? => Ok(None),
+        false => anyhow::bail!("no wrangler.jsonc, wrangler.json or cloudflare.config.ts in {}", dir.display()),
+    }
 }
 
 async fn list(a: ListArgs) -> Result<()> {
     let ListArgs { bucket, labels } = a;
-    let mut workers = Store::connect(&bucket.resolve()?)?.list_workers().await?;
+    let store = Store::connect(&bucket.resolve()?)?;
+    let mut workers = store.list_workers().await?;
     workers.retain(|w| labels.iter().all(|(k, v)| w.labels.get(k) == Some(v)));
     if workers.is_empty() {
         println!("no workers deployed");
     }
+    let nodes = celeiro_sys::fresh_reports(&store).await?;
     for w in workers {
         println!(
             "{:<24} {}  {}  {}",
@@ -643,6 +845,20 @@ async fn list(a: ListArgs) -> Result<()> {
             w.hosts.join(", "),
             binding_summary(&w).join(" ")
         );
+        let refused: Vec<_> = nodes
+            .iter()
+            .filter_map(|n| n.refused.get(&w.name).filter(|r| r.version == w.version))
+            .collect();
+        if let Some(r) = refused.first() {
+            let serving = match &r.serving {
+                Some(v) => format!("they serve version {v}"),
+                None => "they do not serve it".to_string(),
+            };
+            println!("  refused by workerd on {} of {} nodes ({serving}):", refused.len(), nodes.len());
+            for line in r.error.lines() {
+                println!("    {line}");
+            }
+        }
     }
     Ok(())
 }

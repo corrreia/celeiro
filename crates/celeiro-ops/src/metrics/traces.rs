@@ -1,5 +1,5 @@
 //! Series counted from workerd's traces: invocations and binding calls,
-//! summed over every node.
+//! counted by each node.
 
 use super::*;
 
@@ -48,7 +48,7 @@ pub(super) fn access(kind: &str, op: &str) -> &'static str {
 }
 
 /// One trace family: a counter, an error counter, a duration histogram.
-pub(super) fn family(m: &mut Exposition, base: &str, what: &str, l: &Labels, s: &Series) {
+pub(super) fn family(m: &mut Metrics, base: &str, what: &str, l: &Labels, s: &Series) {
     if s.n == 0 && s.b.is_empty() {
         return;
     }
@@ -76,7 +76,7 @@ pub(super) fn family(m: &mut Exposition, base: &str, what: &str, l: &Labels, s: 
     );
 }
 
-pub(super) fn traces(m: &mut Exposition, n: &NodeReport, node: &Labels, user: &HashSet<&str>) {
+pub(super) fn traces(m: &mut Metrics, n: &NodeReport, node: &Labels, user: &HashSet<String>) {
     let t = &n.telemetry;
     m.add(
         "celeiro_telemetry_enabled",
@@ -99,6 +99,17 @@ pub(super) fn traces(m: &mut Exposition, n: &NodeReport, node: &Labels, user: &H
         node,
         t.dropped_series as f64,
     );
+    let o = &n.otlp;
+    m.add("celeiro_otlp_enabled", "gauge", "1 if the cluster's settings name an OTLP collector.", node, f(o.enabled));
+    for (result, v) in [("sent", o.sent), ("failed", o.failed), ("dropped", o.dropped)] {
+        m.add(
+            "celeiro_otlp_exports_total",
+            "counter",
+            "OTLP exports to the cluster's collector, by result: sent, failed (refused or unreachable) or dropped (too many on their way).",
+            &with(node, &[("result", result)]),
+            v as f64,
+        );
+    }
     // Deployed workers, or celeiro's own services behind them (D1, KV, queues, Workflows...).
     let system = |l: &BTreeMap<String, String>| -> String {
         let svc = l.get("service").map(String::as_str).unwrap_or("");
@@ -147,7 +158,7 @@ pub(super) fn traces(m: &mut Exposition, n: &NodeReport, node: &Labels, user: &H
             _ => {}
         }
     }
-    let out = |m: &mut Exposition, key: &'static str, base: &str, what: &str| {
+    let out = |m: &mut Metrics, key: &'static str, base: &str, what: &str| {
         for (l, s) in sum.of(key) {
             let mut all = node.clone();
             all.extend(l.iter().cloned());

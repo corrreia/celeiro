@@ -41,6 +41,16 @@ class Sys {
         /** Delete a secret. Admin. */
         delete: (name, key) => call("DELETE", `${w(name)}/secrets/${encodeURIComponent(key)}`),
       }),
+      /**
+       * A worker's vars, outside a deploy. Vars are part of a version, so each
+       * change deploys a new version, the live one with that var changed, as
+       * Cloudflare's dashboard does. A string is a text var, anything else
+       * JSON. Returns the new live manifest. Admin.
+       */
+      vars: Object.freeze({
+        put: (name, key, value) => call("PUT", `${w(name)}/vars/${encodeURIComponent(key)}`, { value }),
+        delete: (name, key) => call("DELETE", `${w(name)}/vars/${encodeURIComponent(key)}`),
+      }),
       /** Make a stored version live again. Admin. */
       rollback: (name, version) => call("POST", `${w(name)}/rollback`, { version }),
       /** Stop serving a worker everywhere (its versions stay stored). Admin. */
@@ -51,6 +61,15 @@ class Sys {
       list: () => call("GET", "/nodes"),
       /** Forget a node's heartbeat (e.g. a decommissioned node). Admin. */
       forget: (node) => call("DELETE", `/nodes/${encodeURIComponent(node)}`),
+    });
+    this.settings = Object.freeze({
+      /** The cluster's settings, e.g. { otlp: { endpoint, traces, logs, metrics, metrics_interval_s, headers } }; header values are never returned. */
+      get: () => call("GET", "/settings"),
+      /**
+       * Replace the settings. `otlp_headers` ({ name: value }) replaces the
+       * OTLP headers, sealed; without it they are kept. Admin.
+       */
+      put: (settings) => call("PUT", "/settings", settings),
     });
     Object.freeze(this);
   }

@@ -142,7 +142,7 @@ variable "router_cidrs" {
 }
 
 variable "ops_cidrs" {
-  description = "Who may reach :8081 (/readyz, /metrics) besides an Azure load balancer's probe."
+  description = "Who may reach :8081 (/livez, /readyz) besides an Azure load balancer's probe."
   type        = list(string)
   default     = []
 }

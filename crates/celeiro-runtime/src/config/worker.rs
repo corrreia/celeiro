@@ -23,7 +23,45 @@ pub(super) fn define(
         bail!("non-utf8 socket path")
     };
 
+    let flags: Vec<String> = m.compatibility_flags.iter().map(|f| q(f)).collect();
+    if m.is_assets_only() {
+        // workerd's assets service alone, under the worker's name, so that
+        // service bindings reach it; the compatibility settings select its
+        // behavior, as a user Worker's would.
+        let (Some(a), Some(dir)) = (&m.assets, w.assets_dir) else {
+            bail!("worker {}: its assets were not materialized", m.name)
+        };
+        let Some(dir) = dir.to_str() else { bail!("non-utf8 assets path") };
+        writeln!(
+            out.services,
+            "    (name = {}, assets = (path = {}, config = {}, compatibilityDate = {}, compatibilityFlags = [{}])),",
+            q(&m.name),
+            q(dir),
+            q(&a.config.to_string()),
+            q(&m.compatibility_date),
+            flags.join(", ")
+        )?;
+        writeln!(
+            out.sockets,
+            "    (name = {}, address = {}, http = (), service = {}),",
+            q(&format!("s{i}")),
+            q(&format!("unix:{socket}")),
+            q(&m.name)
+        )?;
+        return Ok(());
+    }
+
     writeln!(out.services, "    (name = {}, worker = .w{i}),", q(&m.name))?;
+    // The Cache API, a cache per worker so that no worker reads another's
+    // `caches.open(name)`, as workerd gives every Worker it reads from a
+    // wrangler config (`cache_service`). In a cluster the instances share
+    // it, each holding the entries it is home to.
+    writeln!(
+        out.services,
+        "    (name = {}, cache = (path = {})),",
+        q(&cache_service(&m.name)),
+        q(&cache_dir(&m.name))
+    )?;
     let front = match (&m.assets, w.assets_dir) {
         (Some(a), Some(dir)) => {
             let Some(dir) = dir.to_str() else { bail!("non-utf8 assets path") };
@@ -47,7 +85,6 @@ pub(super) fn define(
         q(&format!("unix:{socket}")),
         q(&front)
     )?;
-    let flags: Vec<String> = m.compatibility_flags.iter().map(|f| q(f)).collect();
     let wfs = owned(m, workflow_owner);
     let bindings = bindings(m, names, &wfs)?;
     let actors = actors(m, classes, !wfs.is_empty());
@@ -55,13 +92,25 @@ pub(super) fn define(
     let modules = modules(w);
     write!(
         out.defs,
-        "\nconst w{i} :Workerd.Worker = (\n  modules = [ {} ],\n  compatibilityDate = {},\n  compatibilityFlags = [{}],\n{actors}{engine}  bindings = [{}],\n);\n",
+        "\nconst w{i} :Workerd.Worker = (\n  modules = [ {} ],\n  compatibilityDate = {},\n  compatibilityFlags = [{}],\n{actors}{engine}  bindings = [{}],\n  cacheApiOutbound = {},\n);\n",
         modules.join(", "),
         q(&m.compatibility_date),
         flags.join(", "),
-        bindings.join(", ")
+        bindings.join(", "),
+        q(&cache_service(&m.name))
     )?;
     Ok(())
+}
+
+/// The cache service of a worker's Cache API.
+fn cache_service(worker: &str) -> String {
+    format!("celeiro-cache:{worker}")
+}
+
+/// Where a worker's cache keeps its entries, relative to the generation's
+/// directory, workerd's current directory.
+pub fn cache_dir(worker: &str) -> String {
+    format!("cache/{worker}")
 }
 
 /// The worker's bindings, in the order workerd gets them.
@@ -233,6 +282,7 @@ fn modules(w: &LocalWorker<'_>) -> Vec<String> {
             ModuleKind::Text => "text",
             ModuleKind::Data => "data",
             ModuleKind::Wasm => "wasm",
+            ModuleKind::Json => "json",
         };
         let path = if dir.is_empty() { x.name.clone() } else { format!("{dir}/{}", x.name) };
         modules.push(format!("(name = {}, {kind} = embed {})", q(&x.name), q(&path)));

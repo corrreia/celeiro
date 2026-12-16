@@ -75,6 +75,21 @@ pub struct Stats {
     pub live_port: AtomicU64,
     /// This node's [`Health`], as a number.
     pub health: AtomicU64,
+    /// Deployed workers the live generation does not serve as deployed.
+    refused: Mutex<BTreeMap<String, Refused>>,
+}
+
+/// A deployed worker version the node does not serve: workerd refused to
+/// start it, or it needs a worker that is not served.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Refused {
+    /// The version deployed.
+    pub version: String,
+    /// What workerd said, or which worker it needs.
+    pub error: String,
+    /// The version served instead: the one the node served before, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serving: Option<String>,
 }
 
 /// Whether this node should get traffic, as `/readyz` and the heartbeat say it.
@@ -124,6 +139,15 @@ impl Stats {
 
     pub fn workers(&self) -> BTreeMap<String, WorkerStats> {
         self.workers.lock().unwrap().clone()
+    }
+
+    /// The deployed workers the node does not serve as deployed, by name.
+    pub fn refused(&self) -> BTreeMap<String, Refused> {
+        self.refused.lock().unwrap().clone()
+    }
+
+    pub fn set_refused(&self, refused: BTreeMap<String, Refused>) {
+        *self.refused.lock().unwrap() = refused;
     }
 
     pub fn get(a: &AtomicU64) -> u64 {

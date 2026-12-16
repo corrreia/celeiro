@@ -27,8 +27,9 @@ Each node also has an ops port, `:8081`, for load balancers and Prometheus:
 - `GET /livez`: 200 while the process answers. For liveness probes, never
   `/readyz`: a node that drains, or whose workerd restarts for a second,
   would be killed for it.
-- `GET /metrics`: the whole cluster, the same on every node
-  ([metrics.md](metrics.md)). Scrape one address, not every node.
+
+Metrics aren't served: every node pushes them, with workerd's traces and
+logs, to the collector in the cluster's settings ([metrics.md](metrics.md)).
 
 `celeiro drain` on a node takes it out of service without stopping it;
 `celeiro undrain` or a restart brings it back. Requests in flight finish. Both
@@ -44,6 +45,12 @@ Network and disk:
 | Cluster network | IPv6 ULA, apart from any network Workers may reach ([cluster.md](cluster.md#keep-the-cluster-on-ipv6-workers-networks-on-ipv4)) |
 | Disk | fast and local; contents are disposable |
 
+What a node needs before it can read the bucket is set in its environment,
+below. Settings that can change while the cluster runs, such as the
+OpenTelemetry collector, are kept in the bucket (`cluster/settings.json`) and
+changed with `celeiro settings`, `env.SYS.settings` or the dashboard
+([metrics](metrics.md#pushing-to-an-opentelemetry-collector)).
+
 | variable | default | |
 |---|---|---|
 | `CELEIRO_CLUSTER_ADVERTISE` | the address this node reaches the store from | address the other nodes use for this node |
@@ -51,7 +58,7 @@ Network and disk:
 | `CELEIRO_CLUSTER_PORT` | `7400` | first of the two cluster ports |
 | `CELEIRO_CLUSTER_KEY` | generated into the bucket at `cluster/key` | shared secret, ≥32 bytes |
 | `CELEIRO_CLUSTER_STOP_TIMEOUT` | `8` | seconds a stopping node gets to hand off its objects |
-| `CELEIRO_OPS_LISTEN` | `0.0.0.0:8081` | `/livez`, `/readyz` and `/metrics`; put it on the cluster address when Workers may reach private networks |
+| `CELEIRO_OPS_LISTEN` | `0.0.0.0:8081` | `/livez` and `/readyz`; put it on the cluster address when Workers may reach private networks |
 | `CELEIRO_OUTBOUND_ALLOW` | `public` | what Workers' `fetch()` and `connect()` reach: CIDRs, `public`, `private`, `local`, `network` (workerd's `allow`) |
 | `CELEIRO_OUTBOUND_DENY` | none | CIDRs carved out of the allowed ones |
 | `CELEIRO_OUTBOUND_CA` | none | PEM file of CAs trusted besides the browser ones |

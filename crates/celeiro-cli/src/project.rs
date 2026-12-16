@@ -8,12 +8,18 @@
 //! conditions, externals and loaders. The bundle is `index.js`; `.wasm`
 //! files esbuild copies, and the project's own ones `import source` keeps
 //! external, are modules beside it.
+//!
+//! Under `"no_bundle": true`, as in workerd's reader (`unbundled`), `main`
+//! must be an ES module, and every file in its directory and below (but
+//! dot-files and `node_modules`) whose extension a module rule names is a
+//! module beside it, named by its path from there: the chunks a framework's
+//! build leaves next to its entry.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
-use celeiro_storage::wrangler::{AssetsConfig, Build};
+use celeiro_storage::wrangler::{AssetsConfig, Build, Esbuild};
 use celeiro_storage::{Assets, MAX_ASSET_BYTES, MAX_ASSET_FILES, MAX_MODULES, ModuleKind, validate_file_path};
 use serde_json::Value;
 
@@ -45,6 +51,44 @@ pub fn run_build(build: &Build, root: &Path) -> Result<()> {
         bail!("the build command failed ({status})");
     }
     Ok(())
+}
+
+/// Runs the project's `cf build`, which writes its Build Output
+/// (`.cloudflare/output/v1/`), as `cf deploy` does before it deploys.
+pub fn cf_build(root: &Path) -> Result<()> {
+    let cf = root
+        .ancestors()
+        .map(|dir| dir.join("node_modules/.bin/cf"))
+        .find(|p| p.is_file())
+        .with_context(|| format!("{} has a cloudflare.config.ts, but no node_modules/.bin/cf: install its dependencies, or pass --prebuilt", root.display()))?;
+    eprintln!("running build: cf build");
+    let status = Command::new(&cf)
+        .arg("build")
+        .current_dir(root)
+        .status()
+        .with_context(|| format!("running {}", cf.display()))?;
+    if !status.success() {
+        bail!("cf build failed ({status})");
+    }
+    Ok(())
+}
+
+/// A Build Output's bundle: `main` and the modules its manifest lists, by
+/// their names relative to `main`'s directory, uploaded as they are.
+pub fn prebuilt(main: &Path, modules: &[(String, ModuleKind)]) -> Result<Bundle> {
+    let base = main.parent().context("main has no directory")?;
+    let code = std::fs::read(main).with_context(|| format!("reading {}", main.display()))?;
+    if modules.len() > MAX_MODULES {
+        bail!("{} has {} modules beside main; at most {MAX_MODULES}", base.display(), modules.len());
+    }
+    let mut out = Vec::with_capacity(modules.len());
+    for (name, kind) in modules {
+        validate_file_path("module name", name)?;
+        let p = base.join(name);
+        out.push((name.clone(), *kind, std::fs::read(&p).with_context(|| p.display().to_string())?));
+    }
+    let main_module = main.file_name().and_then(|n| n.to_str()).context("main has no file name")?.to_string();
+    Ok(Bundle { main_module, code, modules: out })
 }
 
 /// The esbuild workerd would use for a project in `root`.
@@ -81,17 +125,86 @@ const REQUIRE_BRIDGE: &str = r#"var require = (id) => {
 };"#;
 
 /// Bundles `main` (relative to `root`, or absolute) with esbuild.
-pub fn bundle(root: &Path, main: &Path, minify: bool, loaders: &[(String, &str)]) -> Result<Bundle> {
+pub fn bundle(root: &Path, main: &Path, settings: &Esbuild, loaders: &[(String, &str)]) -> Result<Bundle> {
     let root = std::path::absolute(root)?;
     let out = root.join(format!(".wrangler/tmp/celeiro-bundle-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&out);
     std::fs::create_dir_all(&out).with_context(|| format!("creating {}", out.display()))?;
-    let result = run_esbuild(&root, main, &out, minify, loaders);
+    let result = run_esbuild(&root, main, &out, settings, loaders);
     let _ = std::fs::remove_dir_all(&out);
     result
 }
 
-fn run_esbuild(root: &Path, main: &Path, out: &Path, minify: bool, loaders: &[(String, &str)]) -> Result<Bundle> {
+/// wrangler's default module rules, by extension (workerd's `kind_of`).
+fn default_kind(ext: &str) -> Option<ModuleKind> {
+    match ext {
+        "js" | "mjs" => Some(ModuleKind::EsModule),
+        "cjs" => Some(ModuleKind::CommonJs),
+        "wasm" => Some(ModuleKind::Wasm),
+        "txt" | "html" | "sql" => Some(ModuleKind::Text),
+        "bin" => Some(ModuleKind::Data),
+        _ => None,
+    }
+}
+
+/// `main` and the modules beside it, as they are: `"no_bundle": true`.
+/// `rules` come before wrangler's defaults.
+pub fn unbundled(main: &Path, rules: &[(String, ModuleKind)]) -> Result<Bundle> {
+    let main = std::path::absolute(main)?;
+    let kind = |p: &Path| {
+        let name = p.file_name()?.to_str()?;
+        rules
+            .iter()
+            .find(|(ext, _)| name.ends_with(&format!(".{ext}")))
+            .map(|(_, k)| *k)
+            .or_else(|| default_kind(p.extension()?.to_str()?))
+    };
+    if !matches!(main.extension().and_then(|e| e.to_str()), Some("js" | "mjs")) {
+        bail!("main: {}: must be a .js or .mjs ES module under \"no_bundle\"", main.display());
+    }
+    let code = std::fs::read(&main).with_context(|| format!("reading {}", main.display()))?;
+    let base = main.parent().context("main has no directory")?;
+    let mut files = Vec::new();
+    scan(base, &mut files)?;
+    let mut modules = Vec::new();
+    for p in files.into_iter().filter(|p| *p != main) {
+        let Some(kind) = kind(&p) else { continue };
+        let name = p.strip_prefix(base)?.to_string_lossy().replace('\\', "/");
+        validate_file_path("module name", &name)?;
+        modules.push((name, kind, std::fs::read(&p).with_context(|| p.display().to_string())?));
+    }
+    if modules.len() > MAX_MODULES {
+        bail!("{} has {} modules beside main; at most {MAX_MODULES}", base.display(), modules.len());
+    }
+    let main_module = main.file_name().and_then(|n| n.to_str()).context("main has no file name")?.to_string();
+    Ok(Bundle { main_module, code, modules })
+}
+
+/// The files under `dir`, sorted, but dot-files and `node_modules`, as
+/// workerd's `files`. Symlinks are not followed.
+fn scan(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+    let mut entries: Vec<_> = std::fs::read_dir(dir)
+        .with_context(|| dir.display().to_string())?
+        .filter_map(Result::ok)
+        .filter(|e| {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            !name.starts_with('.') && name != "node_modules"
+        })
+        .collect();
+    entries.sort_by_key(|e| e.file_name());
+    for e in entries {
+        let t = e.file_type()?;
+        if t.is_dir() {
+            scan(&e.path(), out)?;
+        } else if t.is_file() {
+            out.push(e.path());
+        }
+    }
+    Ok(())
+}
+
+fn run_esbuild(root: &Path, main: &Path, out: &Path, settings: &Esbuild, loaders: &[(String, &str)]) -> Result<Bundle> {
     let esbuild = esbuild_path(root);
     let metafile = out.join("meta.json");
     let out_name = out.strip_prefix(root).unwrap_or(out).to_string_lossy().replace('\\', "/");
@@ -122,9 +235,17 @@ fn run_esbuild(root: &Path, main: &Path, out: &Path, minify: bool, loaders: &[(S
             .arg("--outdir=.")
             .arg(format!("--entry-names={out_name}/index"))
             .arg(format!("--asset-names={out_name}/[name]-[hash]"))
-            .arg(format!("--metafile={}", metafile.display()));
-        if minify {
+            .arg(format!("--metafile={}", metafile.display()))
+            .args(settings.define.iter().map(|(k, v)| format!("--define:{k}={v}")))
+            .args(settings.alias.iter().map(|(k, v)| format!("--alias:{k}={v}")))
+            .args(settings.jsx_factory.iter().map(|f| format!("--jsx-factory={f}")))
+            .args(settings.jsx_fragment.iter().map(|f| format!("--jsx-fragment={f}")));
+        if settings.minify == Some(true) {
             c.arg("--minify");
+        }
+        // wrangler keeps names unless told not to.
+        if settings.keep_names != Some(false) {
+            c.arg("--keep-names");
         }
         if import_source {
             c.arg("--supported:import-source=true")
@@ -238,4 +359,43 @@ fn walk(base: &Path, dir: &Path, out: &mut Files) -> Result<()> {
         // Symlinks are skipped.
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unbundled_takes_the_modules_beside_main() {
+        let dir = std::env::temp_dir().join(format!("celeiro-unbundled-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (path, text) in [
+            ("index.js", "import './chunks/a.mjs'"),
+            ("chunks/a.mjs", "export {}"),
+            ("assets/b-1.js", "export {}"),
+            ("schema.sql", "select 1"),
+            ("notes.md", "# notes"),
+            ("README", "x"),
+            (".vite/manifest.json", "{}"),
+            ("node_modules/x/index.js", ""),
+        ] {
+            let p = dir.join(path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, text).unwrap();
+        }
+        let b = unbundled(&dir.join("index.js"), &[("md".into(), ModuleKind::Text)]).unwrap();
+        assert_eq!(b.main_module, "index.js");
+        let names: Vec<(&str, ModuleKind)> = b.modules.iter().map(|(n, k, _)| (n.as_str(), *k)).collect();
+        assert_eq!(
+            names,
+            [
+                ("assets/b-1.js", ModuleKind::EsModule),
+                ("chunks/a.mjs", ModuleKind::EsModule),
+                ("notes.md", ModuleKind::Text),
+                ("schema.sql", ModuleKind::Text),
+            ]
+        );
+        assert!(unbundled(&dir.join("schema.sql"), &[]).is_err(), "main must be an ES module");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

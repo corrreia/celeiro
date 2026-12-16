@@ -5,6 +5,7 @@ through a `sys` grant, which only the CLI, with the bucket's credentials, can
 give:
 
 ```sh
+npm ci --prefix system/dash     # the dashboard is a Vite app: deploy runs its build
 celeiro deploy -c system/dash --host dash.celeiro.example.com --sys admin
 ```
 
@@ -17,6 +18,7 @@ await env.SYS.workers.code("demo", version)
 await env.SYS.workers.secrets.list("demo")   // names only: no grant can read a value
 await env.SYS.nodes.list()                   // heartbeats + counters of every node
 await env.SYS.inventory()                    // bucket usage per database, namespace, bucket, class
+await env.SYS.settings.get()                 // the cluster's settings: { otlp: { endpoint, …, headers: [names] } }
 // admin only:
 await env.SYS.workers.deploy("demo", {
   code, hosts: ["demo.example.com"],
@@ -24,6 +26,10 @@ await env.SYS.workers.deploy("demo", {
 })                                           // config: the worker's wrangler.jsonc, as an object
 await env.SYS.workers.secrets.put("demo", "API_KEY", "…")
 await env.SYS.workers.secrets.delete("demo", "API_KEY")
+await env.SYS.workers.vars.put("demo", "LIMIT", 5)      // a new version, the live one with LIMIT = 5
+await env.SYS.workers.vars.delete("demo", "LIMIT")      // a new version without it
+await env.SYS.settings.put({ otlp: { endpoint: "https://otel.example.com:4318" },
+                             otlp_headers: { authorization: "Bearer …" } })  // sealed, never read back
 await env.SYS.workers.rollback("demo", version)
 await env.SYS.workers.delete("demo")
 
@@ -41,6 +47,6 @@ one HTTP/JSON request
 - Deploys made through SYS keep the target Worker's existing grant and can
   never add one, so an admin Worker can't mint new admin Workers.
 - Each node writes `nodes/<node>.json` (health, per-Worker request counts and
-  latency histogram) every 10 s. `nodes.list()`, `/metrics` and the dashboard
+  latency histogram) every 10 s. `nodes.list()`, the cluster's metrics and the dashboard
   read these; nodes do not query each other.
 - The dashboard has no login yet. Keep it on a trusted network.

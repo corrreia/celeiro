@@ -28,7 +28,7 @@ clustering are workerd's ([architecture](architecture.md)).
 |---|---|---|
 | Many Workers per cluster | One config rendered from many manifests | A workerd cluster is one app |
 | Per-Worker lifecycle | Deploy, version, rollback, delete, with no downtime | `workerd deploy` refuses Workers with KV, R2, D1, Queues, crons or Workflows (yet) and is read only at startup, all instances in lockstep; celeiro writes those bindings into the node config instead |
-| Ingress | Host → Worker routing, TLS, WebSockets | workerd ignores `routes`; it is not an ingress |
+| Ingress | Host → Worker routing, WebSockets (TLS ends at the load balancer: `certificate_arn` and the like in `deploy/terraform`) | workerd ignores `routes`; it is not an ingress |
 | Tenancy | Host ownership, names that can't inherit state, labels, quotas | No account model upstream |
 | Secrets at rest | Workers' secrets sealed in the bucket under a KMS key (`kms.rs`) | workerd keeps no secret: it reads them from its environment, which `workerd deploy` deployments may not read at all (`server/cluster/compose.rs`) |
 | Control plane | SYS API with grants, dashboard, auth | Cloudflare-side concept, not in workerd |
@@ -63,12 +63,16 @@ the tests of `ids.rs` and `inventory.rs` cover the bucket layout.
 |---|---|---|
 | `crates/celeiro-runtime/src/config/` | Bundled Worker paths, props and DO class names (`KVNamespace`, `D1Database`, `QueueShard`, `Schedule`) | Upstream wires bindings from config (`wrangler.json` / `worker.config.json`) in cluster mode; render that instead of capnp |
 | `crates/celeiro-storage/src/wrangler/` | The fields and meanings of workerd's own wrangler reader (`server/cli/wrangler.rs`) | Same as above |
+| `crates/celeiro-storage/src/wrangler/build_output.rs` | Cloudflare's Build Output Specification (`.cloudflare/output/v1/`, `@cloudflare/build-output-utils` and `@cloudflare/config`): its layout, schema and module rules; workerd does not read it | workerd reads a Build Output; call its reader instead |
 | `crates/celeiro-runtime/src/outbound.rs` | The implicit `internet` service and its defaults (`server/config.rs`, `services/mod.rs`); the network filter's rules and address lists (`services/network.rs`), copied to refuse configs that expose the cluster | workerd refuses such configs itself |
 | `crates/celeiro-storage/src/bucket.rs`, `aws.rs` | workerd's bucket URLs (`s3://`, `gs://`, `az://`), the environment variables it reads for each, their defaults and precedence (`workerd.capnp`, `server/cluster/{s3,gcs,azure,aws_auth}.rs`) | celeiro keeps nothing outside `workerd/` in the bucket, or workerd's bucket client can be called as a library |
 | `crates/celeiro-storage/src/workerd.rs` | Names both sides compute: `queues.js` shard names (`<queue>#<n>`, 1024 shards), the Workflows namespace key (`miniflare-workflows-<name>`) | Same as `ids.rs` |
 | `crates/celeiro-sys/src/ids.rs` | How workerd derives a Durable Object's path in the bucket | workerd exposes per-object listing or storage usage |
 | `crates/celeiro-sys/src/inventory.rs` | Bucket layout under `workerd/` | Same as above |
+| `crates/celeiro-runtime/src/config/worker.rs` (`cache_service`) | A `cache` service per Worker, named by its `cacheApiOutbound`, as workerd's wrangler reader gives one (`cache_service` in `server/cli/wrangler.rs`); in a cluster the instances share it, each emptying its share as it starts (`CacheDirectory` in `workerd.capnp`) | Same as `config/` |
+| `crates/celeiro-runtime/src/lib.rs` (`check`) | workerd reports each error in a service's config or startup as `service <name>: ...`, at level `error` under `structuredLogging`, before it refuses to serve; a bucket service takes `localDisk` outside a cluster | workerd serves a config despite one Worker's errors, marking that Worker broken, as it does for cluster deployments (`server/config.rs`, `Reporter`) |
 | `crates/celeiro-sys/src/telemetry.rs` | Span names and attributes (`kv_*`, `cloudflare.outcome`, ...) | workerd exports metrics, not only spans |
+| `crates/celeiro-sys/src/otlp.rs` | `tracing.otlp` with `exportLogs`: workerd's OTLP/JSON exports, forwarded with celeiro's resource attributes; workerd takes one collector | workerd sends to several collectors, or adds resource attributes from config |
 
 ## What to delete when upstream ships
 
@@ -84,29 +88,43 @@ the tests of `ids.rs` and `inventory.rs` cover the bucket layout.
 Works:
 
 - deploy, redeploy, rollback and delete with hot reload, from a worker's
-  `wrangler.jsonc`: bundling with esbuild, `build.command`, multiple modules,
-  `assets`, `vars`, `exports`, `version_metadata`;
+  `wrangler.jsonc` or the Build Output of a `cf` project: bundling with esbuild, `build.command`, multiple modules,
+  `assets`, `vars` (also changed outside a deploy, with `keep_vars`),
+  `exports`, `version_metadata`;
 - R2, KV, Durable Objects, D1, Queues, Cron, Workflows, rate limits, service
   bindings, Worker Loaders, static assets, WebSockets through the router;
 - secrets per worker, sealed at rest under a KMS key (local, AWS KMS, Cloud
   KMS or Key Vault; the cloud ones tested only against local stand-ins of
   their APIs);
 - multiple nodes, workerd crash restarts, drain, `/livez`, `/readyz`,
-  Prometheus metrics, SYS and a dashboard Worker;
+  OpenTelemetry push (workerd's traces and logs, and celeiro's metrics,
+  each node its own) to a collector named in the cluster's settings, SYS and a dashboard
+  Worker;
 - S3-compatible stores (keys, a keys file, EKS Pod Identity, an ECS task
   role), Google Cloud Storage (a service account key or the metadata server,
   so GKE Workload Identity) and Azure Blob Storage (an account key or AKS
   Workload Identity), all reached by workerd with its own variables.
 
-Refused: `secrets_store_secrets` (one value per name across every owner) and
-environments (`env`).
+- a Worker that workerd refuses to start (a missing module, a top-level
+  throw) is left out of the generation, or kept at the version the node
+  served before, instead of keeping every node on its old generation, or a
+  fresh node down: `celeiro list`, the dashboard and the heartbeat name it.
 
-Not yet: TLS, Azure VM managed identity (workerd takes only Workload
+Refused: `secrets_store_secrets` (one value per name across every owner),
+unless empty; bindings workerd has no implementation of (`ai`, `browser`,
+`vectorize`, ...). Ignored: environments (`env`), as by `wrangler deploy`
+without `--env`.
+
+Not yet: Azure VM managed identity (workerd takes only Workload
 Identity), admission control (a burst on cold Durable Objects can overload
 the store), changing `CELEIRO_KMS` once secrets are sealed.
 
 ## Next
 
-1. TLS through the router.
-2. Dashboard login; grants per tenant.
-3. Quotas and admission control per tenant.
+1. Accounts in the core: every Worker, host and resource belongs to one;
+   resource names are per account; bindings to another account's Workers or
+   resources are refused.
+2. Deploys through the API with per-account tokens, not the bucket's
+   credentials.
+3. Dashboard login, users and roles.
+4. Quotas and admission control per account.

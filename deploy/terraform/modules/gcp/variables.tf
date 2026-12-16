@@ -123,7 +123,7 @@ variable "router_cidrs" {
 }
 
 variable "ops_cidrs" {
-  description = "Who may reach :8081 (/metrics) besides Google's load balancers and health checks."
+  description = "Who may reach :8081 (/livez, /readyz) besides Google's load balancers and health checks."
   type        = list(string)
   default     = []
 }

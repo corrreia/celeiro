@@ -174,7 +174,7 @@ impl Store {
     }
 
     /// Writes a version's files: the main module last, since its presence is
-    /// what marks a version's code as stored.
+    /// what marks a version's code as stored. An assets-only worker has none.
     async fn put_files(&self, manifest: &WorkerManifest, upload: Upload) -> Result<()> {
         use futures::{StreamExt, TryStreamExt};
         let files = upload
@@ -187,6 +187,9 @@ impl Store {
             .buffer_unordered(16)
             .try_collect::<Vec<()>>()
             .await?;
+        if manifest.is_assets_only() {
+            return Ok(());
+        }
         self.put(&manifest.module_key(), upload.code).await
     }
 

@@ -1,0 +1,49 @@
+@source "../node_modules/@cloudflare/kumo/dist/**/*.{js,jsx,ts,tsx}";
+@import "@fontsource-variable/inter";
+@import "@cloudflare/kumo/styles";
+@import "tailwindcss";
+
+/*
+ * Kumo with celeiro's yellow (docs/assets/logo.svg) as the brand colour.
+ * <html data-theme="celeiro" data-mode="dark|light">.
+ */
+/* Kumo's themes are unlayered: this must be too, and more specific. */
+:root[data-theme="celeiro"][data-mode] {
+  --color-kumo-brand: #f2b705;
+  --color-kumo-brand-hover: #ffc61a;
+  --text-color-kumo-brand: light-dark(#9a7400, #f2b705);
+  --celeiro-ink: #16181d;
+  /* The Cloudflare dashboard's: Kumo's Sidebar.Header is this tall too. */
+  --header-height: 58px;
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+}
+
+@layer base {
+  /*
+   * Kumo's primary button forces white text, unreadable on yellow. An
+   * !important rule in an earlier layer beats one in `utilities`; the
+   * primary variant is the one whose emphasis colour is the brand.
+   */
+  [data-theme="celeiro"] [style*="--color-kumo-brand"] {
+    color: var(--celeiro-ink) !important;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  /* Kumo's popups render in a portal after #root: keep the app below them. */
+  #root {
+    isolation: isolate;
+  }
+
+  body {
+    @apply bg-kumo-canvas text-kumo-default antialiased;
+  }
+
+  ::selection {
+    background: color-mix(in srgb, #f2b705 35%, transparent);
+  }
+}
