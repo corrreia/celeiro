@@ -64,9 +64,9 @@ variable "permissions_boundary" {
 }
 
 variable "celeiro_version" {
-  description = "A release tag without the v, e.g. 0.5.0."
+  description = "A release tag without the v, e.g. 0.5.1."
   type        = string
-  default     = "0.5.0"
+  default     = "0.5.1"
 }
 
 variable "release_url" {
