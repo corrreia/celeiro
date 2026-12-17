@@ -188,7 +188,7 @@ dependencies = [
 
 [[package]]
 name = "celeiro-cli"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -208,7 +208,7 @@ dependencies = [
 
 [[package]]
 name = "celeiro-ops"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -227,7 +227,7 @@ dependencies = [
 
 [[package]]
 name = "celeiro-router"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -242,7 +242,7 @@ dependencies = [
 
 [[package]]
 name = "celeiro-runtime"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "celeiro-router",
@@ -257,7 +257,7 @@ dependencies = [
 
 [[package]]
 name = "celeiro-storage"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -281,7 +281,7 @@ dependencies = [
 
 [[package]]
 name = "celeiro-sys"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "base64",
