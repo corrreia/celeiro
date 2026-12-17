@@ -6,7 +6,7 @@ import { useParams } from "@tanstack/react-router";
 import { ChartBarIcon, PlayIcon, WarningIcon, TableIcon } from "@phosphor-icons/react";
 import { Badge, Banner, Button, Empty, InputArea, LayerCard, Table } from "@cloudflare/kumo";
 import { useAnalyticsQuery, useBoundBy, useDatasets } from "../api";
-import { AppLink, AsideSection, DataTable, EmptyRow, emptyIcon, Kv, ListPage, Loading, SearchToolbar, Snippet, WorkerLinks, docs, underline } from "../components/ui";
+import { AppLink, AsideSection, DataTable, emptyIcon, Kv, ListPage, Loading, SearchToolbar, Snippet, WorkerLinks, docs, underline } from "../components/ui";
 import { compact } from "../format";
 
 const enc = encodeURIComponent;
@@ -57,31 +57,25 @@ export function AnalyticsEngine() {
       {datasets.isLoading ? (
         <Loading lines={6} />
       ) : datasets.isError ? (
-        <LayerCard>
-          <LayerCard.Primary>
-            <Empty title="Couldn't list the datasets" description={datasets.error.message} />
-          </LayerCard.Primary>
-        </LayerCard>
+        <Empty title="Couldn't list the datasets" description={datasets.error.message} />
       ) : !rows.length ? (
-        <LayerCard>
-          <LayerCard.Primary>
-            {q ? (
-              <Empty icon={<ChartBarIcon size={40} className="text-kumo-inactive" />} title="No dataset matches" description={`Nothing matches “${q}”.`} />
-            ) : (
-              <Empty
-                icon={<ChartBarIcon size={40} className="text-kumo-inactive" />}
-                title="No datasets yet"
-                description="A dataset appears once a worker binds it in wrangler.jsonc and writes data points to it."
-                contents={
-                  <div className="grid w-full max-w-xl gap-3">
-                    <Snippet code={BINDING} />
-                    <Snippet code={WRITE} />
-                  </div>
-                }
-              />
-            )}
-          </LayerCard.Primary>
-        </LayerCard>
+        <>
+          {q ? (
+            <Empty icon={<ChartBarIcon size={40} className="text-kumo-inactive" />} title="No dataset matches" description={`Nothing matches “${q}”.`} />
+          ) : (
+            <Empty
+              icon={<ChartBarIcon size={40} className="text-kumo-inactive" />}
+              title="No datasets yet"
+              description="A dataset appears once a worker binds it in wrangler.jsonc and writes data points to it."
+              contents={
+                <div className="grid w-full max-w-xl gap-3">
+                  <Snippet code={BINDING} />
+                  <Snippet code={WRITE} />
+                </div>
+              }
+            />
+          )}
+        </>
       ) : (
         <DataTable
           head={
@@ -182,7 +176,7 @@ export function AnalyticsDataset() {
               {r.statistics && ` · ${r.statistics.rows_read.toLocaleString()} read`}
             </p>
             <div className="overflow-x-auto">
-              <DataTable
+              <DataTable empty={!r.data.length && <Empty icon={emptyIcon(TableIcon)} title="No rows" description="The query matched nothing." />}
                 head={r.meta.map((m) => (
                   <Table.Head key={m.name} className="font-mono whitespace-nowrap" title={m.type}>
                     {m.name}
@@ -198,7 +192,6 @@ export function AnalyticsDataset() {
                     ))}
                   </Table.Row>
                 ))}
-                {!r.data.length && <EmptyRow cols={Math.max(1, r.meta.length)} icon={emptyIcon(TableIcon)} title="No rows" description="The query matched nothing." />}
               </DataTable>
             </div>
           </>

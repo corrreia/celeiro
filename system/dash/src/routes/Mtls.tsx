@@ -4,7 +4,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { CertificateIcon, PlusIcon, TrashIcon } from "@phosphor-icons/react";
-import { Badge, Button, Empty, Input, InputArea, LayerCard, Table } from "@cloudflare/kumo";
+import { Badge, Button, Empty, Input, InputArea, Table } from "@cloudflare/kumo";
 import type { MtlsCertificate } from "../../shared/types";
 import { useAdmin, useBoundBy, useDeleteMtls, useMtls, usePutMtls } from "../api";
 import { AsideSection, Confirm, DataTable, FormDialog, Kv, ListPage, Loading, SearchToolbar, Snippet, WorkerLinks, docs, useToast } from "../components/ui";
@@ -129,22 +129,15 @@ export function MtlsCertificates() {
       {list.isLoading ? (
         <Loading lines={6} />
       ) : list.isError ? (
-        <LayerCard>
-          <LayerCard.Primary>
-            <Empty title="Couldn't list the certificates" description={list.error.message} />
-          </LayerCard.Primary>
-        </LayerCard>
+        <Empty title="Couldn't list the certificates" description={list.error.message} />
       ) : !rows.length ? (
-        <LayerCard>
-          <LayerCard.Primary>
-            <Empty
-              icon={<CertificateIcon size={40} className="text-kumo-inactive" />}
-              title={q ? "No certificate matches" : "No mTLS certificates"}
-              description={q ? `Nothing matches “${q}”.` : "Upload a client certificate and its key, then bind it in wrangler.jsonc: mtls_certificates: [{ binding, certificate_id }]."}
-              contents={!q && upload}
-            />
-          </LayerCard.Primary>
-        </LayerCard>
+        <Empty
+          icon={<CertificateIcon size={40} className="text-kumo-inactive" />}
+          title={q ? "No certificate matches" : "No mTLS certificates"}
+          description={q ? `Nothing matches “${q}”.` : "Upload a client certificate and its key, then bind it in wrangler.jsonc: mtls_certificates: [{ binding, certificate_id }]."}
+          commandLine={q ? undefined : "celeiro mtls-certificate upload --name my-cert --cert cert.pem --key key.pem"}
+          contents={!q && upload}
+        />
       ) : (
         <DataTable
           head={

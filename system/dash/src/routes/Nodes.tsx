@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { HardDrivesIcon } from "@phosphor-icons/react";
-import { Button, Empty, LayerCard, Switch, Table } from "@cloudflare/kumo";
+import { Button, Empty, Switch, Table } from "@cloudflare/kumo";
 import type { NodeReport, Range } from "../../shared/types";
 import { useClusterState, useForgetNode, useTop } from "../api";
 import { AsideSection, Confirm, DataTable, Kv, ListPage, Loading, RangeMenu, SearchToolbar, Status, cn, docs, useToast } from "../components/ui";
@@ -60,11 +60,7 @@ export function Nodes() {
       {state.isLoading ? (
         <Loading lines={6} />
       ) : !nodes.length ? (
-        <LayerCard>
-          <LayerCard.Primary>
-            <Empty icon={<HardDrivesIcon size={40} className="text-kumo-inactive" />} title={needle ? "No node matches" : "No heartbeats"} description={needle ? `Nothing matches “${q}”.` : "No node has written a heartbeat to the bucket."} />
-          </LayerCard.Primary>
-        </LayerCard>
+        <Empty icon={<HardDrivesIcon size={40} className="text-kumo-inactive" />} title={needle ? "No node matches" : "No heartbeats"} description={needle ? `Nothing matches “${q}”.` : "No node has written a heartbeat to the bucket."} />
       ) : (
         <DataTable
           head={

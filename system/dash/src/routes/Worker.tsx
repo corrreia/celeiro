@@ -12,7 +12,7 @@ import { bindings, triggers } from "../bindings";
 import { LatencyChart, Legend, RequestsChart, StatusChart, colors, latencySeries, statusSeries, useDark } from "../components/charts";
 import { Body } from "../components/Layout";
 import { ChartCard, KeyMetrics, Metric } from "../components/metrics";
-import { AppLink, Change, Confirm, DataTable, Dot, EmptyRow, emptyIcon, Kv, Loading, PanelGroup, RANGES, RangeMenu, Section, SettingRow, SettingsSection, Status, WorkerLinks, cn, underline, useToast } from "../components/ui";
+import { AppLink, Change, Confirm, DataTable, Dot, emptyIcon, Kv, Loading, PanelGroup, RANGES, RangeMenu, Section, SettingRow, SettingsSection, Status, WorkerLinks, cn, underline, useToast } from "../components/ui";
 import { ago, compact, latency, percent, short, uuidTime } from "../format";
 import { Labels, WorkerIcon, hostUrl } from "./Workers";
 
@@ -42,20 +42,16 @@ export function WorkerLayout() {
   if (!w) {
     return (
       <Body>
-        <LayerCard>
-          <LayerCard.Primary>
-            <Empty
-              icon={<CodeIcon size={40} className="text-kumo-inactive" />}
-              title={`No worker named ${name}`}
-              description="It may have been undeployed."
-              contents={
-                <LinkButton href="/workers" variant="secondary">
-                  See all workers
-                </LinkButton>
-              }
-            />
-          </LayerCard.Primary>
-        </LayerCard>
+        <Empty
+          icon={<CodeIcon size={40} className="text-kumo-inactive" />}
+          title={`No worker named ${name}`}
+          description="It may have been undeployed."
+          contents={
+            <LinkButton href="/workers" variant="secondary">
+              See all workers
+            </LinkButton>
+          }
+        />
       </Body>
     );
   }
@@ -604,7 +600,7 @@ export function WorkerSettings() {
     <div className="grid grow grid-cols-1 xl:grid-cols-[minmax(0,1fr)_auto] xl:divide-x xl:divide-kumo-line">
       <div className="grid min-w-0 content-start gap-10 px-4 py-8 md:px-8">
         <SettingsSection id="domains" title="Domains & Routes">
-          <DataTable
+          <DataTable empty={!w.hosts.length && <Empty icon={emptyIcon(GlobeIcon)} title="No hosts" description="Requests reach a worker through the hosts it is deployed with." commandLine={`celeiro deploy --host ${w.name}.example.com`} />}
             head={
               <>
                 <Table.Head className="w-40">Type</Table.Head>
@@ -622,7 +618,6 @@ export function WorkerSettings() {
                 </Table.Cell>
               </Table.Row>
             ))}
-            {!w.hosts.length && <EmptyRow cols={2} icon={emptyIcon(GlobeIcon)} title="No hosts" description="Requests reach a worker through the hosts it is deployed with." commandLine={`celeiro deploy --host ${w.name}.example.com`} />}
           </DataTable>
         </SettingsSection>
 
@@ -635,7 +630,7 @@ export function WorkerSettings() {
             </Button>
           }
         >
-          <DataTable
+          <DataTable empty={!rows.length && <Empty icon={emptyIcon(KeyIcon)} title="No variables or secrets" description="Variables come from vars in wrangler.jsonc. Secrets are set with the CLI, which reads the value from stdin." commandLine={`celeiro secret put API_KEY --name ${w.name}`} />}
             head={
               <>
                 <Table.Head className="w-40">Type</Table.Head>
@@ -658,13 +653,12 @@ export function WorkerSettings() {
                 </Table.Cell>
               </Table.Row>
             ))}
-            {!rows.length && <EmptyRow cols={4} icon={emptyIcon(KeyIcon)} title="No variables or secrets" description="Variables come from vars in wrangler.jsonc. Secrets are set with the CLI, which reads the value from stdin." commandLine={`celeiro secret put API_KEY --name ${w.name}`} />}
           </DataTable>
           <p className="text-sm text-kumo-subtle">Changing a text or JSON variable deploys a new version, as on Cloudflare; the next celeiro deploy replaces them unless wrangler.jsonc has &quot;keep_vars&quot;: true. Secrets follow the worker across deploys and rollbacks.</p>
         </SettingsSection>
 
         <SettingsSection id="bindings" title="Bindings" badge={<Badge variant="secondary">{b.length}</Badge>}>
-          <DataTable
+          <DataTable empty={!b.length && <Empty icon={emptyIcon(PlugsIcon)} title="No bindings" description="Bind KV, D1, R2, Queues, Durable Objects, Hyperdrive and more in wrangler.jsonc, then deploy again." commandLine="celeiro deploy" />}
             head={
               <>
                 <Table.Head className="w-40">Type</Table.Head>
@@ -688,7 +682,6 @@ export function WorkerSettings() {
                 </Table.Cell>
               </Table.Row>
             ))}
-            {!b.length && <EmptyRow cols={3} icon={emptyIcon(PlugsIcon)} title="No bindings" description="Bind KV, D1, R2, Queues, Durable Objects, Hyperdrive and more in wrangler.jsonc, then deploy again." commandLine="celeiro deploy" />}
           </DataTable>
         </SettingsSection>
 

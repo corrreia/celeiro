@@ -4,10 +4,10 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { BrowserIcon, PencilSimpleIcon } from "@phosphor-icons/react";
-import { Badge, Button, Input, LayerCard, Table } from "@cloudflare/kumo";
+import { Badge, Button, Empty, Input, LayerCard, Table } from "@cloudflare/kumo";
 import { DEFAULT_BROWSER_WORKER } from "../../shared/types";
 import { useAdmin, useClusterState, usePutSettings, useSettings } from "../api";
-import { AppLink, AsideSection, DataTable, EmptyRow, emptyIcon, FormDialog, Kv, ListPage, Loading, SettingRow, SettingsSection, Snippet, Status, WorkerLinks, docs, underline, useToast } from "../components/ui";
+import { AppLink, AsideSection, DataTable, emptyIcon, FormDialog, Kv, ListPage, Loading, SettingRow, SettingsSection, Snippet, Status, WorkerLinks, docs, underline, useToast } from "../components/ui";
 
 const KITESURF = "https://github.com/cloudflare/kitesurf";
 const BIND = `"browser": { "binding": "BROWSER" }`;
@@ -106,7 +106,7 @@ export function BrowserRun() {
           </SettingsSection>
 
           <SettingsSection id="bindings" title="Workers with a browser binding" badge={<Badge variant="secondary">{users.length}</Badge>}>
-            <DataTable
+            <DataTable empty={!users.length && <Empty icon={emptyIcon(BrowserIcon)} title="No worker uses Browser Run yet" description={'Add "browser": { "binding": "BROWSER" } to a wrangler.jsonc, then use @cloudflare/puppeteer or @cloudflare/playwright.'} />}
               head={
                 <>
                   <Table.Head>Worker</Table.Head>
@@ -122,7 +122,6 @@ export function BrowserRun() {
                   <Table.Cell className="font-mono">{u.binding}</Table.Cell>
                 </Table.Row>
               ))}
-              {!users.length && <EmptyRow cols={2} icon={emptyIcon(BrowserIcon)} title="No worker uses Browser Run yet" description={'Add "browser": { "binding": "BROWSER" } to a wrangler.jsonc, then use @cloudflare/puppeteer or @cloudflare/playwright.'} />}
             </DataTable>
           </SettingsSection>
 

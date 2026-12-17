@@ -140,21 +140,13 @@ export function StoragePage({ kind }: { kind: Kind }) {
       {inv.isLoading ? (
         <Loading lines={6} />
       ) : inv.isError ? (
-        <LayerCard>
-          <LayerCard.Primary>
-            <Empty title="Couldn't read the inventory" description={inv.error.message} />
-          </LayerCard.Primary>
-        </LayerCard>
+        <Empty title="Couldn't read the inventory" description={inv.error.message} />
       ) : !rows.length ? (
-        <LayerCard>
-          <LayerCard.Primary>
-            <Empty
-              icon={<I size={40} className="text-kumo-inactive" />}
-              title={q ? `No ${k.unit} matches` : `No ${units} yet`}
-              description={q ? `Nothing matches “${q}”.` : `A ${k.unit} appears here once a worker binds it or stores something in it.`}
-            />
-          </LayerCard.Primary>
-        </LayerCard>
+        <Empty
+          icon={<I size={40} className="text-kumo-inactive" />}
+          title={q ? `No ${k.unit} matches` : `No ${units} yet`}
+          description={q ? `Nothing matches “${q}”.` : `A ${k.unit} appears here once a worker binds it or stores something in it.`}
+        />
       ) : (
         <>
           <DataTable

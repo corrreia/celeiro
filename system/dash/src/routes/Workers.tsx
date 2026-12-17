@@ -4,7 +4,7 @@
 import { useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { ArrowSquareOutIcon, ArrowUpRightIcon, ChartLineIcon, CodeIcon, DotsThreeIcon, GaugeIcon, GearSixIcon, RocketLaunchIcon } from "@phosphor-icons/react";
-import { Badge, Button, DropdownMenu, Empty, LayerCard, Select, Toolbar } from "@cloudflare/kumo";
+import { Badge, Button, DropdownMenu, Empty, Select, Toolbar } from "@cloudflare/kumo";
 import type { Manifest } from "../../shared/types";
 import { useClusterState, useRefusals, useTop } from "../api";
 import { AsideSection, Kv, ListPage, Loading, SearchToolbar, cn, docs } from "../components/ui";
@@ -157,16 +157,12 @@ export function Workers() {
     >
       {state.isLoading && <Loading lines={6} />}
       {state.data && !workers.length && (
-        <LayerCard>
-          <LayerCard.Primary>
-            <Empty
-              icon={<CodeIcon size={40} className="text-kumo-inactive" />}
-              title={q ? "No worker matches" : "No workers yet"}
-              description={q ? `Nothing matches “${q}”.` : "Deploy one and it shows up here."}
-              commandLine={q ? undefined : "celeiro deploy"}
-            />
-          </LayerCard.Primary>
-        </LayerCard>
+        <Empty
+          icon={<CodeIcon size={40} className="text-kumo-inactive" />}
+          title={q ? "No worker matches" : "No workers yet"}
+          description={q ? `Nothing matches “${q}”.` : "Create one with Cloudflare's tooling, then deploy it from its folder with celeiro deploy."}
+          commandLine={q ? undefined : "npm create cloudflare@latest"}
+        />
       )}
       <ul className="m-0 grid list-none gap-4">
         {workers.map((w) => (

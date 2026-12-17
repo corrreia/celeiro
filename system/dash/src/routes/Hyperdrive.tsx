@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "@tanstack/react-router";
 import { CopyIcon, LightningIcon, PencilSimpleIcon, PlugsIcon, PlusIcon, TrashIcon } from "@phosphor-icons/react";
-import { Badge, Button, DeleteResource, Empty, Input, LayerCard, LinkButton, SensitiveInput, Select, Table, Tabs } from "@cloudflare/kumo";
+import { Badge, Button, DeleteResource, Empty, Input, LinkButton, SensitiveInput, Select, Table, Tabs } from "@cloudflare/kumo";
 import type { HyperdriveConfig, HyperdriveOrigin, HyperdriveScheme } from "../../shared/types";
 import { useAdmin, useBoundBy, useDeleteHyperdrive, useHyperdrive, useHyperdrives, usePutHyperdrive } from "../api";
 import { Body } from "../components/Layout";
@@ -13,7 +13,6 @@ import {
   AppLink,
   AsideSection,
   DataTable,
-  EmptyRow,
   emptyIcon,
   FormDialog,
   Kv,
@@ -172,24 +171,17 @@ export function HyperdriveList() {
       {list.isLoading ? (
         <Loading lines={6} />
       ) : list.isError ? (
-        <LayerCard>
-          <LayerCard.Primary>
-            <Empty title="Couldn't list the configurations" description={list.error.message} />
-          </LayerCard.Primary>
-        </LayerCard>
+        <Empty title="Couldn't list the configurations" description={list.error.message} />
       ) : !rows.length ? (
-        <LayerCard>
-          <LayerCard.Primary>
-            <Empty
-              icon={<LightningIcon size={40} className="text-kumo-inactive" />}
-              title={q ? "No configuration matches" : "No Hyperdrive configurations"}
-              description={
-                q ? `Nothing matches “${q}”.` : 'Connect a database, then bind it in wrangler.jsonc: "hyperdrive": [{ "binding": "DB", "id": "<name>" }]. env.DB.connectionString reaches it.'
-              }
-              contents={!q && connect}
-            />
-          </LayerCard.Primary>
-        </LayerCard>
+        <Empty
+          icon={<LightningIcon size={40} className="text-kumo-inactive" />}
+          title={q ? "No configuration matches" : "No Hyperdrive configurations"}
+          description={
+            q ? `Nothing matches “${q}”.` : 'Connect a database, then bind it in wrangler.jsonc: "hyperdrive": [{ "binding": "DB", "id": "<name>" }]. env.DB.connectionString reaches it.'
+          }
+          commandLine={q ? undefined : 'celeiro hyperdrive create my-db --connection-string "postgres://user:password@db.example.com:5432/db"'}
+          contents={!q && connect}
+        />
       ) : (
         <DataTable
           head={
@@ -298,20 +290,16 @@ export function HyperdriveDetail() {
   if (!cfg.data) {
     return (
       <Body>
-        <LayerCard>
-          <LayerCard.Primary>
-            <Empty
-              icon={<LightningIcon size={40} className="text-kumo-inactive" />}
-              title={`No configuration named ${id}`}
-              description={cfg.error?.message ?? "It may have been deleted."}
-              contents={
-                <LinkButton href="/hyperdrive" variant="secondary">
-                  See all configurations
-                </LinkButton>
-              }
-            />
-          </LayerCard.Primary>
-        </LayerCard>
+        <Empty
+          icon={<LightningIcon size={40} className="text-kumo-inactive" />}
+          title={`No configuration named ${id}`}
+          description={cfg.error?.message ?? "It may have been deleted."}
+          contents={
+            <LinkButton href="/hyperdrive" variant="secondary">
+              See all configurations
+            </LinkButton>
+          }
+        />
       </Body>
     );
   }
@@ -355,7 +343,7 @@ export function HyperdriveDetail() {
         </SettingsSection>
 
         <SettingsSection id="bound-by" title="Bound by" badge={<Badge variant="secondary">{bound.length}</Badge>}>
-          <DataTable
+          <DataTable empty={!bound.length && <Empty icon={emptyIcon(PlugsIcon)} title="No worker binds it" description={`Bind it in wrangler.jsonc: "hyperdrive": [{ "binding": "DB", "id": "${c.id}" }], then deploy again.`} />}
             head={
               <>
                 <Table.Head>Worker</Table.Head>
@@ -371,7 +359,6 @@ export function HyperdriveDetail() {
                 <Table.Cell className="font-mono">{b.binding}</Table.Cell>
               </Table.Row>
             ))}
-            {!bound.length && <EmptyRow cols={2} icon={emptyIcon(PlugsIcon)} title="No worker binds it" description={`Bind it in wrangler.jsonc: "hyperdrive": [{ "binding": "DB", "id": "${c.id}" }], then deploy again.`} />}
           </DataTable>
         </SettingsSection>
 
