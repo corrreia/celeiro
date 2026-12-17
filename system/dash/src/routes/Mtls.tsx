@@ -135,7 +135,6 @@ export function MtlsCertificates() {
           icon={<CertificateIcon size={40} className="text-kumo-inactive" />}
           title={q ? "No certificate matches" : "No mTLS certificates"}
           description={q ? `Nothing matches “${q}”.` : "Upload a client certificate and its key, then bind it in wrangler.jsonc: mtls_certificates: [{ binding, certificate_id }]."}
-          commandLine={q ? undefined : "celeiro mtls-certificate upload --name my-cert --cert cert.pem --key key.pem"}
           contents={!q && upload}
         />
       ) : (

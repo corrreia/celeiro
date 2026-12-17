@@ -160,8 +160,7 @@ export function Workers() {
         <Empty
           icon={<CodeIcon size={40} className="text-kumo-inactive" />}
           title={q ? "No worker matches" : "No workers yet"}
-          description={q ? `Nothing matches “${q}”.` : "Create one with Cloudflare's tooling, then deploy it from its folder with celeiro deploy."}
-          commandLine={q ? undefined : "npm create cloudflare@latest"}
+          description={q ? `Nothing matches “${q}”.` : "Deploy one with celeiro deploy and it shows up here."}
         />
       )}
       <ul className="m-0 grid list-none gap-4">

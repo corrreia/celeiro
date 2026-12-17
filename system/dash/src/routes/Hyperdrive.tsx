@@ -179,7 +179,6 @@ export function HyperdriveList() {
           description={
             q ? `Nothing matches “${q}”.` : 'Connect a database, then bind it in wrangler.jsonc: "hyperdrive": [{ "binding": "DB", "id": "<name>" }]. env.DB.connectionString reaches it.'
           }
-          commandLine={q ? undefined : 'celeiro hyperdrive create my-db --connection-string "postgres://user:password@db.example.com:5432/db"'}
           contents={!q && connect}
         />
       ) : (

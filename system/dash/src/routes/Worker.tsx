@@ -600,7 +600,7 @@ export function WorkerSettings() {
     <div className="grid grow grid-cols-1 xl:grid-cols-[minmax(0,1fr)_auto] xl:divide-x xl:divide-kumo-line">
       <div className="grid min-w-0 content-start gap-10 px-4 py-8 md:px-8">
         <SettingsSection id="domains" title="Domains & Routes">
-          <DataTable empty={!w.hosts.length && <Empty icon={emptyIcon(GlobeIcon)} title="No hosts" description="Requests reach a worker through the hosts it is deployed with." commandLine={`celeiro deploy --host ${w.name}.example.com`} />}
+          <DataTable empty={!w.hosts.length && <Empty icon={emptyIcon(GlobeIcon)} title="No hosts" description="Requests reach a worker through the hosts it is deployed with." />}
             head={
               <>
                 <Table.Head className="w-40">Type</Table.Head>
@@ -630,7 +630,7 @@ export function WorkerSettings() {
             </Button>
           }
         >
-          <DataTable empty={!rows.length && <Empty icon={emptyIcon(KeyIcon)} title="No variables or secrets" description="Variables come from vars in wrangler.jsonc. Secrets are set with the CLI, which reads the value from stdin." commandLine={`celeiro secret put API_KEY --name ${w.name}`} />}
+          <DataTable empty={!rows.length && <Empty icon={emptyIcon(KeyIcon)} title="No variables or secrets" description="Variables come from vars in wrangler.jsonc. Secrets are set with the CLI, which reads the value from stdin." />}
             head={
               <>
                 <Table.Head className="w-40">Type</Table.Head>
@@ -658,7 +658,7 @@ export function WorkerSettings() {
         </SettingsSection>
 
         <SettingsSection id="bindings" title="Bindings" badge={<Badge variant="secondary">{b.length}</Badge>}>
-          <DataTable empty={!b.length && <Empty icon={emptyIcon(PlugsIcon)} title="No bindings" description="Bind KV, D1, R2, Queues, Durable Objects, Hyperdrive and more in wrangler.jsonc, then deploy again." commandLine="celeiro deploy" />}
+          <DataTable empty={!b.length && <Empty icon={emptyIcon(PlugsIcon)} title="No bindings" description="Bind KV, D1, R2, Queues, Durable Objects, Hyperdrive and more in wrangler.jsonc, then deploy again." />}
             head={
               <>
                 <Table.Head className="w-40">Type</Table.Head>

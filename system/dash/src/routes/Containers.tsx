@@ -6,11 +6,7 @@ import { useMemo, useState } from "react";
 import { ShippingContainerIcon } from "@phosphor-icons/react";
 import { Empty, Table } from "@cloudflare/kumo";
 import { useClusterState } from "../api";
-import { AsideSection, DataTable, Kv, ListPage, Loading, SearchToolbar, Snippet, WorkerLinks, docs } from "../components/ui";
-
-const SNIPPET = `"containers": [
-  { "class_name": "MyContainer", "image": "registry.example.com/app:1" }
-]`;
+import { AsideSection, DataTable, Kv, ListPage, Loading, SearchToolbar, WorkerLinks, docs } from "../components/ui";
 
 function Requirements() {
   return (
@@ -60,13 +56,8 @@ export function Containers() {
             <Empty
               icon={<ShippingContainerIcon size={40} className="text-kumo-inactive" />}
               title="You have no Containers"
-              description="Create your first Container-enabled Worker from Cloudflare's template. celeiro pulls images, it does not build them: push the image to a registry, name it in wrangler.jsonc, then celeiro deploy."
-              commandLine="npm create cloudflare@latest -- --template=cloudflare/templates/containers-template"
-              contents={
-                <div className="w-full max-w-xl">
-                  <Snippet code={SNIPPET} />
-                </div>
-              }
+              description="Add containers to a worker's wrangler.jsonc, with an image from a registry, and deploy it."
+             
             />
           )}
         </>

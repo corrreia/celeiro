@@ -6,20 +6,11 @@ import { useParams } from "@tanstack/react-router";
 import { ChartBarIcon, PlayIcon, WarningIcon, TableIcon } from "@phosphor-icons/react";
 import { Badge, Banner, Button, Empty, InputArea, LayerCard, Table } from "@cloudflare/kumo";
 import { useAnalyticsQuery, useBoundBy, useDatasets } from "../api";
-import { AppLink, AsideSection, DataTable, emptyIcon, Kv, ListPage, Loading, SearchToolbar, Snippet, WorkerLinks, docs, underline } from "../components/ui";
+import { AppLink, AsideSection, DataTable, emptyIcon, Kv, ListPage, Loading, SearchToolbar, WorkerLinks, docs, underline } from "../components/ui";
 import { compact } from "../format";
 
 const enc = encodeURIComponent;
 const useWriters = () => useBoundBy((m) => (m.analytics_engine_datasets ?? []).map((b) => ({ binding: b.binding, name: b.dataset })));
-
-const BINDING = `"analytics_engine_datasets": [
-  { "binding": "AE", "dataset": "my_dataset" }
-]`;
-const WRITE = `env.AE.writeDataPoint({
-  blobs: [request.url, country],
-  doubles: [latencyMs],
-  indexes: [customerId],
-});`;
 
 export function AnalyticsEngine() {
   const datasets = useDatasets();
@@ -67,12 +58,6 @@ export function AnalyticsEngine() {
               icon={<ChartBarIcon size={40} className="text-kumo-inactive" />}
               title="No datasets yet"
               description="A dataset appears once a worker binds it in wrangler.jsonc and writes data points to it."
-              contents={
-                <div className="grid w-full max-w-xl gap-3">
-                  <Snippet code={BINDING} />
-                  <Snippet code={WRITE} />
-                </div>
-              }
             />
           )}
         </>
