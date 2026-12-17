@@ -4,7 +4,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "@tanstack/react-router";
-import { CopyIcon, LightningIcon, PencilSimpleIcon, PlusIcon, TrashIcon } from "@phosphor-icons/react";
+import { CopyIcon, LightningIcon, PencilSimpleIcon, PlugsIcon, PlusIcon, TrashIcon } from "@phosphor-icons/react";
 import { Badge, Button, DeleteResource, Empty, Input, LayerCard, LinkButton, SensitiveInput, Select, Table, Tabs } from "@cloudflare/kumo";
 import type { HyperdriveConfig, HyperdriveOrigin, HyperdriveScheme } from "../../shared/types";
 import { useAdmin, useBoundBy, useDeleteHyperdrive, useHyperdrive, useHyperdrives, usePutHyperdrive } from "../api";
@@ -14,6 +14,7 @@ import {
   AsideSection,
   DataTable,
   EmptyRow,
+  emptyIcon,
   FormDialog,
   Kv,
   ListPage,
@@ -370,7 +371,7 @@ export function HyperdriveDetail() {
                 <Table.Cell className="font-mono">{b.binding}</Table.Cell>
               </Table.Row>
             ))}
-            {!bound.length && <EmptyRow cols={2}>No worker binds it. Bind it in wrangler.jsonc: &quot;hyperdrive&quot;: [{`{ "binding": "DB", "id": "${c.id}" }`}].</EmptyRow>}
+            {!bound.length && <EmptyRow cols={2} icon={emptyIcon(PlugsIcon)} title="No worker binds it" description={`Bind it in wrangler.jsonc: "hyperdrive": [{ "binding": "DB", "id": "${c.id}" }], then deploy again.`} />}
           </DataTable>
         </SettingsSection>
 

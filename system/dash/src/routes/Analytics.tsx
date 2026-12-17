@@ -3,10 +3,10 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useParams } from "@tanstack/react-router";
-import { ChartBarIcon, PlayIcon, WarningIcon } from "@phosphor-icons/react";
+import { ChartBarIcon, PlayIcon, WarningIcon, TableIcon } from "@phosphor-icons/react";
 import { Badge, Banner, Button, Empty, InputArea, LayerCard, Table } from "@cloudflare/kumo";
 import { useAnalyticsQuery, useBoundBy, useDatasets } from "../api";
-import { AppLink, AsideSection, DataTable, EmptyRow, Kv, ListPage, Loading, SearchToolbar, Snippet, WorkerLinks, docs, underline } from "../components/ui";
+import { AppLink, AsideSection, DataTable, EmptyRow, emptyIcon, Kv, ListPage, Loading, SearchToolbar, Snippet, WorkerLinks, docs, underline } from "../components/ui";
 import { compact } from "../format";
 
 const enc = encodeURIComponent;
@@ -198,7 +198,7 @@ export function AnalyticsDataset() {
                     ))}
                   </Table.Row>
                 ))}
-                {!r.data.length && <EmptyRow cols={Math.max(1, r.meta.length)}>No rows.</EmptyRow>}
+                {!r.data.length && <EmptyRow cols={Math.max(1, r.meta.length)} icon={emptyIcon(TableIcon)} title="No rows" description="The query matched nothing." />}
               </DataTable>
             </div>
           </>

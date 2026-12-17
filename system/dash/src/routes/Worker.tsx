@@ -4,7 +4,7 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { Outlet, useLocation, useNavigate, useParams } from "@tanstack/react-router";
-import { ArrowCounterClockwiseIcon, ArrowSquareOutIcon, WarningIcon, CaretDownIcon, CodeIcon, CopyIcon, DotsThreeIcon, GlobeIcon, PencilSimpleIcon, PlusIcon, TrashIcon } from "@phosphor-icons/react";
+import { ArrowCounterClockwiseIcon, ArrowSquareOutIcon, WarningIcon, CaretDownIcon, CodeIcon, CopyIcon, DotsThreeIcon, GlobeIcon, KeyIcon, PencilSimpleIcon, PlugsIcon, PlusIcon, TrashIcon } from "@phosphor-icons/react";
 import { Badge, Banner, Button, DeleteResource, Dialog, DropdownMenu, Empty, Flow, Input, InputArea, LayerCard, LinkButton, Meter, RefreshButton, Select, SensitiveInput, Table, TableOfContents, Tabs, useTableOfContentsActiveId } from "@cloudflare/kumo";
 import type { Manifest, Range } from "../../shared/types";
 import { useCode, useDeleteSecret, useDeleteVar, usePutSecret, usePutVar, useRefusals, useRollback, useSeries, useUndeploy, useVersions, useWorker } from "../api";
@@ -12,7 +12,7 @@ import { bindings, triggers } from "../bindings";
 import { LatencyChart, Legend, RequestsChart, StatusChart, colors, latencySeries, statusSeries, useDark } from "../components/charts";
 import { Body } from "../components/Layout";
 import { ChartCard, KeyMetrics, Metric } from "../components/metrics";
-import { AppLink, Change, Confirm, DataTable, Dot, EmptyRow, Kv, Loading, PanelGroup, RANGES, RangeMenu, Section, SettingRow, SettingsSection, Status, WorkerLinks, cn, underline, useToast } from "../components/ui";
+import { AppLink, Change, Confirm, DataTable, Dot, EmptyRow, emptyIcon, Kv, Loading, PanelGroup, RANGES, RangeMenu, Section, SettingRow, SettingsSection, Status, WorkerLinks, cn, underline, useToast } from "../components/ui";
 import { ago, compact, latency, percent, short, uuidTime } from "../format";
 import { Labels, WorkerIcon, hostUrl } from "./Workers";
 
@@ -622,7 +622,7 @@ export function WorkerSettings() {
                 </Table.Cell>
               </Table.Row>
             ))}
-            {!w.hosts.length && <EmptyRow cols={2}>No hosts. Set them with celeiro deploy --host.</EmptyRow>}
+            {!w.hosts.length && <EmptyRow cols={2} icon={emptyIcon(GlobeIcon)} title="No hosts" description="Requests reach a worker through the hosts it is deployed with." commandLine={`celeiro deploy --host ${w.name}.example.com`} />}
           </DataTable>
         </SettingsSection>
 
@@ -658,7 +658,7 @@ export function WorkerSettings() {
                 </Table.Cell>
               </Table.Row>
             ))}
-            {!rows.length && <EmptyRow cols={4}>No variables or secrets.</EmptyRow>}
+            {!rows.length && <EmptyRow cols={4} icon={emptyIcon(KeyIcon)} title="No variables or secrets" description="Variables come from vars in wrangler.jsonc. Secrets are set with the CLI, which reads the value from stdin." commandLine={`celeiro secret put API_KEY --name ${w.name}`} />}
           </DataTable>
           <p className="text-sm text-kumo-subtle">Changing a text or JSON variable deploys a new version, as on Cloudflare; the next celeiro deploy replaces them unless wrangler.jsonc has &quot;keep_vars&quot;: true. Secrets follow the worker across deploys and rollbacks.</p>
         </SettingsSection>
@@ -688,7 +688,7 @@ export function WorkerSettings() {
                 </Table.Cell>
               </Table.Row>
             ))}
-            {!b.length && <EmptyRow cols={3}>No bindings.</EmptyRow>}
+            {!b.length && <EmptyRow cols={3} icon={emptyIcon(PlugsIcon)} title="No bindings" description="Bind KV, D1, R2, Queues, Durable Objects, Hyperdrive and more in wrangler.jsonc, then deploy again." commandLine="celeiro deploy" />}
           </DataTable>
         </SettingsSection>
 

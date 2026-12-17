@@ -6,7 +6,7 @@ import { createContext, forwardRef, useContext, useMemo, useState } from "react"
 import type { ReactNode } from "react";
 import { Link as RouterLink } from "@tanstack/react-router";
 import { ArrowDownRightIcon, ArrowRightIcon, ArrowUpRightIcon, ArrowsClockwiseIcon, CalendarBlankIcon, CaretDownIcon, MagnifyingGlassIcon } from "@phosphor-icons/react";
-import { Button, Dialog, DropdownMenu, InputGroup, LayerCard, LinkButton, SkeletonLine, Table, TableOfContents, Toolbar, cn, useKumoToastManager, useTableOfContentsActiveId } from "@cloudflare/kumo";
+import { Button, Dialog, DropdownMenu, Empty, InputGroup, LayerCard, LinkButton, SkeletonLine, Table, TableOfContents, Toolbar, cn, useKumoToastManager, useTableOfContentsActiveId } from "@cloudflare/kumo";
 import type { LinkComponentProps } from "@cloudflare/kumo";
 import type { Range } from "../../shared/types";
 
@@ -179,15 +179,19 @@ export function SettingsLayout({ sections, children }: { sections: { id: string;
 }
 
 /** An empty table's one row. */
-export function EmptyRow({ cols, children }: { cols: number; children: ReactNode }) {
+/** A table with no rows: Kumo's Empty across all its columns. */
+export function EmptyRow({ cols, icon, title, description, commandLine, contents }: { cols: number; icon?: ReactNode; title: string; description?: string; commandLine?: string; contents?: ReactNode }) {
   return (
     <Table.Row>
-      <Table.Cell colSpan={cols} className="text-kumo-subtle">
-        {children}
+      <Table.Cell colSpan={cols} className="p-0">
+        <Empty size="sm" icon={icon} title={title} description={description} commandLine={commandLine} contents={contents} />
       </Table.Cell>
     </Table.Row>
   );
 }
+
+/** The icon an empty state shows, sized and coloured as Cloudflare's. */
+export const emptyIcon = (Icon: (p: { size?: number; className?: string }) => ReactNode) => <Icon size={32} className="text-kumo-inactive" />;
 
 /** Links underlined faintly, darker on hover. */
 export const underline = "underline decoration-kumo-line underline-offset-2 hover:decoration-current";
