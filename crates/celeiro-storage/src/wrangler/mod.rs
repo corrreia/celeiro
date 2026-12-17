@@ -51,6 +51,7 @@ use serde_json::Value;
 
 use crate::ModuleKind;
 use crate::workers::{
+    AnalyticsEngineBinding, ContainerConfig, HyperdriveBinding, MtlsBinding,
     D1Binding, DurableObjectBinding, DurableObjectClass, KvNamespaceBinding, QueueBinding,
     QueueConsumer, R2BucketBinding, RateLimitBinding, ServiceBinding, WorkerLoaderBinding,
     WorkerManifest, WorkflowBinding,
@@ -91,6 +92,19 @@ pub struct Wrangler {
     #[serde(default)]
     worker_loaders: Vec<WorkerLoader>,
     version_metadata: Option<VersionMetadata>,
+    #[serde(default)]
+    tail_consumers: Vec<TailConsumer>,
+    #[serde(default)]
+    streaming_tail_consumers: Vec<TailConsumer>,
+    #[serde(default)]
+    hyperdrive: Vec<Hyperdrive>,
+    #[serde(default)]
+    mtls_certificates: Vec<MtlsCertificate>,
+    #[serde(default)]
+    analytics_engine_datasets: Vec<AnalyticsEngineDataset>,
+    browser: Option<Browser>,
+    #[serde(default)]
+    containers: Vec<Container>,
     #[serde(default)]
     kv_namespaces: Vec<KvNamespace>,
     #[serde(default)]
@@ -340,6 +354,58 @@ struct WorkerLoader {
 #[serde(deny_unknown_fields)]
 struct VersionMetadata {
     binding: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TailConsumer {
+    service: String,
+    #[serde(rename = "environment")]
+    _environment: Option<IgnoredAny>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Hyperdrive {
+    binding: String,
+    id: String,
+    /// For `wrangler dev`; celeiro connects to the config's origin.
+    #[serde(rename = "localConnectionString")]
+    _local_connection_string: Option<IgnoredAny>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MtlsCertificate {
+    binding: String,
+    certificate_id: String,
+    #[serde(rename = "remote")]
+    _remote: Option<IgnoredAny>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnalyticsEngineDataset {
+    binding: String,
+    dataset: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Browser {
+    binding: String,
+    #[serde(rename = "remote")]
+    _remote: Option<IgnoredAny>,
+}
+
+/// A container: celeiro reads its class and image. Cloudflare's placement
+/// and rollout settings (`instance_type`, `rollout_*`, `constraints`, ...)
+/// mean nothing on a node's Docker and are ignored.
+#[derive(Debug, Deserialize)]
+struct Container {
+    class_name: String,
+    image: String,
+    max_instances: Option<u32>,
 }
 
 /// An `exports` entry: a Durable Object class's state.
@@ -631,13 +697,39 @@ mod tests {
     }
 
     #[test]
+    fn tails_hyperdrive_mtls_analytics_browser_containers() {
+        let mut m = manifest("app");
+        Wrangler::parse(
+            r#"{ "compatibility_date": "2026-12-01",
+                 "tail_consumers": [{ "service": "logs" }], "streaming_tail_consumers": [{ "service": "live" }],
+                 "hyperdrive": [{ "binding": "DB", "id": "shop", "localConnectionString": "postgres://x" }],
+                 "mtls_certificates": [{ "binding": "CERT", "certificate_id": "partner" }],
+                 "analytics_engine_datasets": [{ "binding": "AE" }, { "binding": "HITS", "dataset": "hits" }],
+                 "browser": { "binding": "BROWSER" },
+                 "containers": [{ "class_name": "Box", "image": "ghcr.io/acme/box:1", "max_instances": 3, "instance_type": "basic" }],
+                 "exports": { "Box": { "type": "durable-object", "storage": "sqlite" } } }"#,
+        )
+        .unwrap()
+        .apply(&mut m)
+        .unwrap();
+        assert_eq!((m.tail_consumers.clone(), m.streaming_tail_consumers.clone()), (vec!["logs".to_string()], vec!["live".to_string()]));
+        assert_eq!((m.hyperdrive[0].binding.as_str(), m.hyperdrive[0].id.as_str()), ("DB", "shop"));
+        assert_eq!(m.mtls_certificates[0].certificate, "partner");
+        assert_eq!((m.analytics_engine_datasets[0].dataset.as_str(), m.analytics_engine_datasets[1].dataset.as_str()), ("AE", "hits"));
+        assert_eq!(m.browser.as_deref(), Some("BROWSER"));
+        assert_eq!((m.containers[0].class.as_str(), m.containers[0].image.as_str(), m.containers[0].max_instances), ("Box", "ghcr.io/acme/box:1", Some(3)));
+        let dockerfile = Wrangler::parse(r#"{"containers": [{ "class_name": "Box", "image": "./Dockerfile" }]}"#).unwrap().apply(&mut manifest("app"));
+        assert!(dockerfile.unwrap_err().to_string().contains("does not build them"));
+    }
+
+    #[test]
     fn refuses_what_it_cannot_do() {
         let apply = |s: &str| Wrangler::parse(s).and_then(|w| w.apply(&mut manifest("app")));
         assert!(apply(r#"{"compatibility_date": "2026-12-01", "nope": 1}"#).is_err(), "unknown field");
         assert!(apply(r#"{"compatibility_date": "2026-12-01", "secrets_store_secrets": [{"binding": "K"}]}"#).is_err());
         assert!(apply(r#"{"compatibility_date": "2026-12-01", "ai": {"binding": "AI"}}"#).is_err(), "a binding workerd lacks");
-        let both = Wrangler::parse(r#"{"vectorize": [{"binding": "V"}], "browser": {"binding": "B"}}"#).unwrap_err();
-        assert!(both.to_string().starts_with("browser, vectorize are not supported"), "{both}");
+        let both = Wrangler::parse(r#"{"vectorize": [{"binding": "V"}], "send_email": [{"name": "E"}]}"#).unwrap_err();
+        assert!(both.to_string().starts_with("send_email, vectorize are not supported"), "{both}");
         assert!(apply(r#"{"compatibility_date": "2026-12-01", "services": [{"binding": "B"}]}"#).is_err(), "no service");
         assert!(apply(
             r#"{"compatibility_date": "2026-12-01", "workflows": [{"binding": "F", "name": "f", "class_name": "F", "script_name": "other"}]}"#

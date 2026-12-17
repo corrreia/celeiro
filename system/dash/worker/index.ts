@@ -2,6 +2,7 @@
 // Everything else is the app in dist/, served by workerd's assets service.
 
 import { isRange, sample, series, top } from "./history";
+import type { HyperdriveOrigin } from "../shared/types";
 import type { Env } from "./sys";
 
 const json = (v: unknown, status = 200) => Response.json(v, { status, headers: { "cache-control": "no-store" } });
@@ -87,6 +88,44 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
   if (head === "settings" && !name) {
     if (method === "GET") return json(await sys.settings.get());
     if (method === "PUT") return json(await sys.settings.put(await body(req)));
+  }
+  if (head === "hyperdrive" && !sub) {
+    if (method === "GET" && !name) return json(await sys.hyperdrive.list());
+    if (method === "GET" && name) {
+      const c = await sys.hyperdrive.get(name);
+      return c ? json(c) : json({ error: "no such Hyperdrive config" }, 404);
+    }
+    if (method === "PUT" && name) {
+      const spec = await body<{ connection_string?: unknown; origin?: unknown; password?: unknown }>(req);
+      if (typeof spec.connection_string === "string") return json(await sys.hyperdrive.put(name, { connection_string: spec.connection_string }));
+      if (!spec.origin || typeof spec.origin !== "object") throw new HttpError(400, "give connection_string, or origin (and password)");
+      if (spec.password !== undefined && typeof spec.password !== "string") throw new HttpError(400, "password must be a string");
+      return json(await sys.hyperdrive.put(name, { origin: spec.origin as HyperdriveOrigin, ...(spec.password !== undefined && { password: spec.password as string }) }));
+    }
+    if (method === "DELETE" && name) return json(await sys.hyperdrive.delete(name));
+  }
+  if (head === "mtls" && !sub) {
+    if (method === "GET" && !name) return json(await sys.mtls.list());
+    if (method === "PUT" && name) {
+      const { certificate, private_key } = await body<{ certificate?: unknown; private_key?: unknown }>(req);
+      if (typeof certificate !== "string" || typeof private_key !== "string") throw new HttpError(400, "certificate and private_key (PEM) are required");
+      return json(await sys.mtls.put(name, { certificate, private_key }));
+    }
+    if (method === "DELETE" && name) return json(await sys.mtls.delete(name));
+  }
+  if (head === "analytics" && !sub) {
+    if (method === "GET" && name === "datasets") return json(await sys.analytics.datasets());
+    if (method === "POST" && name === "query") {
+      const { sql } = await body<{ sql?: unknown }>(req);
+      if (typeof sql !== "string" || !sql.trim()) throw new HttpError(400, "sql is required");
+      try {
+        return json(await sys.analytics.query(sql));
+      } catch (e) {
+        // A bad query: SQLite's error, from the dataset's Durable Object.
+        const err = e as { status?: number; message?: string };
+        throw new HttpError(err.status ?? 400, err.message ?? String(e));
+      }
+    }
   }
   if (method === "DELETE" && head === "nodes" && name && !sub) return json(await sys.nodes.forget(name));
   return json({ error: "not found" }, 404);

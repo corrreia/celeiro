@@ -72,6 +72,9 @@ the tests of `ids.rs` and `inventory.rs` cover the bucket layout.
 | `crates/celeiro-runtime/src/config/worker.rs` (`cache_service`) | A `cache` service per Worker, named by its `cacheApiOutbound`, as workerd's wrangler reader gives one (`cache_service` in `server/cli/wrangler.rs`); in a cluster the instances share it, each emptying its share as it starts (`CacheDirectory` in `workerd.capnp`) | Same as `config/` |
 | `crates/celeiro-runtime/src/lib.rs` (`check`) | workerd reports each error in a service's config or startup as `service <name>: ...`, at level `error` under `structuredLogging`, before it refuses to serve; a bucket service takes `localDisk` outside a cluster | workerd serves a config despite one Worker's errors, marking that Worker broken, as it does for cluster deployments (`server/config.rs`, `Reporter`) |
 | `crates/celeiro-sys/src/telemetry.rs` | Span names and attributes (`kv_*`, `cloudflare.outcome`, ...) | workerd exports metrics, not only spans |
+| `crates/celeiro-runtime/src/config/analytics.js` | The JSON workerd posts for `writeDataPoint()` (`AnalyticsEngineEvent` in `api/analytics-engine.capnp`: Data fields as bytes, `timestamp` in ns) to the service named after the dataset, needing `--experimental` | workerd keeps datasets itself |
+| `crates/celeiro-runtime/src/config/browser.js` | The Browser Run binding's protocol, as `@cloudflare/puppeteer` speaks it (`/v1/devtools/browser`, `/v1/sessions`, `/v1/limits`), and Kitesurf's CDP endpoint (`/devtools/browser`) | workerd or Kitesurf implements the binding |
+| `crates/celeiro-runtime/src/config/worker.rs` (containers, Hyperdrive) | `containerEngine.localDocker` and `DurableObjectNamespace.container`, which workerd documents for development; a Hyperdrive password embedded from a file (mode 0600 in the generation's directory), as workerd takes it only in the config | workerd's container engine targets production, or takes Hyperdrive passwords from its environment |
 | `crates/celeiro-sys/src/otlp.rs` | `tracing.otlp` with `exportLogs`: workerd's OTLP/JSON exports, forwarded with celeiro's resource attributes; workerd takes one collector | workerd sends to several collectors, or adds resource attributes from config |
 
 ## What to delete when upstream ships
@@ -93,6 +96,9 @@ Works:
   `exports`, `version_metadata`;
 - R2, KV, Durable Objects, D1, Queues, Cron, Workflows, rate limits, service
   bindings, Worker Loaders, static assets, WebSockets through the router;
+- Tail Workers, Hyperdrive, mTLS certificates, Analytics Engine (queried
+  with SQL through SYS), Browser Run on Kitesurf, and Containers on each
+  node's Docker;
 - secrets per worker, sealed at rest under a KMS key (local, AWS KMS, Cloud
   KMS or Key Vault; the cloud ones tested only against local stand-ins of
   their APIs);
@@ -111,7 +117,7 @@ Works:
   fresh node down: `celeiro list`, the dashboard and the heartbeat name it.
 
 Refused: `secrets_store_secrets` (one value per name across every owner),
-unless empty; bindings workerd has no implementation of (`ai`, `browser`,
+unless empty; bindings workerd has no implementation of (`ai`,
 `vectorize`, ...). Ignored: environments (`env`), as by `wrangler deploy`
 without `--env`.
 

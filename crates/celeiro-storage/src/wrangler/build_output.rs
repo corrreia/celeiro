@@ -174,10 +174,26 @@ fn translate(c: &Value, has_assets: bool, main: Option<&str>) -> Result<(Value, 
             notes.push(format!("ignoring `{key}`: it only applies to deploys to Cloudflare"));
         }
     }
-    for key in ["tailConsumers", "experimental", "unsafe"] {
-        if c.get(key).is_some_and(|v| !is_empty(v)) {
-            refused.push(format!("`{key}`"));
+    let tails = |v: &Value| -> Vec<Value> {
+        v.as_array().into_iter().flatten().map(|t| json!({ "service": t["worker"] })).collect()
+    };
+    let tail_consumers = tails(&c["tailConsumers"]);
+    if !tail_consumers.is_empty() {
+        w.insert("tail_consumers".into(), tail_consumers.into());
+    }
+    let streaming = tails(&c["experimental"]["streamingTailConsumers"]);
+    if !streaming.is_empty() {
+        w.insert("streaming_tail_consumers".into(), streaming.into());
+    }
+    if let Some(e) = c["experimental"].as_object() {
+        for (k, v) in e {
+            if k != "streamingTailConsumers" && !is_empty(v) {
+                refused.push(format!("`experimental.{k}`"));
+            }
         }
+    }
+    if c.get("unsafe").is_some_and(|v| !is_empty(v)) {
+        refused.push("`unsafe`".into());
     }
 
     let mut routes = Vec::new();
@@ -241,6 +257,7 @@ fn translate(c: &Value, has_assets: bool, main: Option<&str>) -> Result<(Value, 
     let (mut kv, mut r2, mut d1, mut producers) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let (mut dos, mut services, mut workflows, mut ratelimits) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let (mut loaders, mut store_secrets) = (Vec::new(), Vec::new());
+    let (mut hyperdrive, mut mtls, mut datasets) = (Vec::new(), Vec::new(), Vec::new());
     let mut assets_binding = None;
     let mut bound_workflows = Vec::new();
     for (b, v) in c["env"].as_object().into_iter().flatten() {
@@ -292,6 +309,12 @@ fn translate(c: &Value, has_assets: bool, main: Option<&str>) -> Result<(Value, 
                 w.insert("version_metadata".into(), json!({ "binding": b }));
             }
             "worker-loader" => loaders.push(json!({ "binding": b })),
+            "hyperdrive" => hyperdrive.push(json!({ "binding": b, "id": v["id"] })),
+            "mtls-certificate" => mtls.push(json!({ "binding": b, "certificate_id": v["id"] })),
+            "analytics-engine-dataset" => datasets.push(json!({ "binding": b, "dataset": v.get("name") })),
+            "browser" => {
+                w.insert("browser".into(), json!({ "binding": b }));
+            }
             "assets" => assets_binding = Some(b.clone()),
             "secrets-store-secret" => store_secrets.push(v.clone()),
             other => refused.push(format!("{b} ({other})")),
@@ -342,6 +365,9 @@ fn translate(c: &Value, has_assets: bool, main: Option<&str>) -> Result<(Value, 
         ("ratelimits", ratelimits),
         ("worker_loaders", loaders),
         ("secrets_store_secrets", store_secrets),
+        ("hyperdrive", hyperdrive),
+        ("mtls_certificates", mtls),
+        ("analytics_engine_datasets", datasets),
     ];
     for (key, list) in lists {
         if !list.is_empty() {

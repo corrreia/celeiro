@@ -217,3 +217,82 @@ impl QueueConsumer {
         Ok(())
     }
 }
+
+/// `env.<binding>` connects to the Postgres or MySQL database of the
+/// Hyperdrive config `id` (`celeiro hyperdrive create`), through workerd's
+/// Hyperdrive binding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HyperdriveBinding {
+    pub binding: String,
+    pub id: String,
+}
+
+impl HyperdriveBinding {
+    pub fn validate(&self) -> Result<()> {
+        validate_binding_name(&self.binding)?;
+        validate_store_name("Hyperdrive config", &self.id)
+    }
+}
+
+/// `env.<binding>.fetch()` presents the client certificate `certificate`
+/// (`celeiro mtls-certificate upload`) to the servers it calls.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MtlsBinding {
+    pub binding: String,
+    pub certificate: String,
+}
+
+impl MtlsBinding {
+    pub fn validate(&self) -> Result<()> {
+        validate_binding_name(&self.binding)?;
+        validate_store_name("mTLS certificate", &self.certificate)
+    }
+}
+
+/// `env.<binding>.writeDataPoint()` writes to the Analytics Engine dataset
+/// `dataset`, shared by name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnalyticsEngineBinding {
+    pub binding: String,
+    pub dataset: String,
+}
+
+impl AnalyticsEngineBinding {
+    pub fn validate(&self) -> Result<()> {
+        validate_binding_name(&self.binding)?;
+        validate_store_name("Analytics Engine dataset", &self.dataset)
+    }
+}
+
+/// A container attached to each object of Durable Object class `class`
+/// (`ctx.container`), started from `image` by Docker on the node that leads
+/// the object.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContainerConfig {
+    pub class: String,
+    /// An image reference Docker can pull, e.g. `ghcr.io/acme/app:1.2`.
+    pub image: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_instances: Option<u32>,
+}
+
+impl ContainerConfig {
+    pub fn validate(&self) -> Result<()> {
+        validate_class_name(&self.class)?;
+        validate_image(&self.image)
+    }
+}
+
+/// An image reference as Docker takes it: `[registry/]name[:tag][@digest]`.
+pub fn validate_image(image: &str) -> Result<()> {
+    let ok = !image.is_empty()
+        && image.len() <= 255
+        && !image.starts_with(['-', '.', '/', ':', '@'])
+        && image
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-/:@".contains(&b) || b.is_ascii_uppercase());
+    if !ok {
+        bail!("invalid container image {image:?}: an image reference such as registry.example.com/app:1.0");
+    }
+    Ok(())
+}

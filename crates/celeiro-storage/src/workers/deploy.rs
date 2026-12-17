@@ -201,6 +201,21 @@ impl Store {
                 bail!("service binding {}: worker {} is not deployed", b.binding, b.service);
             }
         }
+        for t in manifest.tail_consumers.iter().chain(&manifest.streaming_tail_consumers) {
+            if self.get_worker(t).await?.is_none() {
+                bail!("tail consumer {t} is not deployed");
+            }
+        }
+        for b in &manifest.hyperdrive {
+            if self.get_hyperdrive(&b.id).await?.is_none() {
+                bail!("hyperdrive binding {}: no Hyperdrive config {} (celeiro hyperdrive create)", b.binding, b.id);
+            }
+        }
+        for b in &manifest.mtls_certificates {
+            if self.get_mtls(&b.certificate).await?.is_none() {
+                bail!("mtls binding {}: no mTLS certificate {} (celeiro mtls-certificate upload)", b.binding, b.certificate);
+            }
+        }
         Ok(())
     }
 

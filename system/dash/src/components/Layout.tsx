@@ -9,6 +9,9 @@ import { Outlet, useLocation, useNavigate } from "@tanstack/react-router";
 import {
   ArchiveIcon,
   BookOpenIcon,
+  BrowserIcon,
+  CertificateIcon,
+  ChartBarIcon,
   CodeIcon,
   CpuIcon,
   CubeIcon,
@@ -19,9 +22,11 @@ import {
   HardDrivesIcon,
   HouseIcon,
   KeyIcon,
+  LightningIcon,
   ListNumbersIcon,
   MagnifyingGlassIcon,
   MoonIcon,
+  ShippingContainerIcon,
   StackIcon,
   SunIcon,
 } from "@phosphor-icons/react";
@@ -45,9 +50,11 @@ const NAV: Section[] = [
         icon: CpuIcon,
         items: [
           { to: "/workers", label: "Workers", icon: CodeIcon },
+          { to: "/containers", label: "Containers", icon: ShippingContainerIcon },
           { to: "/durable-objects", label: "Durable Objects", icon: CubeIcon },
           { to: "/queues", label: "Queues", icon: ListNumbersIcon },
           { to: "/workflows", label: "Workflows", icon: FlowArrowIcon },
+          { to: "/browser-run", label: "Browser Run", icon: BrowserIcon },
         ],
       },
       {
@@ -55,8 +62,10 @@ const NAV: Section[] = [
         icon: DatabaseIcon,
         items: [
           { to: "/r2", label: "R2 Object Storage", icon: ArchiveIcon },
+          { to: "/hyperdrive", label: "Postgres & MySQL (Hyperdrive)", icon: LightningIcon },
           { to: "/kv", label: "Workers KV", icon: KeyIcon },
           { to: "/d1", label: "D1 SQL Database", icon: DatabaseIcon },
+          { to: "/analytics-engine", label: "Analytics Engine", icon: ChartBarIcon },
         ],
       },
     ],
@@ -66,6 +75,7 @@ const NAV: Section[] = [
     entries: [
       { to: "/nodes", label: "Nodes", icon: HardDrivesIcon },
       { to: "/storage", label: "Bucket usage", icon: HardDriveIcon },
+      { to: "/mtls", label: "mTLS certificates", icon: CertificateIcon },
       { to: "/settings", label: "Settings", icon: GearIcon },
     ],
   },
@@ -146,15 +156,24 @@ function Nav({ onSearch }: { onSearch: () => void }) {
   );
 }
 
+/** The list pages whose detail pages get breadcrumbs. */
+const CRUMBS: Record<string, { label: string; icon: Icon }> = {
+  workers: { label: "Workers", icon: CodeIcon },
+  hyperdrive: { label: "Hyperdrive", icon: LightningIcon },
+  "analytics-engine": { label: "Analytics Engine", icon: ChartBarIcon },
+};
+
 /** Breadcrumbs on detail pages only; list pages leave the bar empty, as Cloudflare does. */
 function Crumbs() {
   const path = useLocation({ select: (l) => l.pathname });
   const parts = path.split("/").filter(Boolean);
-  if (parts[0] !== "workers" || !parts[1]) return null;
+  const c = CRUMBS[parts[0]];
+  if (!c || !parts[1]) return null;
+  const I = c.icon;
   return (
     <Breadcrumbs>
-      <Breadcrumbs.Link href="/workers" icon={<CodeIcon />}>
-        Workers
+      <Breadcrumbs.Link href={`/${parts[0]}`} icon={<I />}>
+        {c.label}
       </Breadcrumbs.Link>
       <Breadcrumbs.Separator />
       <Breadcrumbs.Current>{decodeURIComponent(parts[1])}</Breadcrumbs.Current>

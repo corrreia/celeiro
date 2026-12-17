@@ -17,7 +17,7 @@ lists every variable). The unit (`deploy/celeiro.service`) runs as user `celeiro
 listens on `:8080` and `:8081`, and is restarted by systemd (workerd dies
 with it).
 
-Each node also has an ops port, `:8081`, for load balancers and Prometheus:
+Each node also has an ops port, `:8081`, for load balancers and uptime monitors:
 
 - `GET /readyz`: 200 while this node should get requests, 503 while it
   starts, while no workerd answers (crashed, lost its lease) and while it
@@ -40,7 +40,7 @@ Network and disk:
 
 | | |
 |---|---|
-| Inbound | `:8080` from the load balancer; `:8081` from the load balancer and Prometheus; TCP 7400 and 7401 from the other nodes |
+| Inbound | `:8080` from the load balancer; `:8081` from the load balancer (and an uptime monitor, if any); TCP 7400 and 7401 from the other nodes |
 | Outbound | the store; the internet for Workers' `fetch()` (private addresses only with `CELEIRO_OUTBOUND_ALLOW`) |
 | Cluster network | IPv6 ULA, apart from any network Workers may reach ([cluster.md](cluster.md#keep-the-cluster-on-ipv6-workers-networks-on-ipv4)) |
 | Disk | fast and local; contents are disposable |
@@ -62,6 +62,8 @@ changed with `celeiro settings`, `env.SYS.settings` or the dashboard
 | `CELEIRO_OUTBOUND_ALLOW` | `public` | what Workers' `fetch()` and `connect()` reach: CIDRs, `public`, `private`, `local`, `network` (workerd's `allow`) |
 | `CELEIRO_OUTBOUND_DENY` | none | CIDRs carved out of the allowed ones |
 | `CELEIRO_OUTBOUND_CA` | none | PEM file of CAs trusted besides the browser ones |
+| `CELEIRO_DOCKER_SOCKET` | none | Docker's socket, for Durable Objects' containers; the node must share Docker's host network |
+| `CELEIRO_CONTAINER_EGRESS_IMAGE` | `cloudflare/proxy-everything:main` | the sidecar workerd puts beside each container |
 | `CELEIRO_KMS` | none | the KMS whose key seals workers' secrets ([below](#secrets)); without it they are `null` |
 | `CELEIRO_DRAIN_SECONDS` | `5` | seconds `/readyz` answers 503 before a stop |
 | `CELEIRO_TRUSTED_PROXIES` | none | load balancers whose `x-forwarded-for` gives `cf-connecting-ip` (addresses or CIDRs, comma-separated); otherwise it is the TCP peer's address |
@@ -89,7 +91,8 @@ Nodes never update themselves.
 
 Workers' secrets sit in the bucket sealed by the cluster's data key
 (`secrets/key.json`), which the KMS's master key seals in turn
-([bindings](bindings.md)). The first `celeiro secret put` creates the data
+([bindings](bindings.md)). Hyperdrive passwords and mTLS private keys are
+sealed the same way. The first `celeiro secret put` creates the data
 key. Nodes and whoever runs `celeiro secret put` set the same `CELEIRO_KMS`:
 
 | `CELEIRO_KMS` | Master key | Access needed |
@@ -102,3 +105,8 @@ key. Nodes and whoever runs `celeiro secret put` set the same `CELEIRO_KMS`:
 Losing the master key loses every secret. Changing `CELEIRO_KMS` once the data
 key exists is not supported yet: the data key stays sealed by the KMS that
 made it.
+
+Unlike Workers' secrets, which reach workerd through its environment, a
+Hyperdrive password and an mTLS key are written to the generation's
+directory (`secrets/`, mode 0600, readable by the node's user only), since
+workerd takes them only from its config. They go when the generation does.

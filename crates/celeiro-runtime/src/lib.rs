@@ -21,6 +21,7 @@
 //! heartbeat reports what is refused.
 
 mod config;
+mod docker;
 mod outbound;
 
 use std::future::Future;
@@ -42,7 +43,8 @@ use tokio::process::{Child, Command};
 
 pub use outbound::Outbound;
 pub use config::{
-    DO_STORAGE, LocalWorker, RenderOptions, SYS_MODULE_FILE, SYS_MODULE_SOURCE, render, secret_env,
+    DEFAULT_BROWSER_WORKER, DEFAULT_EGRESS_IMAGE, DO_STORAGE, Docker, LocalWorker, RenderOptions, Resources, SYS_MODULE_FILE, SYS_MODULE_SOURCE, render,
+    secret_env,
 };
 
 /// Max unix socket path length on Linux, minus the NUL.
@@ -61,6 +63,8 @@ pub struct RuntimeConfig {
     pub telemetry_socket: Option<PathBuf>,
     /// What workers reach with `fetch()`: workerd's `internet` service.
     pub outbound: Outbound,
+    /// The node's Docker, for Durable Objects' containers; None runs none.
+    pub docker: Option<Docker>,
 }
 
 /// How each generation joins workerd's cluster.
@@ -179,7 +183,15 @@ pub async fn run(
         stats
             .workers_deployed
             .store(workers.len() as u64, Ordering::Relaxed);
-        let fp = fingerprint(&workers);
+        let res = match load_resources(&store, &workers, &cfg).await {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!(error = %format!("{e:#}"), "reading the cluster's resources failed; keeping current generation");
+                continue;
+            }
+        };
+        let fp = fingerprint(&workers) + &res.1;
+        let res = res.0;
 
         // Nothing to serve: the router may open.
         if current.is_none() && workers.is_empty() {
@@ -231,7 +243,7 @@ pub async fn run(
             counter += 1;
             let dir = gen_root.join(counter.to_string());
             let keep = current.as_ref().map(|g| g.assets.clone()).unwrap_or_default();
-            match start_generation(&cfg, &store, &serve, &dir, port, &keep).await {
+            match start_generation(&cfg, &store, &serve, &dir, port, &keep, &res).await {
                 Ok((child, table)) => {
                     tracing::info!(
                         generation = counter,
@@ -353,14 +365,16 @@ async fn start_generation(
     dir: &Path,
     port: u16,
     keep_assets: &[(String, String)],
+    res: &Resources,
 ) -> Result<(Child, RouteTable), Failure> {
     let sock_dir = dir.join("s");
     tokio::fs::create_dir_all(&sock_dir).await.map_err(anyhow::Error::from)?;
 
     let secret_env = secret_environment(store, workers).await;
     let files = materialize(cfg, store, workers, dir, keep_assets).await?;
+    let res = &write_resources(cfg, store, workers, dir, &sock_dir, res).await?;
     let config_path = dir.join("config.capnp");
-    let sockets = write_config(cfg, workers, &files, &config_path, &sock_dir, false).await?;
+    let sockets = write_config(cfg, workers, &files, &config_path, &sock_dir, false, res).await?;
     // This instance's own copy of the Durable Objects it leads; the bucket's
     // copy is the real one, so every generation starts empty.
     let do_dir = dir.join("do");
@@ -368,7 +382,7 @@ async fn start_generation(
     let mut child = spawn_workerd(cfg, dir, port, &config_path, &do_dir, &secret_env)?;
     if let Err(error) = wait_ready(&mut child, cfg.cluster.probe_ip(), port, &sockets).await {
         let _ = child.kill().await;
-        let refused = match check(cfg, workers, &files, dir, &secret_env).await {
+        let refused = match check(cfg, workers, &files, dir, &secret_env, res).await {
             Ok(r) => r,
             Err(e) => {
                 tracing::warn!(error = %format!("{e:#}"), "could not learn which workers workerd refuses");
@@ -407,13 +421,15 @@ async fn check(
     files: &Files,
     dir: &Path,
     secret_env: &[(String, String)],
+    res: &Resources,
 ) -> Result<BTreeMap<String, String>> {
     let sock_dir = dir.join("c");
     let do_dir = dir.join("check-do");
     tokio::fs::create_dir_all(&sock_dir).await?;
     tokio::fs::create_dir_all(&do_dir).await?;
     let config_path = dir.join("check.capnp");
-    let sockets = write_config(cfg, workers, files, &config_path, &sock_dir, true).await?;
+    let res = Resources { analytics_socket: res.analytics_socket.as_ref().map(|_| sock_dir.join("ae.sock")), ..res.clone() };
+    let sockets = write_config(cfg, workers, files, &config_path, &sock_dir, true, &res).await?;
     let mut child = Command::new(&cfg.workerd_bin)
         .arg("serve")
         .arg("--experimental")
@@ -513,6 +529,117 @@ async fn secret_environment(store: &Store, workers: &[WorkerManifest]) -> Vec<(S
     secret_env
 }
 
+/// The cluster's resources the workers bind, without their secrets, and a
+/// stamp of them: a generation restarts when one changes.
+async fn load_resources(store: &Store, workers: &[WorkerManifest], cfg: &RuntimeConfig) -> Result<(Resources, String)> {
+    let mut res = Resources { docker: cfg.docker.clone(), browser_worker: config::DEFAULT_BROWSER_WORKER.into(), ..Default::default() };
+    let mut stamp = String::new();
+    let ids: BTreeSet<&str> = workers.iter().flat_map(|w| &w.hyperdrive).map(|b| b.id.as_str()).collect();
+    for id in ids {
+        if let Some(c) = store.get_hyperdrive(id).await? {
+            stamp += &format!("|hd:{id}:{}", c.modified_ms);
+            res.hyperdrive.insert(id.into(), c.origin);
+        }
+    }
+    let ids: BTreeSet<&str> = workers.iter().flat_map(|w| &w.mtls_certificates).map(|b| b.certificate.as_str()).collect();
+    for id in ids {
+        if let Some(c) = store.get_mtls(id).await? {
+            stamp += &format!("|mtls:{id}:{}", c.created_ms);
+            res.mtls.insert(id.into());
+        }
+    }
+    if workers.iter().any(|w| w.browser.is_some()) {
+        if let Some(b) = store.cluster_settings().await?.browser {
+            res.browser_worker = b.worker;
+        }
+        stamp += &format!("|browser:{}", res.browser_worker);
+    }
+    Ok((res, stamp))
+}
+
+/// Writes what the resources need beside the config: Hyperdrive passwords
+/// and mTLS keys (readable by the node's user only), celeiro's own Workers,
+/// and the containers' images, pulled. A resource whose secret cannot be
+/// read is left out, so its bindings are, rather than keep every worker down.
+async fn write_resources(
+    cfg: &RuntimeConfig,
+    store: &Store,
+    workers: &[WorkerManifest],
+    dir: &Path,
+    sock_dir: &Path,
+    res: &Resources,
+) -> Result<Resources> {
+    let mut res = res.clone();
+    let secrets = dir.join("secrets");
+    if !res.hyperdrive.is_empty() || !res.mtls.is_empty() {
+        tokio::fs::create_dir_all(&secrets).await?;
+        set_mode(&secrets, 0o700).await?;
+    }
+    let mut keep = BTreeMap::new();
+    for (id, origin) in std::mem::take(&mut res.hyperdrive) {
+        match store.hyperdrive_password(&id).await {
+            Ok(p) => {
+                write_private(&dir.join(config::hyperdrive_password_file(&id)), p.as_bytes()).await?;
+                keep.insert(id, origin);
+            }
+            Err(e) => tracing::error!(hyperdrive = %id, error = %format!("{e:#}"), "Hyperdrive password unreadable; leaving its bindings out"),
+        }
+    }
+    res.hyperdrive = keep;
+    let mut keep = BTreeSet::new();
+    for id in std::mem::take(&mut res.mtls) {
+        let read = async {
+            let c = store.get_mtls(&id).await?.context("deleted")?;
+            Ok::<_, anyhow::Error>((c.certificate_chain, store.mtls_private_key(&id).await?))
+        };
+        match read.await {
+            Ok((chain, key)) => {
+                write_private(&dir.join(config::mtls_chain_file(&id)), chain.as_bytes()).await?;
+                write_private(&dir.join(config::mtls_key_file(&id)), key.as_bytes()).await?;
+                keep.insert(id);
+            }
+            Err(e) => tracing::error!(certificate = %id, error = %format!("{e:#}"), "mTLS certificate unreadable; leaving its bindings out"),
+        }
+    }
+    res.mtls = keep;
+    if config::uses_analytics(&workers.iter().collect::<Vec<_>>()) {
+        tokio::fs::write(dir.join(config::ANALYTICS_MODULE_FILE), config::ANALYTICS_MODULE_SOURCE).await?;
+        tokio::fs::write(dir.join(config::ANALYTICS_SQL_FILE), config::ANALYTICS_SQL_SOURCE).await?;
+    }
+    if workers.iter().any(|w| !w.analytics_engine_datasets.is_empty()) {
+        res.analytics_socket = Some(sock_dir.join("ae.sock"));
+    }
+    if workers.iter().any(|w| w.browser.is_some()) {
+        tokio::fs::write(dir.join(config::BROWSER_MODULE_FILE), config::BROWSER_MODULE_SOURCE).await?;
+    }
+    if let Some(d) = &cfg.docker {
+        let socket = d.socket.strip_prefix("unix:").unwrap_or(&d.socket);
+        let mut images: BTreeSet<&str> = workers.iter().flat_map(|w| &w.containers).map(|c| c.image.as_str()).collect();
+        if !images.is_empty() {
+            images.insert(&d.egress_image);
+        }
+        for image in images {
+            if let Err(e) = docker::ensure_image(socket, image).await {
+                tracing::error!(%image, error = %format!("{e:#}"), "container image unavailable; its objects' containers will not start");
+            }
+        }
+    }
+    Ok(res)
+}
+
+async fn set_mode(path: &Path, mode: u32) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    tokio::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).await?;
+    Ok(())
+}
+
+async fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
+    std::io::Write::write_all(&mut f, bytes)?;
+    Ok(())
+}
+
 /// A generation's files on disk, by worker: its main module's path from the
 /// generation's directory, and its assets' directory.
 struct Files {
@@ -567,6 +694,7 @@ async fn write_config(
     config_path: &Path,
     sock_dir: &Path,
     check: bool,
+    res: &Resources,
 ) -> Result<Vec<PathBuf>> {
     // Each worker's Cache API entries, beside the config: workerd's current
     // directory. A generation starts with an empty cache, as workerd empties
@@ -603,6 +731,7 @@ async fn write_config(
         telemetry: cfg.telemetry_socket.as_deref(),
         outbound: Some(&cfg.outbound),
         check,
+        resources: Some(res),
     };
     tokio::fs::write(config_path, render(&locals, paths)?).await?;
     Ok(sockets)

@@ -37,6 +37,8 @@ export function ClusterSettings() {
     put.mutate(
       {
         otlp: { ...o, endpoint: o.endpoint.trim() },
+        // A put replaces every setting: keep the ones this page doesn't edit.
+        browser: settings.data?.browser,
         ...(headers !== null && { otlp_headers: Object.fromEntries(headers.filter((h) => h.name).map((h) => [h.name.toLowerCase(), h.value])) }),
       },
       { onSuccess: () => toast("Saved; every node picks it up within 15 seconds"), onError: (e) => toast(e.message, true) },
@@ -162,7 +164,7 @@ export function ClusterSettings() {
         busy={put.isPending}
         onConfirm={() =>
           put.mutate(
-            { otlp: undefined },
+            { otlp: undefined, browser: settings.data?.browser },
             { onSuccess: () => toast("Nodes stop exporting within 15 seconds"), onError: (e) => toast(e.message, true), onSettled: () => setTurningOff(false) },
           )
         }

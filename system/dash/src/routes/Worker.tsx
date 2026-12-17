@@ -12,7 +12,7 @@ import { bindings, triggers } from "../bindings";
 import { LatencyChart, Legend, RequestsChart, StatusChart, colors, latencySeries, statusSeries, useDark } from "../components/charts";
 import { Body } from "../components/Layout";
 import { ChartCard, KeyMetrics, Metric } from "../components/metrics";
-import { AppLink, Change, Confirm, DataTable, Dot, Kv, Loading, PanelGroup, RANGES, RangeMenu, Section, SettingRow, SettingsSection, Status, cn, useToast } from "../components/ui";
+import { AppLink, Change, Confirm, DataTable, Dot, EmptyRow, Kv, Loading, PanelGroup, RANGES, RangeMenu, Section, SettingRow, SettingsSection, Status, WorkerLinks, cn, underline, useToast } from "../components/ui";
 import { ago, compact, latency, percent, short, uuidTime } from "../format";
 import { Labels, WorkerIcon, hostUrl } from "./Workers";
 
@@ -567,21 +567,11 @@ const SECTIONS = [
   { id: "bindings", label: "Bindings" },
   { id: "runtime", label: "Runtime" },
   { id: "triggers", label: "Trigger events" },
+  { id: "observability", label: "Observability" },
   { id: "general", label: "General" },
   { id: "danger-zone", label: "Danger zone" },
 ];
 
-function EmptyRow({ cols, children }: { cols: number; children: ReactNode }) {
-  return (
-    <Table.Row>
-      <Table.Cell colSpan={cols} className="text-kumo-subtle">
-        {children}
-      </Table.Cell>
-    </Table.Row>
-  );
-}
-
-const underline = "underline decoration-kumo-line underline-offset-2 hover:decoration-current";
 
 export function WorkerSettings() {
   const name = useName();
@@ -714,6 +704,22 @@ export function WorkerSettings() {
           </SettingRow>
           <SettingRow label="Other modules">{w.modules?.length ? <span className="font-mono">{w.modules.map((m) => m.name).join(", ")}</span> : <span className="text-kumo-subtle">None</span>}</SettingRow>
           <SettingRow label="Durable Object classes">{w.classes?.length ? w.classes.map((c) => <Badge key={c.class} variant="secondary">{c.class}</Badge>) : <span className="text-kumo-subtle">None</span>}</SettingRow>
+          {!!w.containers?.length && (
+            <SettingRow label="Containers" description="Durable Object classes run as containers, from these images.">
+              <div className="grid justify-items-end gap-1">
+                {w.containers.map((c) => (
+                  <AppLink key={c.class} href="/containers" className={cn("inline-flex items-center gap-2", underline)}>
+                    <span className="font-mono">{c.class}</span>
+                    <span className="text-kumo-subtle">→</span>
+                    <span className="max-w-80 truncate font-mono" title={c.image}>
+                      {c.image}
+                    </span>
+                    {c.max_instances != null && <Badge variant="secondary">max {c.max_instances}</Badge>}
+                  </AppLink>
+                ))}
+              </div>
+            </SettingRow>
+          )}
         </SettingsSection>
 
         <SettingsSection id="triggers" title="Trigger events">
@@ -732,6 +738,15 @@ export function WorkerSettings() {
               </Badge>
             ))}
             {!consumers.length && <span className="text-kumo-subtle">None</span>}
+          </SettingRow>
+        </SettingsSection>
+
+        <SettingsSection id="observability" title="Observability">
+          <SettingRow label="Tail Workers" description="Their tail() handler gets this worker's events once each invocation ends. Set with tail_consumers in wrangler.jsonc.">
+            <WorkerLinks names={w.tail_consumers ?? []} none="None" />
+          </SettingRow>
+          <SettingRow label="Streaming Tail Workers" description="Their tailStream() handler gets the events as they happen. Set with streaming_tail_consumers in wrangler.jsonc.">
+            <WorkerLinks names={w.streaming_tail_consumers ?? []} none="None" />
           </SettingRow>
         </SettingsSection>
 

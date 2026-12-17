@@ -11,6 +11,7 @@ pub(super) fn define(
     names: &BTreeSet<&str>,
     classes: &BTreeMap<&str, Vec<(&str, &str)>>,
     workflow_owner: &BTreeMap<&str, &str>,
+    res: &Resources,
 ) -> Result<()> {
     let m = w.manifest;
     validate_compatibility_date(&m.compatibility_date)?;
@@ -86,13 +87,27 @@ pub(super) fn define(
         q(&front)
     )?;
     let wfs = owned(m, workflow_owner);
-    let bindings = bindings(m, names, &wfs)?;
+    let bindings = bindings(m, names, &wfs, res)?;
     let actors = actors(m, classes, !wfs.is_empty());
     let engine = engine(m, &wfs);
     let modules = modules(w);
+    let tails = tails(m, names);
+    let docker = match (&res.docker, m.containers.is_empty()) {
+        (Some(d), false) => format!(
+            "  containerEngine = (localDocker = (socketPath = {}, containerEgressInterceptorImage = {}, sessionId = {})),\n",
+            q(&d.socket),
+            q(&d.egress_image),
+            q(&d.session)
+        ),
+        (None, false) => {
+            tracing::warn!(worker = %m.name, "the worker has containers, but this node has no Docker (CELEIRO_DOCKER_SOCKET); its objects start none");
+            String::new()
+        }
+        _ => String::new(),
+    };
     write!(
         out.defs,
-        "\nconst w{i} :Workerd.Worker = (\n  modules = [ {} ],\n  compatibilityDate = {},\n  compatibilityFlags = [{}],\n{actors}{engine}  bindings = [{}],\n  cacheApiOutbound = {},\n);\n",
+        "\nconst w{i} :Workerd.Worker = (\n  modules = [ {} ],\n  compatibilityDate = {},\n  compatibilityFlags = [{}],\n{actors}{engine}{tails}{docker}  bindings = [{}],\n  cacheApiOutbound = {},\n);\n",
         modules.join(", "),
         q(&m.compatibility_date),
         flags.join(", "),
@@ -113,8 +128,29 @@ pub fn cache_dir(worker: &str) -> String {
     format!("cache/{worker}")
 }
 
+/// The workers that receive this one's tail events: `tails` (each
+/// invocation's, after it) and `streamingTails` (as they happen). One that
+/// is no longer deployed is left out.
+fn tails(m: &WorkerManifest, names: &BTreeSet<&str>) -> String {
+    let list = |field: &str, ts: &[String]| -> String {
+        let live: Vec<String> = ts
+            .iter()
+            .filter(|t| {
+                let ok = names.contains(t.as_str());
+                if !ok {
+                    tracing::warn!(worker = %m.name, tail = %t, "tail consumer is not deployed; leaving it out");
+                }
+                ok
+            })
+            .map(|t| q(t))
+            .collect();
+        if live.is_empty() { String::new() } else { format!("  {field} = [{}],\n", live.join(", ")) }
+    };
+    list("tails", &m.tail_consumers) + &list("streamingTails", &m.streaming_tail_consumers)
+}
+
 /// The worker's bindings, in the order workerd gets them.
-fn bindings(m: &WorkerManifest, names: &BTreeSet<&str>, wfs: &[&WorkflowBinding]) -> Result<Vec<String>> {
+fn bindings(m: &WorkerManifest, names: &BTreeSet<&str>, wfs: &[&WorkflowBinding], res: &Resources) -> Result<Vec<String>> {
     let mut bindings = Vec::new();
     for (k, v) in &m.vars {
         bindings.push(match v {
@@ -209,10 +245,39 @@ fn bindings(m: &WorkerManifest, names: &BTreeSet<&str>, wfs: &[&WorkflowBinding]
             q(&assets_service(&m.name))
         ));
     }
+    for b in &m.hyperdrive {
+        let Some(o) = res.hyperdrive.get(&b.id) else {
+            tracing::warn!(worker = %m.name, binding = %b.binding, id = %b.id, "Hyperdrive config not found; leaving the binding out");
+            continue;
+        };
+        bindings.push(format!(
+            "(name = {}, hyperdrive = (designator = {}, database = {}, user = {}, password = embed {}, scheme = {}))",
+            q(&b.binding),
+            q(&hyperdrive_service(&b.id)),
+            q(&o.database),
+            q(&o.user),
+            q(&hyperdrive_password_file(&b.id)),
+            q(&o.scheme)
+        ));
+    }
+    for b in &m.mtls_certificates {
+        if !res.mtls.contains(&b.certificate) {
+            tracing::warn!(worker = %m.name, binding = %b.binding, certificate = %b.certificate, "mTLS certificate not found; leaving the binding out");
+            continue;
+        }
+        bindings.push(format!("(name = {}, service = {})", q(&b.binding), q(&mtls_service(&b.certificate))));
+    }
+    for b in &m.analytics_engine_datasets {
+        bindings.push(format!("(name = {}, analyticsEngine = {})", q(&b.binding), q(&dataset_service(&b.dataset))));
+    }
+    if let Some(b) = &m.browser {
+        bindings.push(format!("(name = {}, service = {})", q(b), q(BROWSER)));
+    }
     if let Some(access) = m.sys {
         bindings.push(format!(
-            "(name = \"SYS\", wrapped = (moduleName = \"celeiro:sys\", innerBindings = [(name = \"api\", service = {})]))",
-            q(&sys_service(access))
+            "(name = \"SYS\", wrapped = (moduleName = \"celeiro:sys\", innerBindings = [(name = \"api\", service = {}), (name = \"analytics\", service = (name = {}, entrypoint = \"Query\"))]))",
+            q(&sys_service(access)),
+            q(ANALYTICS)
         ));
     }
     Ok(bindings)
@@ -226,8 +291,14 @@ fn actors(m: &WorkerManifest, classes: &BTreeMap<&str, Vec<(&str, &str)>>, runs_
             let ns: Vec<String> = cs
                 .iter()
                 .map(|(c, key)| {
+                    let container = m
+                        .containers
+                        .iter()
+                        .find(|x| x.class == *c)
+                        .map(|x| format!(", container = (imageName = {})", q(&x.image)))
+                        .unwrap_or_default();
                     format!(
-                        "(className = {}, uniqueKey = {}, enableSql = true)",
+                        "(className = {}, uniqueKey = {}, enableSql = true{container})",
                         q(c),
                         q(&class_unique_key(&m.name, key))
                     )

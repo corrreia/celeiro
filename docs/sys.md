@@ -19,6 +19,11 @@ await env.SYS.workers.secrets.list("demo")   // names only: no grant can read a 
 await env.SYS.nodes.list()                   // heartbeats + counters of every node
 await env.SYS.inventory()                    // bucket usage per database, namespace, bucket, class
 await env.SYS.settings.get()                 // the cluster's settings: { otlp: { endpoint, …, headers: [names] } }
+await env.SYS.hyperdrive.list()              // Hyperdrive configs, never their passwords
+await env.SYS.mtls.list()                    // mTLS certificates, never their keys
+await env.SYS.analytics.datasets()           // [{ name, count, first, last }]
+await env.SYS.analytics.query("SELECT blob1, count() AS n FROM hits GROUP BY blob1")
+                                             // Cloudflare's Analytics Engine SQL: { meta, data, rows }, or text for FORMAT JSONEachRow/TabSeparated
 // admin only:
 await env.SYS.workers.deploy("demo", {
   code, hosts: ["demo.example.com"],
@@ -28,6 +33,10 @@ await env.SYS.workers.secrets.put("demo", "API_KEY", "…")
 await env.SYS.workers.secrets.delete("demo", "API_KEY")
 await env.SYS.workers.vars.put("demo", "LIMIT", 5)      // a new version, the live one with LIMIT = 5
 await env.SYS.workers.vars.delete("demo", "LIMIT")      // a new version without it
+await env.SYS.hyperdrive.put("shop", { connection_string: "postgres://app:…@db.example.com:5432/shop" })
+await env.SYS.hyperdrive.delete("shop")                 // 409 while a worker binds it
+await env.SYS.mtls.put("partner", { certificate: pem, private_key: keyPem })
+await env.SYS.mtls.delete("partner")
 await env.SYS.settings.put({ otlp: { endpoint: "https://otel.example.com:4318" },
                              otlp_headers: { authorization: "Bearer …" } })  // sealed, never read back
 await env.SYS.workers.rollback("demo", version)

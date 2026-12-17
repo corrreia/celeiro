@@ -23,6 +23,16 @@ pub struct ClusterSettings {
     /// Where every node pushes OpenTelemetry; none when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub otlp: Option<OtlpSettings>,
+    /// The worker that runs headless browsers for `browser` bindings
+    /// (Kitesurf); `kitesurf` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser: Option<BrowserSettings>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserSettings {
+    pub worker: String,
 }
 
 /// An OTLP/HTTP collector, as `OTEL_EXPORTER_OTLP_ENDPOINT` names one:
@@ -90,6 +100,9 @@ impl Store {
     /// in `s.otlp.headers` are ignored for theirs.
     pub async fn put_cluster_settings(&self, mut s: ClusterSettings, headers: Option<BTreeMap<String, String>>) -> Result<ClusterSettings> {
         let current = self.cluster_settings().await?;
+        if let Some(b) = &s.browser {
+            crate::workers::validate_worker_name(&b.worker)?;
+        }
         if let Some(o) = &mut s.otlp {
             o.endpoint = o.endpoint.trim_end_matches('/').to_string();
             o.validate()?;

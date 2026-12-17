@@ -7,16 +7,18 @@ mod bucket;
 mod conformance;
 mod cloud;
 pub mod kms;
+mod resources;
 mod settings;
 pub mod workerd;
 mod workers;
 pub mod wrangler;
 
 pub use bucket::{Bucket, BucketArgs};
-pub use settings::{ClusterSettings, OtlpSettings, SETTINGS_KEY};
+pub use resources::{HyperdriveConfig, HyperdriveOrigin, MtlsCertificate};
+pub use settings::{BrowserSettings, ClusterSettings, OtlpSettings, SETTINGS_KEY};
 pub use conformance::{CheckResult, run_conformance};
 pub use workers::{
-    Assets, Conflict, D1Binding, DeployMode, DurableObjectBinding, DurableObjectClass, KvNamespaceBinding,
+    AnalyticsEngineBinding, Assets, Conflict, ContainerConfig, D1Binding, HyperdriveBinding, MtlsBinding, DeployMode, DurableObjectBinding, DurableObjectClass, KvNamespaceBinding,
     MAX_ASSET_BYTES, MAX_ASSET_FILES, MAX_MODULES, Module, ModuleKind, QueueBinding, ServiceBinding, Upload,
     WorkerLoaderBinding, validate_file_path, version_timestamp,
     QueueConsumer, R2BucketBinding, RateLimitBinding, SecretsRef, SysAccess, WorkerManifest, WorkerVersion,

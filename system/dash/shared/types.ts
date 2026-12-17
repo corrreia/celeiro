@@ -63,7 +63,62 @@ export interface OtlpSettings {
 }
 export interface ClusterSettings {
   otlp?: OtlpSettings;
+  /** The worker that runs headless browsers for `browser` bindings; "kitesurf" when unset. */
+  browser?: { worker: string };
 }
+
+/** The browser worker when the settings name none. */
+export const DEFAULT_BROWSER_WORKER = "kitesurf";
+
+export type HyperdriveScheme = "postgresql" | "mysql";
+
+export interface HyperdriveOrigin {
+  scheme: HyperdriveScheme;
+  host: string;
+  port: number;
+  database: string;
+  user: string;
+}
+
+/** A Hyperdrive config (SYS `hyperdrive`). Its password never comes back. */
+export interface HyperdriveConfig {
+  id: string;
+  origin: HyperdriveOrigin;
+  created_ms: number;
+  modified_ms: number;
+}
+
+/** What PUT /hyperdrive/:id takes: a connection string, or the origin and (for a new config) a password. */
+export type HyperdriveSpec = { connection_string: string } | { origin: HyperdriveOrigin; password?: string };
+
+/** An mTLS certificate (SYS `mtls`). Its private key never comes back. */
+export interface MtlsCertificate {
+  id: string;
+  certificate_chain: string;
+  subject: string;
+  issuer: string;
+  /** Unix seconds, or null if unknown. */
+  expires: number | null;
+  created_ms: number;
+}
+
+/** An Analytics Engine dataset: points kept, and the first and last ("YYYY-MM-DD HH:MM:SS"). */
+export interface Dataset {
+  name: string;
+  count: number;
+  first: string | null;
+  last: string | null;
+}
+
+/** Cloudflare's Analytics Engine SQL API output: FORMAT JSON, or the text of JSONEachRow and TabSeparated. */
+export type QueryResult =
+  | {
+      meta: { name: string; type: string }[];
+      data: Record<string, unknown>[];
+      rows: number;
+      statistics?: { elapsed: number; rows_read: number; bytes_read: number };
+    }
+  | string;
 
 export interface Binding {
   binding: string;
@@ -96,6 +151,16 @@ export interface Manifest {
   sys?: "read" | "admin";
   labels?: Record<string, string>;
   secrets?: { id: string; names: string[] };
+  /** Workers whose tail() handler gets this worker's events once each invocation ends. */
+  tail_consumers?: string[];
+  /** Workers whose tailStream() handler gets them as they happen. */
+  streaming_tail_consumers?: string[];
+  hyperdrive?: { binding: string; id: string }[];
+  mtls_certificates?: { binding: string; certificate: string }[];
+  analytics_engine_datasets?: { binding: string; dataset: string }[];
+  /** The binding name of the Browser Run binding. */
+  browser?: string;
+  containers?: { class: string; image: string; max_instances?: number }[];
 }
 
 export interface Version {

@@ -1,7 +1,7 @@
 // Talking to the dashboard Worker (worker/index.ts).
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { ClusterSettings, Inventory, Manifest, Range, Series, State, Top, Version } from "../shared/types";
+import type { ClusterSettings, Dataset, HyperdriveConfig, HyperdriveSpec, Inventory, Manifest, MtlsCertificate, QueryResult, Range, Series, State, Top, Version } from "../shared/types";
 
 export class ApiError extends Error {
   constructor(
@@ -96,3 +96,35 @@ export const useDeleteVar = (name: string) => useAction((key: string) => call("D
 export const useSettings = () => useQuery({ queryKey: ["settings"], queryFn: () => call<ClusterSettings>("GET", "/settings") });
 export const usePutSettings = () => useAction((s: ClusterSettings & { otlp_headers?: Record<string, string> }) => call<ClusterSettings>("PUT", "/settings", s));
 export const useForgetNode = () => useAction((node: string) => call("DELETE", `/nodes/${encodeURIComponent(node)}`));
+
+/** What this dashboard's SYS grant allows: writes need "admin". */
+export const useWhoami = () => useQuery({ queryKey: ["whoami"], queryFn: () => call<{ access: "read" | "admin" }>("GET", "/whoami"), staleTime: Infinity });
+export const useAdmin = () => useWhoami().data?.access === "admin";
+
+const h = (id: string) => `/hyperdrive/${encodeURIComponent(id)}`;
+export const useHyperdrives = () => useQuery({ queryKey: ["hyperdrive"], queryFn: () => call<HyperdriveConfig[]>("GET", "/hyperdrive") });
+export const useHyperdrive = (id: string) =>
+  useQuery({
+    queryKey: ["hyperdrive", id],
+    queryFn: () => call<HyperdriveConfig>("GET", h(id)),
+    retry: (n, e) => !(e instanceof ApiError && e.status === 404) && n < 3,
+  });
+export const usePutHyperdrive = () => useAction(({ id, spec }: { id: string; spec: HyperdriveSpec }) => call<HyperdriveConfig>("PUT", h(id), spec));
+export const useDeleteHyperdrive = () => useAction((id: string) => call("DELETE", h(id)));
+
+export const useMtls = () => useQuery({ queryKey: ["mtls"], queryFn: () => call<MtlsCertificate[]>("GET", "/mtls") });
+export const usePutMtls = () =>
+  useAction(({ id, certificate, private_key }: { id: string; certificate: string; private_key: string }) => call<MtlsCertificate>("PUT", `/mtls/${encodeURIComponent(id)}`, { certificate, private_key }));
+export const useDeleteMtls = () => useAction((id: string) => call("DELETE", `/mtls/${encodeURIComponent(id)}`));
+
+export const useDatasets = () => useQuery({ queryKey: ["analytics", "datasets"], queryFn: () => call<Dataset[]>("GET", "/analytics/datasets"), refetchInterval: 60_000 });
+/** SQL over a dataset: a mutation, so it runs when asked, not on every render. */
+export const useAnalyticsQuery = () => useMutation({ mutationFn: (sql: string) => call<QueryResult>("POST", "/analytics/query", { sql }) });
+
+/** Which workers bind each name, from the live manifests: name → [{ worker, binding }]. */
+export function useBoundBy(pick: (m: Manifest) => { binding: string; name: string }[]) {
+  const { data } = useClusterState();
+  const by = new Map<string, { worker: string; binding: string }[]>();
+  for (const m of data?.workers ?? []) for (const b of pick(m)) (by.get(b.name) ?? by.set(b.name, []).get(b.name)!).push({ worker: m.name, binding: b.binding });
+  return by;
+}

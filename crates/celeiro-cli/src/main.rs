@@ -31,7 +31,7 @@ struct Cli {
 enum Cmd {
     /// Run a node. All nodes are identical; start as many as you like
     /// against the same bucket.
-    Serve(ServeArgs),
+    Serve(Box<ServeArgs>),
     /// Upload a worker and make it live on every node. Its bindings, vars
     /// and compatibility settings come from its wrangler.jsonc, the file
     /// workerd and wrangler read; flags override it, as with `wrangler deploy`.
@@ -52,6 +52,18 @@ enum Cmd {
     Var {
         #[command(subcommand)]
         cmd: VarCmd,
+    },
+    /// Hyperdrive configs: Postgres and MySQL databases Workers bind by id
+    /// (`hyperdrive` in wrangler.jsonc), like `wrangler hyperdrive`.
+    Hyperdrive {
+        #[command(subcommand)]
+        cmd: HyperdriveCmd,
+    },
+    /// mTLS client certificates Workers bind by id (`mtls_certificates`),
+    /// like `wrangler mtls-certificate`.
+    MtlsCertificate {
+        #[command(subcommand)]
+        cmd: MtlsCmd,
     },
     /// The cluster's settings, kept in the bucket and read by every node.
     Settings {
@@ -121,6 +133,15 @@ struct ServeArgs {
     /// Objects) from workerd's traces, for the metrics pushed to the collector.
     #[arg(long, env = "CELEIRO_TELEMETRY", default_value_t = true, action = clap::ArgAction::Set)]
     telemetry: bool,
+    /// Docker's socket on this node (e.g. /var/run/docker.sock), on which
+    /// workerd starts the containers of Durable Objects; unset runs none.
+    /// workerd reaches containers on the ports Docker publishes on
+    /// 127.0.0.1, so the node must share Docker's host network.
+    #[arg(long, env = "CELEIRO_DOCKER_SOCKET")]
+    docker_socket: Option<PathBuf>,
+    /// The sidecar image workerd puts beside each container for its traffic.
+    #[arg(long, env = "CELEIRO_CONTAINER_EGRESS_IMAGE", default_value = celeiro_runtime::DEFAULT_EGRESS_IMAGE)]
+    container_egress_image: String,
     #[command(flatten)]
     cluster: ClusterArgs,
     #[command(flatten)]
@@ -257,6 +278,65 @@ enum VarCmd {
 }
 
 #[derive(Subcommand)]
+enum HyperdriveCmd {
+    /// Create a config, or replace one, from a connection string:
+    /// postgres://user:password@host:port/database (or mysql://). The
+    /// password is sealed with the KMS.
+    Create {
+        #[command(flatten)]
+        bucket: BucketArgs,
+        #[command(flatten)]
+        kms: KmsArgs,
+        /// The id Workers bind it by.
+        id: String,
+        #[arg(long)]
+        connection_string: String,
+    },
+    /// List the configs (never their passwords).
+    List {
+        #[command(flatten)]
+        bucket: BucketArgs,
+    },
+    /// Delete a config no worker binds.
+    Delete {
+        #[command(flatten)]
+        bucket: BucketArgs,
+        id: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum MtlsCmd {
+    /// Upload a client certificate and its private key, both PEM; the key is
+    /// sealed with the KMS.
+    Upload {
+        #[command(flatten)]
+        bucket: BucketArgs,
+        #[command(flatten)]
+        kms: KmsArgs,
+        /// The id Workers bind it by.
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        cert: PathBuf,
+        #[arg(long)]
+        key: PathBuf,
+    },
+    /// List the certificates.
+    List {
+        #[command(flatten)]
+        bucket: BucketArgs,
+    },
+    /// Delete a certificate no worker binds.
+    Delete {
+        #[command(flatten)]
+        bucket: BucketArgs,
+        #[arg(long)]
+        name: String,
+    },
+}
+
+#[derive(Subcommand)]
 enum SettingsCmd {
     /// Print the settings (OTLP header names, never their values).
     Show {
@@ -294,6 +374,14 @@ enum SettingsCmd {
         /// Remove the headers set before.
         #[arg(long, conflicts_with = "headers")]
         clear_headers: bool,
+    },
+    /// The worker that runs headless browsers for `browser` bindings
+    /// (Kitesurf); `kitesurf` unless set.
+    Browser {
+        #[command(flatten)]
+        bucket: BucketArgs,
+        /// The worker's name.
+        worker: String,
     },
 }
 
@@ -432,7 +520,7 @@ async fn main() -> Result<()> {
         .init();
 
     match Cli::parse().cmd {
-        Cmd::Serve(a) => serve(a).await,
+        Cmd::Serve(a) => serve(*a).await,
         Cmd::Deploy(a) => deploy(a).await,
         Cmd::Secret { cmd } => match cmd {
             SecretCmd::Put { bucket, kms, key, name } => {
@@ -479,7 +567,61 @@ async fn main() -> Result<()> {
             println!("{} var {key} of {name}: version {} is live", if set { "set" } else { "deleted" }, m.version);
             Ok(())
         }
+        Cmd::Hyperdrive { cmd } => match cmd {
+            HyperdriveCmd::Create { bucket, kms, id, connection_string } => {
+                let store = Store::connect(&bucket.resolve()?)?.with_kms(kms.resolve()?);
+                let (origin, password) = celeiro_storage::HyperdriveOrigin::parse(&connection_string)?;
+                let c = store.put_hyperdrive(&id, origin, Some(&password)).await?;
+                println!("Hyperdrive config {id}: {}://{}@{}/{}", c.origin.scheme, c.origin.user, c.origin.address(), c.origin.database);
+                Ok(())
+            }
+            HyperdriveCmd::List { bucket } => {
+                for c in Store::connect(&bucket.resolve()?)?.list_hyperdrive().await? {
+                    println!("{:<24} {}://{}@{}/{}", c.id, c.origin.scheme, c.origin.user, c.origin.address(), c.origin.database);
+                }
+                Ok(())
+            }
+            HyperdriveCmd::Delete { bucket, id } => {
+                if !Store::connect(&bucket.resolve()?)?.delete_hyperdrive(&id).await? {
+                    anyhow::bail!("no Hyperdrive config {id}");
+                }
+                println!("deleted Hyperdrive config {id}");
+                Ok(())
+            }
+        },
+        Cmd::MtlsCertificate { cmd } => match cmd {
+            MtlsCmd::Upload { bucket, kms, name, cert, key } => {
+                let store = Store::connect(&bucket.resolve()?)?.with_kms(kms.resolve()?);
+                let chain = std::fs::read_to_string(&cert).with_context(|| format!("reading {}", cert.display()))?;
+                let private = std::fs::read_to_string(&key).with_context(|| format!("reading {}", key.display()))?;
+                let c = store.put_mtls(&name, &chain, &private).await?;
+                println!("mTLS certificate {name}: {}, issued by {}", c.subject, c.issuer);
+                Ok(())
+            }
+            MtlsCmd::List { bucket } => {
+                for c in Store::connect(&bucket.resolve()?)?.list_mtls().await? {
+                    let expires = c.expires.and_then(|t| chrono::DateTime::from_timestamp(t, 0)).map(|t| t.format("%Y-%m-%d").to_string()).unwrap_or_default();
+                    println!("{:<24} {:<32} expires {expires}", c.id, c.subject);
+                }
+                Ok(())
+            }
+            MtlsCmd::Delete { bucket, name } => {
+                if !Store::connect(&bucket.resolve()?)?.delete_mtls(&name).await? {
+                    anyhow::bail!("no mTLS certificate {name}");
+                }
+                println!("deleted mTLS certificate {name}");
+                Ok(())
+            }
+        },
         Cmd::Settings { cmd } => match cmd {
+            SettingsCmd::Browser { bucket, worker } => {
+                let store = Store::connect(&bucket.resolve()?)?;
+                let mut s = store.cluster_settings().await?;
+                s.browser = Some(celeiro_storage::BrowserSettings { worker });
+                let s = store.put_cluster_settings(s, None).await?;
+                println!("{}", serde_json::to_string_pretty(&s)?);
+                Ok(())
+            }
             SettingsCmd::Show { bucket } => {
                 let s = Store::connect(&bucket.resolve()?)?.cluster_settings().await?;
                 println!("{}", serde_json::to_string_pretty(&s)?);
@@ -554,6 +696,8 @@ async fn serve(a: ServeArgs) -> Result<()> {
         node_name,
         heartbeat_interval,
         telemetry,
+        docker_socket,
+        container_egress_image,
         cluster,
         outbound,
         kms,
@@ -604,6 +748,11 @@ async fn serve(a: ServeArgs) -> Result<()> {
         sys_admin_socket: Some(sys_admin_socket.clone()),
         telemetry_socket: telemetry_socket.clone(),
         outbound,
+        docker: docker_socket.map(|p| celeiro_runtime::Docker {
+            socket: format!("unix:{}", p.display()),
+            session: format!("celeiro-{node_name}"),
+            egress_image: container_egress_image,
+        }),
     };
     // The runtime outlives the signal: it stops workerd gracefully,
     // handing Durable Objects to peers, and only then returns.
@@ -899,6 +1048,13 @@ fn binding_summary(w: &WorkerManifest) -> Vec<String> {
         }))
         .chain(w.worker_loaders.iter().map(|b| format!("{}→worker-loader", b.binding)))
         .chain(w.version_metadata.iter().map(|b| format!("{b}→version-metadata")))
+        .chain(w.hyperdrive.iter().map(|b| format!("{}→hyperdrive:{}", b.binding, b.id)))
+        .chain(w.mtls_certificates.iter().map(|b| format!("{}→mtls:{}", b.binding, b.certificate)))
+        .chain(w.analytics_engine_datasets.iter().map(|b| format!("{}→analytics:{}", b.binding, b.dataset)))
+        .chain(w.browser.iter().map(|b| format!("{b}→browser")))
+        .chain(w.containers.iter().map(|c| format!("{}→container:{}", c.class, c.image)))
+        .chain(w.tail_consumers.iter().map(|t| format!("tail→{t}")))
+        .chain(w.streaming_tail_consumers.iter().map(|t| format!("streaming-tail→{t}")))
         .chain(w.assets.iter().map(|a| {
             format!("assets:{} files", a.files)
                 + &a.binding.as_ref().map(|b| format!(" ({b})")).unwrap_or_default()

@@ -275,6 +275,40 @@ impl Wrangler {
             .map(|l| WorkerLoaderBinding { binding: l.binding.clone() })
             .collect();
         m.version_metadata = self.version_metadata.as_ref().map(|v| v.binding.clone());
+        m.tail_consumers = self.tail_consumers.iter().map(|t| t.service.clone()).collect();
+        m.streaming_tail_consumers = self.streaming_tail_consumers.iter().map(|t| t.service.clone()).collect();
+        m.hyperdrive = self
+            .hyperdrive
+            .iter()
+            .map(|h| HyperdriveBinding { binding: h.binding.clone(), id: h.id.clone() })
+            .collect();
+        m.mtls_certificates = self
+            .mtls_certificates
+            .iter()
+            .map(|c| MtlsBinding { binding: c.binding.clone(), certificate: c.certificate_id.clone() })
+            .collect();
+        m.analytics_engine_datasets = self
+            .analytics_engine_datasets
+            .iter()
+            .map(|d| AnalyticsEngineBinding {
+                binding: d.binding.clone(),
+                dataset: d.dataset.clone().unwrap_or_else(|| d.binding.clone()),
+            })
+            .collect();
+        m.browser = self.browser.as_ref().map(|b| b.binding.clone());
+        let mut containers = Vec::new();
+        for c in &self.containers {
+            if c.image.starts_with('.') || c.image.starts_with('/') || c.image.ends_with("Dockerfile") {
+                bail!(
+                    "container {}: image {:?} is a Dockerfile; celeiro pulls images, it does not build them. \
+                     Build and push it (docker build -t registry.example.com/app:1 . && docker push ...), then name the image",
+                    c.class_name,
+                    c.image
+                );
+            }
+            containers.push(ContainerConfig { class: c.class_name.clone(), image: c.image.clone(), max_instances: c.max_instances });
+        }
+        m.containers = containers;
         if let Some(d) = &self.compatibility_date {
             m.compatibility_date = d.clone();
         }

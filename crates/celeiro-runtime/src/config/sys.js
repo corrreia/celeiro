@@ -14,7 +14,7 @@ class SysError extends Error {
 class Sys {
   #api;
 
-  constructor(api) {
+  constructor(api, analytics) {
     this.#api = api;
     const call = this.#call.bind(this);
     const w = (name) => `/workers/${encodeURIComponent(name)}`;
@@ -61,6 +61,32 @@ class Sys {
       list: () => call("GET", "/nodes"),
       /** Forget a node's heartbeat (e.g. a decommissioned node). Admin. */
       forget: (node) => call("DELETE", `/nodes/${encodeURIComponent(node)}`),
+    });
+    this.hyperdrive = Object.freeze({
+      /** Hyperdrive configs: [{ id, origin: { scheme, host, port, database, user }, created_ms, modified_ms }]; passwords are never returned. */
+      list: () => call("GET", "/hyperdrive"),
+      get: (id) => call("GET", `/hyperdrive/${encodeURIComponent(id)}`, undefined, true),
+      /**
+       * Create or change a config: { connection_string } (postgres://user:password@host:port/db,
+       * or mysql://), or { origin, password? } where a missing password keeps the stored one. Admin.
+       */
+      put: (id, spec) => call("PUT", `/hyperdrive/${encodeURIComponent(id)}`, spec),
+      /** Delete a config no worker binds. Admin. */
+      delete: (id) => call("DELETE", `/hyperdrive/${encodeURIComponent(id)}`),
+    });
+    this.mtls = Object.freeze({
+      /** mTLS certificates: [{ id, certificate_chain, subject, issuer, expires, created_ms }]; keys are never returned. */
+      list: () => call("GET", "/mtls"),
+      /** Upload a certificate: { certificate, private_key }, both PEM. Admin. */
+      put: (id, spec) => call("PUT", `/mtls/${encodeURIComponent(id)}`, spec),
+      /** Delete a certificate no worker binds. Admin. */
+      delete: (id) => call("DELETE", `/mtls/${encodeURIComponent(id)}`),
+    });
+    this.analytics = Object.freeze({
+      /** Analytics Engine datasets: [{ name, count, first, last }]. */
+      datasets: () => analytics.datasets(),
+      /** SQL over one dataset, in SQLite's dialect: { meta, data, rows, rows_read }. */
+      query: (sql) => analytics.query(sql),
     });
     this.settings = Object.freeze({
       /** The cluster's settings, e.g. { otlp: { endpoint, traces, logs, metrics, metrics_interval_s, headers } }; header values are never returned. */
@@ -120,5 +146,5 @@ class Sys {
 }
 
 export default function (env) {
-  return new Sys(env.api);
+  return new Sys(env.api, env.analytics);
 }

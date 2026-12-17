@@ -50,8 +50,8 @@ Cloudflare runs the Worker, its CPU limit and its edge cache. So are
 environments (`env`): the top-level settings are deployed, as by `wrangler
 deploy` without `--env`. Any other field celeiro does not read is an error,
 unless it is empty: wrangler's normalized config lists every binding, most as
-`[]`. So a binding workerd has no implementation of (`ai`, `browser`,
-`vectorize`, `send_email`, `analytics_engine_datasets`, `images`, ...) is
+`[]`. So a binding workerd has no implementation of (`ai`,
+`vectorize`, `send_email`, `images`, ...) is
 refused at deploy rather than left to fail when the Worker uses it.
 `secrets.required` names the secrets the Worker needs: a deploy warns about
 those not set. Hosts come from `--host` and from `routes` entries that are
@@ -101,6 +101,59 @@ deploys refuse them.
   workerd keys them.
 - **`version_metadata`** is a JSON binding with the version's `id`, an empty
   `tag` and its `timestamp`.
+- **Tail Workers** (`tail_consumers`, `streaming_tail_consumers`, or
+  `tailConsumers` in a Build Output) name deployed workers, which get the
+  worker's events in their `tail()` handler, as workerd's `tails` and
+  `streamingTails` give them. A deploy fails if one is missing; one deleted
+  later is dropped with a warning.
+- **Hyperdrive** (`hyperdrive: [{ binding, id }]`) binds a config of the
+  cluster's, made with `celeiro hyperdrive create <id> --connection-string
+  postgres://user:password@host:5432/db` (or `mysql://`), SYS or the
+  dashboard. It is workerd's Hyperdrive binding: `connectionString`, `host`,
+  `connect()` and the rest, with the Worker's driver reaching the database
+  through a TCP service to it, as with `wrangler dev`. There is no pooling or
+  query cache in front of it. The database is reached from every node, not
+  through `CELEIRO_OUTBOUND_ALLOW`, since the operator named it.
+- **mTLS certificates** (`mtls_certificates: [{ binding, certificate_id }]`)
+  bind a client certificate uploaded with `celeiro mtls-certificate upload
+  --name <id> --cert chain.pem --key key.pem`: the binding's `fetch()`
+  presents it, through a network service with workerd's `tlsOptions.keypair`
+  and the same outbound rules as `fetch()`.
+- **Analytics Engine** (`analytics_engine_datasets: [{ binding, dataset }]`,
+  the dataset defaulting to the binding name) is workerd's
+  `writeDataPoint()`. workerd posts each point to a service named after its
+  dataset; celeiro's Worker `celeiro-analytics` keeps them in a SQLite Durable
+  Object per dataset (in the bucket, as any object), for 92 days. Query them
+  through SYS (`env.SYS.analytics.query(sql)`) or the dashboard in
+  Cloudflare's [Analytics Engine SQL](https://developers.cloudflare.com/analytics/analytics-engine/sql-reference/):
+  the same statements (`SELECT`, `SHOW TABLES`, `SHOW TIMEZONES`), functions
+  (`quantileExactWeighted`, `topK`, `argMax`, `toStartOfInterval`,
+  `formatDateTime` with timezones, ...), column names and types, and the
+  formats `JSON`, `JSONEachRow` and `TabSeparated`, so a query written for
+  Cloudflare runs unchanged. celeiro translates it to SQLite
+  (`config/analytics_sql.js`, tested with `node --test
+  crates/celeiro-runtime/src/config/`). The columns are `dataset`,
+  `timestamp`, `_sample_interval` (always 1: nothing is sampled), `index1`,
+  `blob1`..`blob20` and `double1`..`double20`. Differences: `lowerUTF8` and
+  `upperUTF8` change ASCII letters only, and `hex()` of a `double` is the hex
+  of its whole number, not of its IEEE bytes.
+- **Browser Run** (`browser: { binding }`) is answered by `celeiro-browser`,
+  which speaks the binding's protocol to `@cloudflare/puppeteer` and
+  `@cloudflare/playwright` (`puppeteer.launch(env.BROWSER)`) and hands each
+  session to the cluster's browser Worker, [Kitesurf](https://github.com/cloudflare/kitesurf)
+  deployed as `kitesurf` (`celeiro settings browser <worker>` names another).
+  Kitesurf is a Worker: deploy its image's `/opt/kitesurf` with a
+  `wrangler.jsonc` of its `config.capnp` (`worker_loaders`, `assets` as
+  `FONT_ASSETS`, its vars). Without it the binding answers 503.
+- **Containers** (`containers: [{ class_name, image, max_instances }]`) give
+  a Durable Object class `ctx.container`, run by workerd's Docker engine on
+  the node that leads the object. Nodes need `CELEIRO_DOCKER_SOCKET` and
+  share Docker's host network (workerd reaches containers on ports Docker
+  publishes on 127.0.0.1); each pulls the images, and the egress sidecar
+  (`CELEIRO_CONTAINER_EGRESS_IMAGE`), before its generation starts. `image`
+  is a registry reference: celeiro does not build Dockerfiles. workerd marks
+  its Docker engine as meant for development; `max_instances` is recorded,
+  not enforced.
 
 Vars are part of a version, as on Cloudflare: strings become text bindings,
 anything else JSON. Secrets belong to the worker, not a version:

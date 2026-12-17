@@ -26,7 +26,7 @@ use std::path::Path;
 use anyhow::Result;
 use bytes::Bytes;
 use celeiro_storage::wrangler::Wrangler;
-use celeiro_storage::{ClusterSettings, Conflict, DeployMode, Store, WorkerManifest, validate_worker_name};
+use celeiro_storage::{ClusterSettings, HyperdriveOrigin, Conflict, DeployMode, Store, WorkerManifest, validate_worker_name};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
 use hyper::header::{CONTENT_TYPE, HeaderValue};
@@ -173,6 +173,22 @@ struct VarValue {
     value: Value,
 }
 
+/// A Hyperdrive config to create or change.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HyperdriveSpec {
+    connection_string: Option<String>,
+    origin: Option<HyperdriveOrigin>,
+    password: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MtlsSpec {
+    certificate: String,
+    private_key: String,
+}
+
 fn default_module() -> String {
     "worker.js".into()
 }
@@ -312,6 +328,43 @@ async fn handle(req: Request<Incoming>, store: &Store, admin: bool) -> ApiResult
             let saved = store.put_cluster_settings(settings, headers).await?;
             tracing::info!("cluster settings changed via SYS");
             ok(saved)
+        }
+        (&Method::GET, ["hyperdrive"]) => ok(store.list_hyperdrive().await?),
+        (&Method::GET, ["hyperdrive", id]) => ok(store.get_hyperdrive(id).await?.ok_or_else(|| not_found("Hyperdrive config"))?),
+        (&Method::PUT, ["hyperdrive", id]) => {
+            let spec: HyperdriveSpec = body_json(req).await?;
+            let (origin, password) = match (spec.connection_string, spec.origin) {
+                (Some(c), None) => {
+                    let (o, p) = HyperdriveOrigin::parse(&c)?;
+                    (o, Some(p))
+                }
+                (None, Some(o)) => (o, spec.password),
+                _ => return Err(ApiError::new(StatusCode::BAD_REQUEST, "give connection_string, or origin (and password)")),
+            };
+            let c = store.put_hyperdrive(id, origin, password.as_deref()).await?;
+            tracing::info!(hyperdrive = %id, "Hyperdrive config set via SYS");
+            ok(c)
+        }
+        (&Method::DELETE, ["hyperdrive", id]) => {
+            if !store.delete_hyperdrive(id).await? {
+                return Err(not_found("Hyperdrive config"));
+            }
+            tracing::info!(hyperdrive = %id, "Hyperdrive config deleted via SYS");
+            ok(json!({ "deleted": id }))
+        }
+        (&Method::GET, ["mtls"]) => ok(store.list_mtls().await?),
+        (&Method::PUT, ["mtls", id]) => {
+            let MtlsSpec { certificate, private_key } = body_json(req).await?;
+            let c = store.put_mtls(id, &certificate, &private_key).await?;
+            tracing::info!(certificate = %id, "mTLS certificate uploaded via SYS");
+            ok(c)
+        }
+        (&Method::DELETE, ["mtls", id]) => {
+            if !store.delete_mtls(id).await? {
+                return Err(not_found("mTLS certificate"));
+            }
+            tracing::info!(certificate = %id, "mTLS certificate deleted via SYS");
+            ok(json!({ "deleted": id }))
         }
         (&Method::GET, ["nodes"]) => nodes(store).await,
         (&Method::GET, ["inventory"]) => ok(crate::inventory::get(store).await?),

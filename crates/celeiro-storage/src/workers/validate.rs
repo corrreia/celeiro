@@ -46,6 +46,12 @@ pub(super) fn validate_main(m: &WorkerManifest) -> Result<()> {
         ("services", !m.services.is_empty()),
         ("worker_loaders", !m.worker_loaders.is_empty()),
         ("version_metadata", m.version_metadata.is_some()),
+        ("tail_consumers", !m.tail_consumers.is_empty() || !m.streaming_tail_consumers.is_empty()),
+        ("hyperdrive", !m.hyperdrive.is_empty()),
+        ("mtls_certificates", !m.mtls_certificates.is_empty()),
+        ("analytics_engine_datasets", !m.analytics_engine_datasets.is_empty()),
+        ("browser", m.browser.is_some()),
+        ("containers", !m.containers.is_empty()),
         ("assets.binding", m.assets.as_ref().is_some_and(|a| a.binding.is_some())),
         ("sys", m.sys.is_some()),
     ];
@@ -113,6 +119,10 @@ pub(super) fn validate_bindings(m: &WorkerManifest) -> Result<()> {
         .chain(m.services.iter().map(|b| (&b.binding, b.validate())))
         .chain(m.worker_loaders.iter().map(|b| (&b.binding, validate_binding_name(&b.binding))))
         .chain(m.version_metadata.iter().map(|b| (b, validate_binding_name(b))))
+        .chain(m.hyperdrive.iter().map(|b| (&b.binding, b.validate())))
+        .chain(m.mtls_certificates.iter().map(|b| (&b.binding, b.validate())))
+        .chain(m.analytics_engine_datasets.iter().map(|b| (&b.binding, b.validate())))
+        .chain(m.browser.iter().map(|b| (b, validate_binding_name(b))))
         .chain(m.assets.iter().flat_map(|a| &a.binding).map(|b| (b, validate_binding_name(b))));
     for (name, valid) in names {
         valid?;
@@ -139,6 +149,26 @@ pub(super) fn validate_bindings(m: &WorkerManifest) -> Result<()> {
         c.validate()?;
         if !classes.insert(&c.class) || !keys.insert(&c.key) {
             bail!("class {} is declared twice, or shares its storage key", c.class);
+        }
+    }
+    let mut tails = std::collections::HashSet::new();
+    for t in m.tail_consumers.iter().chain(&m.streaming_tail_consumers) {
+        validate_worker_name(t)?;
+        if *t == m.name {
+            bail!("tail consumer {t}: a worker can't tail itself");
+        }
+        if !tails.insert(t) {
+            bail!("tail consumer {t} is named twice");
+        }
+    }
+    let mut contained = std::collections::HashSet::new();
+    for c in &m.containers {
+        c.validate()?;
+        if !m.classes.iter().any(|k| k.class == c.class) {
+            bail!("container for class {}: the worker exports no Durable Object class of that name", c.class);
+        }
+        if !contained.insert(&c.class) {
+            bail!("class {} has two containers", c.class);
         }
     }
     let mut workflows = std::collections::HashSet::new();

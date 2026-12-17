@@ -45,6 +45,7 @@ The full rule, goals and non-goals: [docs/scope.md](docs/scope.md).
 ```sh
 ./scripts/fetch-workerd.sh               # pinned workerd into ./bin
 cargo test && cargo clippy --all-targets # both must be clean
+node --test crates/celeiro-runtime/src/config/  # Analytics Engine SQL → SQLite
 scripts/check-terraform.sh               # after touching deploy/terraform
 ```
 

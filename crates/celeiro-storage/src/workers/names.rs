@@ -57,7 +57,7 @@ pub(super) fn validate_resource_name(kind: &str, name: &str) -> Result<()> {
 /// The name of a KV namespace, D1 database or rate limit namespace. workerd
 /// hashes it into a Durable Object id, so it is never a path: 1-64 chars of
 /// letters, digits, '-' and '_' (wrangler's binding-name fallback included).
-pub(super) fn validate_store_name(kind: &str, name: &str) -> Result<()> {
+pub(crate) fn validate_store_name(kind: &str, name: &str) -> Result<()> {
     let ok = (1..=64).contains(&name.len())
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
     if !ok {

@@ -9,6 +9,7 @@ name = "celeiro"
 path = "src/main.rs"
 
 [dependencies]
+chrono.workspace = true
 anyhow.workspace = true
 arc-swap.workspace = true
 celeiro-ops.workspace = true

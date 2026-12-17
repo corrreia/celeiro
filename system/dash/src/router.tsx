@@ -1,7 +1,12 @@
 import { createRootRoute, createRoute, createRouter } from "@tanstack/react-router";
 import { Empty, LayerCard } from "@cloudflare/kumo";
 import { Body, Layout } from "./components/Layout";
+import { AnalyticsDataset, AnalyticsEngine } from "./routes/Analytics";
+import { BrowserRun } from "./routes/BrowserRun";
+import { Containers } from "./routes/Containers";
 import { Home } from "./routes/Home";
+import { HyperdriveDetail, HyperdriveList } from "./routes/Hyperdrive";
+import { MtlsCertificates } from "./routes/Mtls";
 import { Nodes } from "./routes/Nodes";
 import { ClusterSettings } from "./routes/Settings";
 import { BucketUsage, StoragePage } from "./routes/Storage";
@@ -34,6 +39,13 @@ const tree = root.addChildren([
     createRoute({ getParentRoute: w, path: "/deployments", component: WorkerDeployments }),
     createRoute({ getParentRoute: w, path: "/settings", component: WorkerSettings }),
   ]),
+  createRoute({ getParentRoute: r, path: "/containers", component: Containers }),
+  createRoute({ getParentRoute: r, path: "/browser-run", component: BrowserRun }),
+  createRoute({ getParentRoute: r, path: "/hyperdrive", component: HyperdriveList }),
+  createRoute({ getParentRoute: r, path: "/hyperdrive/$id", component: HyperdriveDetail }),
+  createRoute({ getParentRoute: r, path: "/analytics-engine", component: AnalyticsEngine }),
+  createRoute({ getParentRoute: r, path: "/analytics-engine/$name", component: AnalyticsDataset }),
+  createRoute({ getParentRoute: r, path: "/mtls", component: MtlsCertificates }),
   createRoute({ getParentRoute: r, path: "/durable-objects", component: () => <StoragePage kind="classes" /> }),
   createRoute({ getParentRoute: r, path: "/queues", component: () => <StoragePage kind="queues" /> }),
   createRoute({ getParentRoute: r, path: "/workflows", component: () => <StoragePage kind="workflows" /> }),

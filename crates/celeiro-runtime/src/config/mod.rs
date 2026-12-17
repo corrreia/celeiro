@@ -12,7 +12,7 @@ use std::path::Path;
 
 use anyhow::{Result, bail};
 use celeiro_storage::workerd::{CRON_CLASS, D1_CLASS, KV_CLASS, QUEUES_CLASS, class_unique_key, workflow_namespace_key};
-use celeiro_storage::{ModuleKind, SysAccess, WorkerManifest, WorkflowBinding, durable_object_classes, validate_compatibility_date, version_timestamp, workflow_owners};
+use celeiro_storage::{HyperdriveOrigin, ModuleKind, SysAccess, WorkerManifest, WorkflowBinding, durable_object_classes, validate_compatibility_date, version_timestamp, workflow_owners};
 use serde_json::json;
 
 use crate::outbound::Outbound;
@@ -46,6 +46,81 @@ pub struct RenderOptions<'a> {
     /// lines with their level (`structuredLogging`), and bucket services
     /// keep their objects on the local disk.
     pub check: bool,
+    /// The cluster's resources the workers bind, when some do.
+    pub resources: Option<&'a Resources>,
+}
+
+/// What workers bind besides each other and workerd's bundled Workers: the
+/// cluster's Hyperdrive configs and mTLS certificates (their secrets written
+/// beside the config by the node, see [`hyperdrive_password_file`]), the
+/// browser Worker, the node's Docker, and the Analytics Engine store's socket.
+#[derive(Debug, Default, Clone)]
+pub struct Resources {
+    pub hyperdrive: BTreeMap<String, HyperdriveOrigin>,
+    pub mtls: BTreeSet<String>,
+    /// The worker that runs browsers for `browser` bindings.
+    pub browser_worker: String,
+    pub docker: Option<Docker>,
+    /// The socket workerd serves the Analytics Engine store on, which each
+    /// dataset's service reaches it through.
+    pub analytics_socket: Option<std::path::PathBuf>,
+}
+
+/// The node's Docker, for containers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Docker {
+    /// e.g. `unix:/var/run/docker.sock`, as workerd takes it.
+    pub socket: String,
+    /// Names this node's containers, so that its next workerd adopts them.
+    pub session: String,
+    /// The sidecar workerd puts beside each container for its traffic
+    /// (`containerEgressInterceptorImage`, which workerd requires).
+    pub egress_image: String,
+}
+
+/// The egress sidecar workerd's own tests use.
+pub const DEFAULT_EGRESS_IMAGE: &str = "cloudflare/proxy-everything:main";
+
+/// A Hyperdrive config's password, beside the config (workerd takes it in
+/// the config, not from its environment): readable by the node's user only,
+/// in a generation's directory, which is deleted with it.
+pub fn hyperdrive_password_file(id: &str) -> String {
+    format!("secrets/hyperdrive-{id}")
+}
+/// An mTLS certificate's private key and chain, like a Hyperdrive password.
+pub fn mtls_key_file(id: &str) -> String {
+    format!("secrets/mtls-{id}.key")
+}
+pub fn mtls_chain_file(id: &str) -> String {
+    format!("secrets/mtls-{id}.pem")
+}
+
+/// File names of celeiro's own Workers in a generation's directory.
+pub const ANALYTICS_MODULE_FILE: &str = "celeiro-analytics.js";
+pub const ANALYTICS_MODULE_SOURCE: &str = include_str!("analytics.js");
+/// Cloudflare's Analytics Engine SQL, translated to SQLite.
+pub const ANALYTICS_SQL_FILE: &str = "celeiro-analytics-sql.js";
+pub const ANALYTICS_SQL_SOURCE: &str = include_str!("analytics_sql.js");
+pub const BROWSER_MODULE_FILE: &str = "celeiro-browser.js";
+pub const BROWSER_MODULE_SOURCE: &str = include_str!("browser.js");
+/// The worker `browser` bindings use unless the cluster's settings name another.
+pub const DEFAULT_BROWSER_WORKER: &str = "kitesurf";
+
+const ANALYTICS: &str = "celeiro-analytics";
+const BROWSER: &str = "celeiro-browser";
+/// Durable Object class of the Analytics Engine store, and its storage key.
+const ANALYTICS_CLASS: &str = "Dataset";
+const ANALYTICS_KEY: &str = "celeiro-analytics-Dataset";
+
+fn hyperdrive_service(id: &str) -> String {
+    format!("celeiro-hyperdrive:{id}")
+}
+fn mtls_service(id: &str) -> String {
+    format!("celeiro-mtls:{id}")
+}
+/// workerd names an Analytics Engine binding's dataset after its service.
+fn dataset_service(dataset: &str) -> String {
+    format!("celeiro-ae:{dataset}")
 }
 
 /// File name of the `celeiro:sys` wrapper module inside a generation dir.
@@ -148,8 +223,11 @@ pub fn render(workers: &[LocalWorker<'_>], paths: RenderOptions<'_>) -> Result<S
     let grants = sys_services(&mut out, &manifests, paths)?;
     bundled::workers(&mut out, &manifests, paths.check)?;
     let workflow_owner = bundled::workflow_engines(&mut out, &manifests)?;
+    let empty = Resources::default();
+    let res = paths.resources.unwrap_or(&empty);
+    resources(&mut out, &manifests, &names, res, paths.outbound)?;
     for (i, w) in workers.iter().enumerate() {
-        worker::define(&mut out, i, w, &names, &classes, &workflow_owner)?;
+        worker::define(&mut out, i, w, &names, &classes, &workflow_owner, res)?;
     }
     writeln!(
         out.services,
@@ -173,6 +251,69 @@ pub fn render(workers: &[LocalWorker<'_>], paths: RenderOptions<'_>) -> Result<S
     Ok(format!(
         "# generated by celeiro — do not edit\nusing Workerd = import \"/workerd/workerd.capnp\";\n\nconst config :Workerd.Config = (\n{logging}  services = [\n{services}  ],\n  sockets = [\n{sockets}  ],\n{extensions}{trace_config});\n{defs}"
     ))
+}
+
+/// The services behind the bindings to the cluster's resources, each once.
+fn resources(out: &mut Out, manifests: &[&WorkerManifest], names: &BTreeSet<&str>, res: &Resources, outbound: Option<&Outbound>) -> Result<()> {
+    let hyperdrive: BTreeSet<&str> = manifests.iter().flat_map(|m| &m.hyperdrive).map(|b| b.id.as_str()).collect();
+    for id in hyperdrive {
+        let Some(o) = res.hyperdrive.get(id) else { continue };
+        writeln!(out.services, "    (name = {}, external = (address = {}, tcp = ())),", q(&hyperdrive_service(id)), q(&o.address()))?;
+    }
+    let mtls: BTreeSet<&str> = manifests.iter().flat_map(|m| &m.mtls_certificates).map(|b| b.certificate.as_str()).collect();
+    let default_outbound = Outbound::default();
+    let net = outbound.unwrap_or(&default_outbound);
+    for id in mtls.into_iter().filter(|id| res.mtls.contains(*id)) {
+        out.services.push_str(&net.service_named(&mtls_service(id), Some((&mtls_key_file(id), &mtls_chain_file(id)))));
+    }
+    let datasets: BTreeSet<&str> = manifests.iter().flat_map(|m| &m.analytics_engine_datasets).map(|b| b.dataset.as_str()).collect();
+    if !datasets.is_empty() {
+        let Some(sock) = res.analytics_socket.as_deref().and_then(|p| p.to_str()) else {
+            bail!("Analytics Engine bindings need the store's socket")
+        };
+        for d in &datasets {
+            writeln!(out.services, "    (name = {}, external = (address = {}, http = ())),", q(&dataset_service(d)), q(&format!("unix:{sock}")))?;
+        }
+        writeln!(out.sockets, "    (name = \"analytics\", address = {}, http = (), service = {}),", q(&format!("unix:{sock}")), q(ANALYTICS))?;
+    }
+    // The store also answers SYS's queries, so it runs wherever a worker
+    // has a grant, with or without datasets bound.
+    if uses_analytics(manifests) {
+        writeln!(out.services, "    (name = {}, worker = .celeiroAnalytics),", q(ANALYTICS))?;
+        write!(
+            out.defs,
+            "\nconst celeiroAnalytics :Workerd.Worker = (\n  modules = [ (name = \"analytics.js\", esModule = embed {}), (name = \"sql.js\", esModule = embed {}) ],\n  compatibilityDate = {},\n  compatibilityFlags = [\"nodejs_compat\"],\n  durableObjectNamespaces = [(className = {}, uniqueKey = {}, enableSql = true)],\n  durableObjectStorage = (localDisk = {}),\n  bindings = [(name = \"DATASET\", durableObjectNamespace = {})],\n);\n",
+            q(ANALYTICS_MODULE_FILE),
+            q(ANALYTICS_SQL_FILE),
+            q(BUNDLED_DATE),
+            q(ANALYTICS_CLASS),
+            q(ANALYTICS_KEY),
+            q(DO_STORAGE),
+            q(ANALYTICS_CLASS)
+        )?;
+    }
+    if manifests.iter().any(|m| m.browser.is_some()) {
+        let target = if names.contains(res.browser_worker.as_str()) {
+            format!(", (name = \"BROWSER_WORKER\", service = {})", q(&res.browser_worker))
+        } else {
+            tracing::warn!(worker = %res.browser_worker, "browser bindings need the browser Worker, which is not deployed; they answer 503");
+            String::new()
+        };
+        writeln!(out.services, "    (name = {}, worker = .celeiroBrowser),", q(BROWSER))?;
+        write!(
+            out.defs,
+            "\nconst celeiroBrowser :Workerd.Worker = (\n  modules = [ (name = \"browser.js\", esModule = embed {}) ],\n  compatibilityDate = {},\n  bindings = [(name = \"WORKER_NAME\", text = {}){target}],\n);\n",
+            q(BROWSER_MODULE_FILE),
+            q(BUNDLED_DATE),
+            q(&res.browser_worker)
+        )?;
+    }
+    Ok(())
+}
+
+/// Whether the Analytics Engine store runs: for datasets, and for SYS.
+pub fn uses_analytics(manifests: &[&WorkerManifest]) -> bool {
+    manifests.iter().any(|m| !m.analytics_engine_datasets.is_empty() || m.sys.is_some())
 }
 
 /// Every Durable Object binding names a deployed worker's class.
@@ -288,6 +429,51 @@ mod tests {
             }],
             RenderOptions::default(),
         )
+    }
+
+    #[test]
+    fn renders_tails_hyperdrive_mtls_analytics_browser_and_containers() {
+        let m = wrangler(
+            "a",
+            r#""tail_consumers": [{ "service": "logs" }, { "service": "gone" }],
+               "hyperdrive": [{ "binding": "DB", "id": "shop" }],
+               "mtls_certificates": [{ "binding": "CERT", "certificate_id": "partner" }],
+               "analytics_engine_datasets": [{ "binding": "AE", "dataset": "hits" }],
+               "browser": { "binding": "BROWSER" },
+               "containers": [{ "class_name": "Box", "image": "ghcr.io/acme/box:1" }],
+               "exports": { "Box": { "type": "durable-object", "storage": "sqlite" } }"#,
+        );
+        let logs = manifest("logs");
+        let (origin, _) = HyperdriveOrigin::parse("postgres://app:x@db.internal:5432/shop").unwrap();
+        let res = Resources {
+            hyperdrive: [("shop".to_string(), origin)].into(),
+            mtls: ["partner".to_string()].into(),
+            browser_worker: "kitesurf".into(),
+            docker: Some(Docker { socket: "unix:/var/run/docker.sock".into(), session: "celeiro-n1".into(), egress_image: DEFAULT_EGRESS_IMAGE.into() }),
+            analytics_socket: Some(PathBuf::from("/d/s/ae.sock")),
+        };
+        let s = PathBuf::from("/d/s/0.sock");
+        let c = render(
+            &[
+                LocalWorker { manifest: &m, module_path: "a.js".into(), socket: &s, assets_dir: None },
+                LocalWorker { manifest: &logs, module_path: "logs.js".into(), socket: &s, assets_dir: None },
+            ],
+            RenderOptions { resources: Some(&res), ..Default::default() },
+        )
+        .unwrap();
+        assert!(c.contains(r#"tails = ["logs"],"#), "{c}");
+        assert!(!c.contains("\"gone\""), "an undeployed tail is left out");
+        assert!(c.contains(r#"(name = "celeiro-hyperdrive:shop", external = (address = "db.internal:5432", tcp = ()))"#), "{c}");
+        assert!(c.contains(r#"hyperdrive = (designator = "celeiro-hyperdrive:shop", database = "shop", user = "app", password = embed "secrets/hyperdrive-shop", scheme = "postgresql")"#), "{c}");
+        assert!(c.contains(r#"(name = "celeiro-mtls:partner", network = (allow = ["public"], deny = [], tlsOptions = (keypair = (privateKey = embed "secrets/mtls-partner.key", certificateChain = embed "secrets/mtls-partner.pem")"#), "{c}");
+        assert!(c.contains(r#"(name = "CERT", service = "celeiro-mtls:partner")"#));
+        assert!(c.contains(r#"(name = "AE", analyticsEngine = "celeiro-ae:hits")"#));
+        assert!(c.contains(r#"(name = "celeiro-ae:hits", external = (address = "unix:/d/s/ae.sock", http = ()))"#));
+        assert!(c.contains(r#"uniqueKey = "celeiro-analytics-Dataset""#));
+        assert!(c.contains(r#"(name = "BROWSER", service = "celeiro-browser")"#));
+        assert!(c.contains(r#"(name = "WORKER_NAME", text = "kitesurf")]"#), "no kitesurf deployed: no BROWSER_WORKER");
+        assert!(c.contains(r#"container = (imageName = "ghcr.io/acme/box:1")"#), "{c}");
+        assert!(c.contains(r#"containerEngine = (localDocker = (socketPath = "unix:/var/run/docker.sock", containerEgressInterceptorImage = "cloudflare/proxy-everything:main", sessionId = "celeiro-n1"))"#));
     }
 
     #[test]

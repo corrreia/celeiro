@@ -2,11 +2,11 @@
 // (@cloudflare/kumo) components: list pages with an aside, sections,
 // the search toolbar, the range menu.
 
-import { createContext, forwardRef, useContext, useState } from "react";
+import { createContext, forwardRef, useContext, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { Link as RouterLink } from "@tanstack/react-router";
 import { ArrowDownRightIcon, ArrowRightIcon, ArrowUpRightIcon, ArrowsClockwiseIcon, CalendarBlankIcon, CaretDownIcon, MagnifyingGlassIcon } from "@phosphor-icons/react";
-import { Button, Dialog, DropdownMenu, InputGroup, LayerCard, LinkButton, SkeletonLine, Table, Toolbar, cn, useKumoToastManager } from "@cloudflare/kumo";
+import { Button, Dialog, DropdownMenu, InputGroup, LayerCard, LinkButton, SkeletonLine, Table, TableOfContents, Toolbar, cn, useKumoToastManager, useTableOfContentsActiveId } from "@cloudflare/kumo";
 import type { LinkComponentProps } from "@cloudflare/kumo";
 import type { Range } from "../../shared/types";
 
@@ -149,6 +149,94 @@ export function SettingsSection({ id, title, badge, action, children }: { id: st
       </div>
       {children}
     </section>
+  );
+}
+
+/**
+ * A settings tab: its sections, and on wide screens the table of contents
+ * down the right, as the Worker's Settings. Sits under the top bar and a
+ * tab bar, both --header-height.
+ */
+export function SettingsLayout({ sections, children }: { sections: { id: string; label: string }[]; children: ReactNode }) {
+  const root = useMemo(() => document.getElementById("scroll"), []);
+  const { activeId, selectSection } = useTableOfContentsActiveId({ ids: sections.map((s) => s.id), offset: 2 * 58 + 16, root });
+  return (
+    <div className="grid grow grid-cols-1 xl:grid-cols-[minmax(0,1fr)_auto] xl:divide-x xl:divide-kumo-line">
+      <div className="grid min-w-0 content-start gap-10 px-4 py-8 md:px-8">{children}</div>
+      <div className="hidden xl:block">
+        <TableOfContents className="sticky top-[calc(var(--header-height)*2)] w-58 p-4">
+          <TableOfContents.List>
+            {sections.map((s) => (
+              <TableOfContents.Item key={s.id} href={`#${s.id}`} active={activeId === s.id} onClick={() => selectSection(s.id)} className={s.id === "danger-zone" ? "text-kumo-danger" : undefined}>
+                {s.label}
+              </TableOfContents.Item>
+            ))}
+          </TableOfContents.List>
+        </TableOfContents>
+      </div>
+    </div>
+  );
+}
+
+/** An empty table's one row. */
+export function EmptyRow({ cols, children }: { cols: number; children: ReactNode }) {
+  return (
+    <Table.Row>
+      <Table.Cell colSpan={cols} className="text-kumo-subtle">
+        {children}
+      </Table.Cell>
+    </Table.Row>
+  );
+}
+
+/** Links underlined faintly, darker on hover. */
+export const underline = "underline decoration-kumo-line underline-offset-2 hover:decoration-current";
+
+/** Workers as links, or a dash. */
+export function WorkerLinks({ names, none = "—" }: { names: string[]; none?: ReactNode }) {
+  if (!names.length) return <span className="text-kumo-subtle">{none}</span>;
+  return (
+    <span className="flex flex-wrap gap-x-3">
+      {names.map((w) => (
+        <AppLink key={w} href={`/workers/${encodeURIComponent(w)}`} className={underline}>
+          {w}
+        </AppLink>
+      ))}
+    </span>
+  );
+}
+
+/** A snippet of config or code, as Cloudflare's empty states show them. */
+export function Snippet({ code }: { code: string }) {
+  return <pre className="overflow-x-auto rounded-lg bg-kumo-elevated p-4 text-left font-mono text-sm ring ring-kumo-line">{code}</pre>;
+}
+
+/** A dialog laid out as Confirm: header, a form body, Cancel and the action in the footer. */
+export function FormDialog({ open, onClose, title, action, onSubmit, valid = true, busy, size, children }: { open: boolean; onClose: () => void; title: string; action: string; onSubmit: () => void; valid?: boolean; busy?: boolean; size?: "base" | "lg" | "xl"; children: ReactNode }) {
+  return (
+    <Dialog.Root open={open} onOpenChange={(o) => !o && onClose()}>
+      <Dialog className="p-0" size={size}>
+        <div className="border-b border-kumo-line px-6 py-4">
+          <Dialog.Title className="text-lg font-semibold">{title}</Dialog.Title>
+        </div>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (valid && !busy) onSubmit();
+          }}
+        >
+          <div className="grid max-h-[70vh] gap-4 overflow-y-auto p-6">{children}</div>
+          <div className="flex justify-end gap-3 border-t border-kumo-line px-6 py-4">
+            <Button type="button" variant="secondary" onClick={onClose} disabled={busy}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" disabled={!valid} loading={busy}>
+              {action}
+            </Button>
+          </div>
+        </form>
+      </Dialog>
+    </Dialog.Root>
   );
 }
 

@@ -48,6 +48,31 @@ pub struct WorkerManifest {
     /// `env.<binding>` holds this version's id, tag and timestamp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version_metadata: Option<String>,
+    /// Workers whose `tail()` handler receives this worker's events (logs,
+    /// exceptions, outcome) after each invocation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tail_consumers: Vec<String>,
+    /// Workers whose `tailStream()` handler receives this worker's events
+    /// as they happen.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub streaming_tail_consumers: Vec<String>,
+    /// Hyperdrive bindings: `env.<binding>.connectionString` reaches a
+    /// Postgres or MySQL database.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hyperdrive: Vec<HyperdriveBinding>,
+    /// mTLS bindings: `env.<binding>.fetch()` presents a client certificate.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mtls_certificates: Vec<MtlsBinding>,
+    /// Analytics Engine datasets this worker writes to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub analytics_engine_datasets: Vec<AnalyticsEngineBinding>,
+    /// `env.<binding>` launches headless browsers (`@cloudflare/puppeteer`),
+    /// run by the cluster's browser Worker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser: Option<String>,
+    /// Containers attached to this worker's Durable Object classes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub containers: Vec<ContainerConfig>,
     /// Durable Object classes this worker exports, from its `exports` or
     /// `migrations`, with their storage keys. Classes only named by a
     /// binding are keyed by their name.

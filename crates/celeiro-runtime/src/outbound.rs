@@ -92,13 +92,24 @@ impl Outbound {
         if *self == Self::default() {
             return None;
         }
+        Some(self.service_named("internet", None))
+    }
+
+    /// A network service reaching what `internet` reaches, named `name`,
+    /// presenting a client certificate when given `(key file, chain file)`
+    /// (embedded from beside the config).
+    pub fn service_named(&self, name: &str, keypair: Option<(&str, &str)>) -> String {
         let list = |v: &[String]| v.iter().map(|s| q(s)).collect::<Vec<_>>().join(", ");
-        let mut s = format!("    (name = \"internet\", network = (allow = [{}], deny = [{}], tlsOptions = (trustBrowserCas = true", list(&self.allow), list(&self.deny));
+        let mut s = format!("    (name = {}, network = (allow = [{}], deny = [{}], tlsOptions = (", q(name), list(&self.allow), list(&self.deny));
+        if let Some((key, chain)) = keypair {
+            let _ = write!(s, "keypair = (privateKey = embed {}, certificateChain = embed {}), ", q(key), q(chain));
+        }
+        s.push_str("trustBrowserCas = true");
         if let Some(pem) = &self.ca_pem {
             let _ = write!(s, ", trustedCertificates = [{}]", q(pem));
         }
         s.push_str("))),\n");
-        Some(s)
+        s
     }
 }
 
