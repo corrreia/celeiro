@@ -1,12 +1,12 @@
 // The celeiro dashboard: a React app (src/) served as static assets, and a
-// Worker (worker/) that answers /api/* from SYS and keeps a week of
-// per-minute request history in its own D1 database.
+// Worker (worker/) that hands the app's calls to the API Worker (system/api,
+// deployed first) and keeps a week of per-minute request history in its own
+// D1 database. People sign in with the API's accounts.
 //
 //   npm ci --prefix system/dash
 //   celeiro deploy -c system/dash --host dash.celeiro.example.com --sys admin
 //
-// No login yet: anyone who can reach the host can roll back or delete
-// workers. Keep it on a trusted network.
+// Or `celeiro system install dashboard`, which also keeps it up to date.
 {
   "name": "dash",
   "main": "worker/index.ts",
@@ -15,8 +15,9 @@
   "assets": {
     "directory": "dist",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*"]
+    "run_worker_first": ["/api/*", "/client/*", "/setup", "/device"]
   },
+  "services": [{ "binding": "API", "service": "api" }],
   "d1_databases": [{ "binding": "DB", "database_name": "celeiro-dash", "database_id": "celeiro-dash" }],
   "triggers": { "crons": ["* * * * *"] }
 }

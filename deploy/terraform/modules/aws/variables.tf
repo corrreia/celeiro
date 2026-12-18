@@ -164,3 +164,15 @@ variable "kms_key_arn" {
   type        = string
   default     = null
 }
+
+variable "dashboard_host" {
+  description = "The hostname the dashboard is served at (point it at the cluster). The cluster then installs the dashboard and the API itself, and `setup_url` makes the first admin."
+  type        = string
+  default     = null
+}
+
+variable "api_host" {
+  description = "A hostname for the API alone, for the CLI. Optional: the dashboard's hostname serves the API too."
+  type        = string
+  default     = null
+}

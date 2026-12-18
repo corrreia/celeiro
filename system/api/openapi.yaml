@@ -433,6 +433,42 @@ paths:
         "200": { description: "Each dataset: its points, and the first and last.", content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { result: { type: array, items: { type: object, additionalProperties: true } } } }] } } } }
         default: { $ref: "#/components/responses/Error" }
 
+  /accounts/{account_id}/celeiro/workers/{script_name}/vars/{var_name}:
+    put:
+      operationId: workers.vars.put
+      tags: [workers]
+      summary: Set a var of a Worker
+      description: A new version, the live one with this var changed. Admins only.
+      parameters:
+        - { $ref: "#/components/parameters/account_id" }
+        - { $ref: "#/components/parameters/script_name" }
+        - { name: var_name, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [value]
+              properties:
+                value: { description: "The value: text, or any JSON." }
+      responses:
+        "200": { description: The Worker at its new version., content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { result: { $ref: "#/components/schemas/Script" } } }] } } } }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: workers.vars.delete
+      tags: [workers]
+      summary: Delete a var of a Worker
+      description: A new version, the live one without this var. Admins only.
+      x-forge-require-confirmation: The Worker loses the var.
+      parameters:
+        - { $ref: "#/components/parameters/account_id" }
+        - { $ref: "#/components/parameters/script_name" }
+        - { name: var_name, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: The Worker at its new version., content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { result: { $ref: "#/components/schemas/Script" } } }] } } } }
+        default: { $ref: "#/components/responses/Error" }
+
   /accounts/{account_id}/celeiro/nodes:
     get:
       operationId: nodes.list
@@ -440,6 +476,7 @@ paths:
       summary: List nodes
       parameters:
         - { $ref: "#/components/parameters/account_id" }
+        - { name: telemetry, in: query, schema: { type: boolean }, description: "With each node's trace counters, which are large." }
       responses:
         "200": { description: "Each node's last heartbeat: health, versions, and requests per Worker.", content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { result: { type: array, items: { type: object, additionalProperties: true } } } }] } } } }
         default: { $ref: "#/components/responses/Error" }

@@ -36,7 +36,7 @@ The full rule, goals and non-goals: [docs/scope.md](docs/scope.md).
 | `crates/celeiro-router` | Host → Worker ingress, WebSockets included |
 | `crates/celeiro-sys` | SYS API, node heartbeats, traces, bucket inventory |
 | `crates/celeiro-ops` | `/livez`, `/readyz`, metrics pushed over OTLP |
-| `system/dash` | the dashboard Worker |
+| `system/dash` | the dashboard: a React app on the API, and a Worker that hands its calls over |
 | `system/api` | the API Worker: logins (Better Auth) and Cloudflare's API paths over SYS; `openapi.yaml` describes it |
 | `cli` | the CLI that speaks that API, in TypeScript; its commands are generated from `openapi.yaml` |
 | `deploy/terraform` | a cluster on Proxmox, AWS, Google Cloud or Azure: a module each, and an example that calls it |
@@ -51,6 +51,7 @@ node --test crates/celeiro-runtime/src/config/  # Analytics Engine SQL → SQLit
 scripts/check-terraform.sh               # after touching deploy/terraform
 (cd system/api && npx tsc --noEmit && npm test)  # after touching system/api or its openapi.yaml
 (cd cli && npm run generate && npx tsc --noEmit && npm test)  # and after touching cli
+(cd system/dash && npm run check)        # after touching system/dash
 ```
 
 After bumping the pinned workerd (`PINNED_WORKERD`, `scripts/fetch-workerd.sh`,

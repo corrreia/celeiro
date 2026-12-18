@@ -467,6 +467,14 @@ export const operations: Operation[] = [
         "required": true,
         "type": "string",
         "description": "The account: `GET /accounts` lists it."
+      },
+      {
+        "name": "telemetry",
+        "flag": "telemetry",
+        "in": "query",
+        "required": false,
+        "type": "boolean",
+        "description": "With each node's trace counters, which are large."
       }
     ],
     "body": "none",
@@ -1012,6 +1020,95 @@ export const operations: Operation[] = [
       }
     ],
     "body": "multipart",
+    "enveloped": true
+  },
+  {
+    "id": "workers.vars.delete",
+    "command": [
+      "workers",
+      "vars",
+      "delete"
+    ],
+    "method": "DELETE",
+    "path": "/accounts/{account_id}/celeiro/workers/{script_name}/vars/{var_name}",
+    "summary": "Delete a var of a Worker",
+    "description": "A new version, the live one without this var. Admins only.",
+    "confirm": "The Worker loses the var.",
+    "params": [
+      {
+        "name": "account_id",
+        "flag": "account-id",
+        "in": "path",
+        "required": true,
+        "type": "string",
+        "description": "The account: `GET /accounts` lists it."
+      },
+      {
+        "name": "script_name",
+        "flag": "script-name",
+        "in": "path",
+        "required": true,
+        "type": "string",
+        "description": "The Worker's name."
+      },
+      {
+        "name": "var_name",
+        "flag": "var-name",
+        "in": "path",
+        "required": true,
+        "type": "string",
+        "description": ""
+      }
+    ],
+    "body": "none",
+    "enveloped": true
+  },
+  {
+    "id": "workers.vars.put",
+    "command": [
+      "workers",
+      "vars",
+      "put"
+    ],
+    "method": "PUT",
+    "path": "/accounts/{account_id}/celeiro/workers/{script_name}/vars/{var_name}",
+    "summary": "Set a var of a Worker",
+    "description": "A new version, the live one with this var changed. Admins only.",
+    "params": [
+      {
+        "name": "account_id",
+        "flag": "account-id",
+        "in": "path",
+        "required": true,
+        "type": "string",
+        "description": "The account: `GET /accounts` lists it."
+      },
+      {
+        "name": "script_name",
+        "flag": "script-name",
+        "in": "path",
+        "required": true,
+        "type": "string",
+        "description": "The Worker's name."
+      },
+      {
+        "name": "var_name",
+        "flag": "var-name",
+        "in": "path",
+        "required": true,
+        "type": "string",
+        "description": ""
+      },
+      {
+        "name": "value",
+        "flag": "value",
+        "in": "body",
+        "required": true,
+        "type": "json",
+        "description": "The value: text, or any JSON."
+      }
+    ],
+    "body": "json",
     "enveloped": true
   },
   {

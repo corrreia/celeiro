@@ -66,6 +66,7 @@ The modules take the same settings under the same names:
 | Load balancer (clouds) | `load_balancer`: `public` (default), `internal` (AWS, Azure) or `none`, then yours: `target_group_arns` (AWS), `instance_group` output (Google), `*_backend_pool_ids` (Azure) |
 | Who reaches the nodes (clouds) | `router_cidrs` (:8080), `ops_cidrs` (:8081), `ssh_cidrs` |
 | Bucket and key (clouds) | made, or yours: `create_bucket = false`, `kms_key_arn` (AWS), `kms_key_id` (Google), `key_vault_id` (Azure) |
+| Dashboard and API | `dashboard_host` (and `api_host`): the cluster installs both, and the `setup_url` output makes the first admin |
 | Labels | `tags` (`labels` on Google) on everything |
 | Outputs | `bucket` and `kms` for `celeiro deploy` and `celeiro secret put`, the address, and ids to build on: the nodes' identity (role, service account, managed identity), their security group or network tag, the group of VMs, the load balancer |
 
@@ -78,6 +79,27 @@ gateway, Cloud NAT, a firewall or public addresses. Each module's
 Pin `?ref=` and move it to upgrade. `scripts/check-terraform.sh` formats,
 validates and plans every module and example against mocked providers
 (`terraform test`), with no cloud account; CI runs it.
+
+## The dashboard and the first admin
+
+```hcl
+dashboard_host = "dash.example.com" # a name of yours, pointed at the cluster
+```
+
+With it the nodes are told the hostname and the hash of a setup token
+(`modules/bootstrap`); the first of them installs the API and the dashboard
+from celeiro's release, and keeps them up to date. Once the name reaches the
+cluster:
+
+```sh
+terraform output -raw setup_url   # https://dash.example.com/setup#token=...
+```
+
+Open it and choose the first admin's email and password. The link works
+once; the token stays in the state, where it is of no use afterwards. Then
+`celeiro login dash.example.com` from anywhere, with no access to the nodes
+or the bucket ([docs/api.md](../../docs/api.md)). The link says `https`:
+people sign in there, so give the cluster a certificate.
 
 ## Releases
 

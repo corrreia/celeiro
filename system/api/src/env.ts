@@ -50,6 +50,10 @@ export interface Sys {
       put(name: string, key: string, value: string): Promise<unknown>;
       delete(name: string, key: string): Promise<unknown>;
     };
+    vars: {
+      put(name: string, key: string, value: unknown): Promise<Manifest>;
+      delete(name: string, key: string): Promise<Manifest>;
+    };
     rollback(name: string, version: string): Promise<unknown>;
     delete(name: string): Promise<unknown>;
   };
@@ -80,8 +84,6 @@ export interface Env {
   BETTER_AUTH_SECRET?: string;
   /** SHA-256 (hex) of the token that creates the first admin, while there is no user. A secret. */
   SETUP_TOKEN_SHA256?: string;
-  /** The URL people reach the API at, when the node sees another (TLS ends at a load balancer). */
-  PUBLIC_URL?: string;
-  /** Other origins whose pages may call the API with the session cookie (the dashboard's), comma-separated. */
+  /** Other origins whose pages may call the API with the session cookie (a dashboard that calls the API across origins, not through its Worker), comma-separated. */
   TRUSTED_ORIGINS?: string;
 }

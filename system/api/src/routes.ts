@@ -346,8 +346,38 @@ export const routes: Route[] = [
     },
   },
 
+  {
+    // Cloudflare changes a var with the script's whole settings; a var here is changed alone, as SYS does it.
+    id: "workers.vars.put",
+    method: "PUT",
+    path: `${C}/workers/{script_name}/vars/{var_name}`,
+    access: "admin",
+    run: async (c) => {
+      const body = await json<{ value?: unknown }>(c.req);
+      if (body.value === undefined) throw bad("give value");
+      return script(await c.env.SYS.workers.vars.put(c.p.script_name, c.p.var_name, body.value));
+    },
+  },
+  {
+    id: "workers.vars.delete",
+    method: "DELETE",
+    path: `${C}/workers/{script_name}/vars/{var_name}`,
+    access: "admin",
+    run: async (c) => script(await c.env.SYS.workers.vars.delete(c.p.script_name, c.p.var_name)),
+  },
   { id: "analytics.datasets", method: "GET", path: `${C}/analytics/datasets`, access: "user", run: (c) => c.env.SYS.analytics.datasets() },
-  { id: "nodes.list", method: "GET", path: `${C}/nodes`, access: "user", run: (c) => c.env.SYS.nodes.list() },
+  {
+    id: "nodes.list",
+    method: "GET",
+    path: `${C}/nodes`,
+    access: "user",
+    run: async (c) => {
+      const nodes = (await c.env.SYS.nodes.list()) as { telemetry?: unknown }[];
+      // The trace counters are most of a heartbeat's size.
+      if (c.url.searchParams.get("telemetry") !== "true") for (const n of nodes) delete n.telemetry;
+      return nodes;
+    },
+  },
   {
     id: "nodes.delete",
     method: "DELETE",

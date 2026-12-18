@@ -1,4 +1,4 @@
-# On a tag v*: binaries for Linux amd64 and arm64, the dashboard built, a
+# On a tag v*: binaries for Linux amd64 and arm64, the API and the dashboard built, a
 # GitHub release with them (what deploy/terraform installs, and what nodes
 # update to), and the image on ghcr.io.
 name: release
@@ -54,8 +54,8 @@ jobs:
           name: celeiro-linux-${{ matrix.arch }}
           path: celeiro-linux-${{ matrix.arch }}.tar.gz*
 
-  # The dashboard, built: nodes deploy it from the release once they all
-  # run it (`celeiro system install dashboard`), with no npm or esbuild.
+  # The API and the dashboard, built: nodes deploy them from the release
+  # once they all run it (`celeiro system install`), with no npm or esbuild.
   dash:
     needs: build
     runs-on: ubuntu-24.04
@@ -70,13 +70,17 @@ jobs:
       - name: Package
         run: |
           tar xzf celeiro-linux-amd64.tar.gz ./celeiro
-          npm ci --prefix system/dash
-          WORKERD_ESBUILD=$PWD/system/dash/node_modules/.bin/esbuild ./celeiro deploy -c system/dash --out celeiro-dash.tar.gz
-          sha256sum celeiro-dash.tar.gz > celeiro-dash.tar.gz.sha256
+          for w in api dash; do
+            npm ci --prefix system/$w
+            WORKERD_ESBUILD=$PWD/system/dash/node_modules/.bin/esbuild ./celeiro deploy -c system/$w --out celeiro-$w.tar.gz
+            sha256sum celeiro-$w.tar.gz > celeiro-$w.tar.gz.sha256
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: celeiro-dash
-          path: celeiro-dash.tar.gz*
+          path: |
+            celeiro-api.tar.gz*
+            celeiro-dash.tar.gz*
 
   release:
     needs: [build, dash]
@@ -98,4 +102,4 @@ jobs:
       - name: Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release create "${{ github.ref_name }}" --repo "${{ github.repository }}" --generate-notes celeiro-linux-* celeiro-dash.tar.gz*
+        run: gh release create "${{ github.ref_name }}" --repo "${{ github.repository }}" --generate-notes celeiro-linux-* celeiro-api.tar.gz* celeiro-dash.tar.gz*

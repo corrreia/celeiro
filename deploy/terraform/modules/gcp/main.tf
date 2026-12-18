@@ -115,6 +115,13 @@ resource "google_kms_crypto_key_iam_member" "node" {
 
 # --- Nodes ---------------------------------------------------------------
 
+# The dashboard and the API, installed by the first node, and the first admin's link.
+module "bootstrap" {
+  source         = "../bootstrap"
+  dashboard_host = var.dashboard_host
+  api_host       = var.api_host
+}
+
 module "setup" {
   source        = "../cloud-init"
   github_mirror = var.github_mirror
@@ -124,7 +131,7 @@ module "setup" {
     CELEIRO_TRUSTED_PROXIES = join(",", local.google_lb)
     # Long enough for a load balancer's health check to see 503.
     CELEIRO_DRAIN_SECONDS = "15"
-  }, var.env)
+  }, module.bootstrap.env, var.env)
   files    = var.extra_files
   packages = var.extra_packages
 }

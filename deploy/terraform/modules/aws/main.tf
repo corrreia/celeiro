@@ -190,6 +190,13 @@ resource "aws_iam_instance_profile" "node" {
 
 # --- Nodes ---------------------------------------------------------------
 
+# The dashboard and the API, installed by the first node, and the first admin's link.
+module "bootstrap" {
+  source         = "../bootstrap"
+  dashboard_host = var.dashboard_host
+  api_host       = var.api_host
+}
+
 module "cloud_init" {
   source        = "../cloud-init"
   github_mirror = var.github_mirror
@@ -201,7 +208,7 @@ module "cloud_init" {
     CELEIRO_TRUSTED_PROXIES = data.aws_vpc.this.cidr_block
     # Long enough for a load balancer's health check to see 503.
     CELEIRO_DRAIN_SECONDS = "15"
-  }, var.env)
+  }, module.bootstrap.env, var.env)
   packages = var.extra_packages
   files = concat([
     { path = "/usr/local/sbin/celeiro-aws-credentials", permissions = "0755", content = file("${path.module}/aws-credentials.py") },

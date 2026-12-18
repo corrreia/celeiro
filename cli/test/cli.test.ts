@@ -191,6 +191,13 @@ test("wrangler.jsonc: comments and trailing commas", () => {
   assert.deepEqual(parseJsonc('{"a": "x\\"y,}"}'), { a: 'x"y,}' });
 });
 
+test("a wrong flag is a message, not a crash", async () => {
+  assert.equal(await main(["login", "https://api.test", "--token"]), 1);
+  assert.match(out, /celeiro: .*--token/);
+  assert.equal(await main(["deploy", "--nope"]), 1);
+  assert.match(out, /Unknown option '--nope'/);
+});
+
 test("the API's URL", () => {
   assert.equal(apiUrl("api.example.com"), "https://api.example.com");
   assert.equal(apiUrl("http://api.localhost:8080/"), "http://api.localhost:8080");

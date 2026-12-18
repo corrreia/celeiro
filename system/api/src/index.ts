@@ -17,7 +17,7 @@ export default {
       if (!env.BETTER_AUTH_SECRET) {
         throw new ApiError(503, CODE.internal, "the API has no BETTER_AUTH_SECRET: set it as a secret of this worker (nodes need CELEIRO_KMS to hold secrets)");
       }
-      const base = origin(env, url);
+      const base = origin(req, url);
       const auth = await authFor(env, base);
       if (path.startsWith("/api/auth/")) return await auth.handler(req);
       if (path === "/setup" && req.method === "GET") return setupPage();

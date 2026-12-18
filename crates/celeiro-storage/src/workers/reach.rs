@@ -1,8 +1,12 @@
 //! How one worker reaches another, and who may reach the cluster's own:
-//! a worker with admin access to SYS (the dashboard) can deploy and delete
-//! every other, so a worker without it reaching one would have that power
-//! too; and the browser worker (Kitesurf) is reached through `browser`
-//! bindings, which keep its limits, not directly.
+//! a worker with admin access to SYS can deploy and delete every other, so
+//! a worker without it reaching one would have that power too; and the
+//! browser worker (Kitesurf) is reached through `browser` bindings, which
+//! keep its limits, not directly.
+//!
+//! The API worker is the exception: it is there to be called, and asks each
+//! request who sends it. Any worker may call it (the dashboard does); its
+//! data stays its own.
 
 use super::*;
 
@@ -33,13 +37,29 @@ fn admin(m: &WorkerManifest) -> bool {
     m.sys == Some(SysAccess::Admin)
 }
 
+/// The label marking the cluster's own workers, with their role.
+pub const SYSTEM_LABEL: &str = "celeiro.system";
+/// The role of the API worker (`system/api`).
+pub const API_ROLE: &str = "api";
+
+/// Whether only workers with admin access to SYS may call `m`: one that has
+/// it itself, but the API worker, which asks each request who sends it.
+pub fn admins_only(m: &WorkerManifest) -> bool {
+    admin(m) && m.labels.get(SYSTEM_LABEL).map(String::as_str) != Some(API_ROLE)
+}
+
+/// Whether `how` is a call to the API worker, which authenticates its callers.
+fn calls_api(to: &WorkerManifest, how: &str) -> bool {
+    !admins_only(to) && how.starts_with("service binding ")
+}
+
 /// Why `m` may not go live beside `others`, if it may not.
 pub fn check_reach(m: &WorkerManifest, others: &[WorkerManifest], browser_worker: &str) -> Result<()> {
     for o in others.iter().filter(|o| o.name != m.name) {
-        if admin(o) && !admin(m) && let Some(how) = reaches(m, o) {
+        if admin(o) && !admin(m) && let Some(how) = reaches(m, o).filter(|how| !calls_api(o, how)) {
             bail!("{how} reaches worker {}, which has admin access to SYS: only a worker with admin access may reach it", o.name);
         }
-        if admin(m) && !admin(o) && let Some(how) = reaches(o, m) {
+        if admin(m) && !admin(o) && let Some(how) = reaches(o, m).filter(|how| !calls_api(m, how)) {
             bail!("worker {} reaches this one ({how}), and this one has admin access to SYS: only a worker with admin access may reach it", o.name);
         }
     }
@@ -84,6 +104,26 @@ mod tests {
         ops.services.push(ServiceBinding { binding: "D".into(), service: "dash".into(), entrypoint: None, props: None });
         check_reach(&ops, std::slice::from_ref(&dash), "kitesurf").unwrap();
         check_reach(&worker("other"), &[dash], "kitesurf").unwrap();
+    }
+
+    #[test]
+    fn any_worker_calls_the_api_but_none_shares_its_data() {
+        let mut api = worker("api");
+        api.sys = Some(SysAccess::Admin);
+        api.labels.insert(SYSTEM_LABEL.into(), API_ROLE.into());
+        api.d1_databases.push(D1Binding { binding: "DB".into(), database: "celeiro-api".into() });
+        let mut dash = worker("dash");
+        dash.sys = Some(SysAccess::Read);
+        dash.services.push(ServiceBinding { binding: "API".into(), service: "api".into(), entrypoint: None, props: None });
+        check_reach(&dash, std::slice::from_ref(&api), "kitesurf").unwrap();
+        check_reach(&api, std::slice::from_ref(&dash), "kitesurf").unwrap();
+
+        let mut thief = worker("thief");
+        thief.d1_databases.push(D1Binding { binding: "X".into(), database: "celeiro-api".into() });
+        assert!(check_reach(&thief, std::slice::from_ref(&api), "kitesurf").unwrap_err().to_string().contains("D1 database celeiro-api"));
+        // The label alone opens nothing: an admin worker without it stays closed.
+        api.labels.clear();
+        assert!(check_reach(&dash, &[api], "kitesurf").is_err());
     }
 
     #[test]

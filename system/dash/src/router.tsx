@@ -11,6 +11,7 @@ import { Nodes } from "./routes/Nodes";
 import { ClusterSettings, GeneralSettings, ObservabilitySettings, UpdatesSettings } from "./routes/Settings";
 import { BucketUsage, StoragePage } from "./routes/Storage";
 import { System } from "./routes/System";
+import { Users } from "./routes/Users";
 import { WorkerDeployments, WorkerLayout, WorkerMetrics, WorkerOverview, WorkerSettings } from "./routes/Worker";
 import { Workers } from "./routes/Workers";
 
@@ -62,6 +63,7 @@ const tree = root.addChildren([
     createRoute({ getParentRoute: s, path: "/", component: GeneralSettings }),
     createRoute({ getParentRoute: s, path: "/updates", component: UpdatesSettings }),
     createRoute({ getParentRoute: s, path: "/observability", component: ObservabilitySettings }),
+    createRoute({ getParentRoute: s, path: "/users", component: Users }),
   ]),
 ]);
 

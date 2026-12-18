@@ -225,9 +225,10 @@ pub fn render(workers: &[LocalWorker<'_>], paths: RenderOptions<'_>) -> Result<S
     let empty = Resources::default();
     let res = paths.resources.unwrap_or(&empty);
     resources(&mut out, &manifests, &names, res, paths.outbound)?;
-    // Each worker, and whether it has admin access to SYS: deploys refuse a
-    // call to one from a worker without, but one deployed before would keep it.
-    let deployed: BTreeMap<&str, bool> = manifests.iter().map(|m| (m.name.as_str(), m.sys == Some(SysAccess::Admin))).collect();
+    // Each worker, and whether only workers with admin access to SYS may
+    // call it: deploys refuse a call to one from a worker without, but one
+    // deployed before would keep it.
+    let deployed: BTreeMap<&str, bool> = manifests.iter().map(|m| (m.name.as_str(), celeiro_storage::admins_only(m))).collect();
     for (i, w) in workers.iter().enumerate() {
         worker::define(&mut out, i, w, &deployed, &classes, &workflow_owner, res)?;
     }

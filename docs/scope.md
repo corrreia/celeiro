@@ -113,8 +113,10 @@ Works:
   OpenTelemetry push (workerd's traces and logs, and celeiro's metrics,
   each node its own) to a collector named in the cluster's settings, SYS and a dashboard
   Worker;
-- an API with logins (Better Auth), shaped as Cloudflare's, and a CLI that
-  deploys through it without the bucket's credentials ([api.md](api.md));
+- an API with logins (Better Auth), shaped as Cloudflare's, a CLI that
+  deploys through it without the bucket's credentials, and the dashboard on
+  it, behind its login; a cluster made by deploy/terraform installs them
+  itself and gives the link that makes the first admin ([api.md](api.md));
 - S3-compatible stores (keys, a keys file, EKS Pod Identity, an ECS task
   role), Google Cloud Storage (a service account key or the metadata server,
   so GKE Workload Identity) and Azure Blob Storage (an account key or AKS
@@ -139,13 +141,9 @@ the store), changing `CELEIRO_KMS` once secrets are sealed.
 
 ## Next
 
-Started: an API Worker with logins and a CLI that deploys through it
-([api.md](api.md)). One account, admins and read-only users.
-
 1. Accounts in the core: every Worker, host and resource belongs to one;
    resource names are per account; bindings to another account's Workers or
    resources are refused.
-2. The dashboard on the API, behind its login; `api` installed with the
-   cluster (`celeiro system install`, Terraform giving the setup link).
-3. Roles per account, and tokens scoped to one.
-4. Quotas and admission control per account.
+2. Roles per account, and tokens scoped to one. Today: one account, admins
+   and read-only users ([api.md](api.md)).
+3. Quotas and admission control per account.

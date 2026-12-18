@@ -1,14 +1,14 @@
 # SYS
 
-celeiro's API for system Workers such as the dashboard. A Worker gets it
-through a `sys` grant, which only the CLI, with the bucket's credentials, can
-give:
+celeiro's API for system Workers: the [API](api.md) people sign in to is
+one, with an `admin` grant, and the dashboard reads the nodes' heartbeats
+with a `read` one. A Worker gets it through a `sys` grant, which only the
+node-side CLI, with the bucket's credentials, can give:
 
 ```sh
-celeiro system install dashboard --host dash.celeiro.example.com   # built, from the release; kept up to date
-# or from a checkout:
-npm ci --prefix system/dash     # the dashboard is a Vite app: deploy runs its build
-celeiro deploy -c system/dash --host dash.celeiro.example.com --sys admin
+celeiro system install api          # built, from the release; kept up to date
+# or a Worker of yours:
+celeiro deploy -c ops --sys admin   # or --sys read
 ```
 
 A granted Worker gets `env.SYS`, a workerd `wrapped` binding:
@@ -70,4 +70,4 @@ and `.assetsignore` are read as `celeiro deploy` reads them. It is what
 - Each node writes `nodes/<node>.json` (health, per-Worker request counts and
   latency histogram) every 10 s. `nodes.list()`, the cluster's metrics and the dashboard
   read these; nodes do not query each other.
-- The dashboard has no login yet. Keep it on a trusted network.
+- SYS has no users: whoever holds a grant may do all it allows. People, and what each may do, are the [API](api.md)'s.

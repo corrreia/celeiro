@@ -69,6 +69,8 @@ module "celeiro" {
   ops_cidrs       = var.ops_cidrs
   github_mirror   = var.github_mirror
   env             = var.env
+  dashboard_host  = var.dashboard_host
+  api_host        = var.api_host
 
   depends_on = [aws_route_table_association.public, aws_vpc_endpoint.s3]
 }

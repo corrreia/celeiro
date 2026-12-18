@@ -16,7 +16,15 @@ export const CLI_CLIENT = "celeiro-cli";
 /** What API tokens start with, which tells them from session tokens. */
 export const TOKEN_PREFIX = "cel_";
 
-export const origin = (env: Env, url: URL) => (env.PUBLIC_URL ? new URL(env.PUBLIC_URL).origin : url.origin);
+/**
+ * The origin people reach this request at. TLS ends at the load balancer, so
+ * the scheme is the one it says it saw. The host is the request's: the API's
+ * own, or the dashboard's, which hands its /api/auth and /client/v4 here.
+ */
+export function origin(req: Request, url: URL): string {
+  const proto = req.headers.get("x-forwarded-proto")?.split(",")[0].trim();
+  return `${proto === "https" || proto === "http" ? proto : url.protocol.slice(0, -1)}://${url.host}`;
+}
 
 function options(env: Env, base: string) {
   return {

@@ -10,6 +10,7 @@ import { useClusterState, useSettings } from "./api";
 export const SYSTEM_LABEL = "celeiro.system";
 
 export const ROLES: Record<string, { label: string; does: string }> = {
+  api: { label: "API", does: "Signs people in and acts on the cluster for them: what this dashboard and the CLI call." },
   dashboard: { label: "Dashboard", does: "This dashboard." },
   browser: { label: "Browsers", does: "Runs the headless browsers every browser binding reaches." },
   admin: { label: "Cluster admin", does: "Has admin access to SYS: deploys, deletes and changes settings." },

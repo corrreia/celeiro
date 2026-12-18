@@ -161,6 +161,17 @@ struct ServeArgs {
     /// a node watches a new version before it counts as good.
     #[arg(long, env = "CELEIRO_UPDATE_SOAK", default_value_t = 900)]
     update_soak: u64,
+    /// Have the cluster install the API itself, served at this hostname
+    /// (`celeiro system install api`, done once by the first node).
+    #[arg(long, env = "CELEIRO_API_HOST")]
+    api_host: Option<String>,
+    /// The same for the dashboard, and the API it needs.
+    #[arg(long, env = "CELEIRO_DASH_HOST")]
+    dash_host: Option<String>,
+    /// With either: the SHA-256, in hex, of the token that makes the first
+    /// admin at `/setup#token=<token>`.
+    #[arg(long, env = "CELEIRO_SETUP_TOKEN_SHA256")]
+    setup_token_sha256: Option<String>,
     /// How often to check the bucket for deploys, in seconds.
     #[arg(long, env = "CELEIRO_POLL_INTERVAL", default_value_t = 2)]
     poll_interval: u64,
@@ -289,7 +300,7 @@ struct DeployArgs {
     #[arg(long)]
     new: bool,
     /// Write what would be uploaded to this file (a .tar.gz) instead: how a
-    /// release carries the dashboard, built (`celeiro system install`).
+    /// release carries the API and the dashboard, built (`celeiro system install`).
     #[arg(long, hide = true)]
     out: Option<PathBuf>,
 }
@@ -489,27 +500,33 @@ enum SystemCmd {
         #[command(flatten)]
         bucket: BucketArgs,
     },
-    /// Deploys the dashboard (from this celeiro's release) or the browser
-    /// worker (Kitesurf, from its image), and has celeiro keep it up to date.
-    /// An existing worker of that name keeps its hosts, labels and vars.
+    /// Deploys the API or the dashboard (from this celeiro's release) or the
+    /// browser worker (Kitesurf, from its image), and has celeiro keep it up
+    /// to date. An existing worker of that name keeps its hosts, labels,
+    /// secrets and vars. The dashboard calls the API: install that first.
     Install {
         #[command(flatten)]
         bucket: BucketArgs,
         #[arg(value_enum)]
         role: system::Role,
-        /// The worker's name: dash, or the cluster's browser worker.
+        /// The worker's name: api, dash, or the cluster's browser worker.
         #[arg(long)]
         name: Option<String>,
         /// Hostname to route to it (repeatable).
         #[arg(long = "host")]
         hosts: Vec<String>,
-        /// A celeiro version for the dashboard, a Kitesurf tag for the
+        /// A celeiro version for the API and the dashboard, a Kitesurf tag for the
         /// browser worker. Defaults to this celeiro's, and Kitesurf's latest.
         #[arg(long)]
         version: Option<String>,
         /// A package `celeiro deploy --out` wrote, instead of a release.
         #[arg(long, hide = true)]
         package: Option<PathBuf>,
+        /// For the API: the SHA-256, in hex, of a token of your making.
+        /// Whoever opens `/setup#token=<token>` on the API's or the
+        /// dashboard's host makes the first admin; it works once.
+        #[arg(long, env = "CELEIRO_SETUP_TOKEN_SHA256")]
+        setup_token_sha256: Option<String>,
     },
 }
 
@@ -769,7 +786,9 @@ async fn main() -> Result<()> {
         Cmd::UpdateGuard { install_dir } => upgrade::guard(&install_dir),
         Cmd::System { cmd } => match cmd {
             SystemCmd::Status { bucket } => system::status(&Store::connect(&bucket.resolve()?)?).await,
-            SystemCmd::Install { bucket, role, name, hosts, version, package } => system::install(&Store::connect(&bucket.resolve()?)?, role, name, &hosts, version, package).await,
+            SystemCmd::Install { bucket, role, name, hosts, version, package, setup_token_sha256 } => {
+                system::install(&Store::connect(&bucket.resolve()?)?, role, name, &hosts, version, package, setup_token_sha256).await
+            }
         },
         Cmd::Updates { bucket } => {
             let store = Store::connect(&bucket.resolve()?)?;
@@ -930,6 +949,9 @@ async fn serve(a: ServeArgs) -> Result<()> {
         workerd_bin,
         workerd_version,
         install_dir,
+        api_host,
+        dash_host,
+        setup_token_sha256,
         update_interval,
         update_soak,
         poll_interval,
@@ -995,6 +1017,7 @@ async fn serve(a: ServeArgs) -> Result<()> {
     };
     let restart = Arc::new(tokio::sync::Notify::new());
     let system_interval = updates.interval;
+    let system_boot = system::Bootstrap { api_host, dash_host, setup_token_sha256 };
     let upgrader = upgrade::Updater {
         node: node_name.clone(),
         dir: install_dir.map(std::path::absolute).transpose()?,
@@ -1067,7 +1090,7 @@ async fn serve(a: ServeArgs) -> Result<()> {
             std::future::pending::<Result<()>>().await
         } => r,
         r = async {
-            system::run(store.clone(), node_name.clone(), system_interval).await;
+            system::run(store.clone(), node_name.clone(), system_interval, system_boot).await;
             Ok(())
         } => r,
         r = celeiro_ops::serve(ops_listen, stats.clone(), node_name.clone()) => r,

@@ -20,15 +20,17 @@ const TABS = [
   { value: "", label: "General" },
   { value: "updates", label: "Updates" },
   { value: "observability", label: "Observability" },
+  { value: "users", label: "Users", admin: true },
 ];
 
 /** /settings: the tab bar, then the tab. */
 export function ClusterSettings() {
   const tab = useLocation({ select: (l) => l.pathname.split("/")[2] ?? "" });
+  const admin = useAdmin();
   return (
     <>
       <nav className="sticky top-(--header-height) z-10 flex h-(--header-height) shrink-0 items-center justify-between gap-3 border-b border-kumo-line bg-kumo-canvas px-4">
-        <Tabs variant="segmented" value={tab} tabs={TABS.map((t) => ({ ...t, nativeButton: false, render: <AppLink href={t.value ? `/settings/${t.value}` : "/settings"} /> }))} />
+        <Tabs variant="segmented" value={tab} tabs={TABS.filter((t) => admin || !t.admin).map(({ value, label }) => ({ value, label, nativeButton: false, render: <AppLink href={value ? `/settings/${value}` : "/settings"} /> }))} />
         <LinkButton href={docs("running.md")} target="_blank" rel="noreferrer" variant="secondary">
           View docs
         </LinkButton>

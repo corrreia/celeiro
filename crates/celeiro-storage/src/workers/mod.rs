@@ -35,7 +35,7 @@ mod validate;
 pub use bindings::*;
 pub use manifest::*;
 pub use names::*;
-pub use reach::check_reach;
+pub use reach::{API_ROLE, SYSTEM_LABEL, admins_only, check_reach};
 pub use reads::*;
 pub use usage::*;
 use validate::*;

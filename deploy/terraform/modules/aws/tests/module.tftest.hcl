@@ -98,3 +98,14 @@ run "internal_https" {
     error_message = "only your network reaches it"
   }
 }
+
+run "installs_the_dashboard" {
+  command = plan
+  variables {
+    dashboard_host = "dash.example.com"
+  }
+  assert {
+    condition     = module.bootstrap.env.CELEIRO_DASH_HOST == "dash.example.com" && !contains(keys(module.bootstrap.env), "CELEIRO_API_HOST")
+    error_message = "the nodes are told the dashboard's hostname, and install it themselves"
+  }
+}

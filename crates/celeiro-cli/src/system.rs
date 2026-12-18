@@ -1,16 +1,21 @@
-//! The system workers celeiro installs and keeps up to date: the dashboard,
-//! built into each celeiro release (`celeiro-dash.tar.gz`), and the browser
-//! worker, Kitesurf, from its image on ghcr.io.
+//! The system workers celeiro installs and keeps up to date: the API and the
+//! dashboard, built into each celeiro release (`celeiro-api.tar.gz`,
+//! `celeiro-dash.tar.gz`), and the browser worker, Kitesurf, from its image
+//! on ghcr.io.
 //!
 //! `celeiro system install` deploys one and writes its record,
 //! `cluster/system/<role>.json`: celeiro updates only what has one. Then the
-//! first node (by name) moves it on: the dashboard once every node runs a
-//! new celeiro, as its API may need the new nodes; Kitesurf when it tags a
-//! release. A version workerd refuses on any node is rolled back and never
-//! taken again. Each keeps its last versions only: Kitesurf's are 130 MB.
+//! first node (by name) moves it on: the API and the dashboard once every
+//! node runs a new celeiro, as they may need the new nodes; Kitesurf when it
+//! tags a release. A version workerd refuses on any node is rolled back and
+//! never taken again. Each keeps its last versions only: Kitesurf's are 130 MB.
 //!
-//! The rest of the worker is the admin's: its hosts, labels, SYS access and
-//! the values of its vars are kept across updates.
+//! A node told the hosts (`CELEIRO_API_HOST`, `CELEIRO_DASH_HOST`) installs
+//! the API and the dashboard itself, once: how a cluster made by
+//! deploy/terraform gets them with nobody logging in to a node.
+//!
+//! The rest of the worker is the admin's: its hosts, labels, secrets and the
+//! values of its vars are kept across updates.
 
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -22,6 +27,7 @@ use celeiro_runtime::updates::{Install, Releases, agree_on_sha, now_ms, peers, p
 use celeiro_storage::{
     Assets, CeleiroVersion, DeployMode, Module, ModuleKind, Store, SysAccess, SystemMode, Upload, WorkerManifest, system_key,
 };
+pub use celeiro_storage::SYSTEM_LABEL;
 use serde::Deserialize;
 
 use crate::upgrade::REPO;
@@ -29,8 +35,13 @@ use crate::upgrade::REPO;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The release asset holding the dashboard, built.
 pub const DASH_ASSET: &str = "celeiro-dash.tar.gz";
-/// The label marking the cluster's own workers, with their role.
-pub const SYSTEM_LABEL: &str = "celeiro.system";
+/// The release asset holding the API worker, built.
+pub const API_ASSET: &str = "celeiro-api.tar.gz";
+/// The dashboard's binding to the API worker (system/dash/wrangler.jsonc).
+const API_BINDING: &str = "API";
+/// The API worker's secrets (system/api/src/env.ts).
+const AUTH_SECRET: &str = "BETTER_AUTH_SECRET";
+const SETUP_SECRET: &str = "SETUP_TOKEN_SHA256";
 const KITESURF: &str = "cloudflare/kitesurf";
 const REGISTRY: &str = "https://ghcr.io";
 /// Versions kept of each system worker, besides the live one.
@@ -268,17 +279,31 @@ fn env_default(env: &str, name: &str) -> Option<String> {
 /* ---------- installing ---------- */
 
 /// What `celeiro system install` names.
-#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, clap::ValueEnum)]
 pub enum Role {
+    Api,
     Dashboard,
     Browser,
 }
 
+/// Every role, in the order they are installed and updated: the dashboard calls the API.
+const ROLES: [Role; 3] = [Role::Api, Role::Dashboard, Role::Browser];
+
 impl Role {
     pub fn as_str(self) -> &'static str {
         match self {
+            Role::Api => celeiro_storage::API_ROLE,
             Role::Dashboard => "dashboard",
             Role::Browser => "browser",
+        }
+    }
+
+    /// The release asset of a worker that comes with celeiro.
+    fn asset(self) -> Option<&'static str> {
+        match self {
+            Role::Api => Some(API_ASSET),
+            Role::Dashboard => Some(DASH_ASSET),
+            Role::Browser => None,
         }
     }
 }
@@ -287,19 +312,19 @@ impl Role {
 /// a Kitesurf tag for the browser worker), with its SHA-256.
 async fn fetch(store: &Store, role: Role, version: &str) -> Result<(Package, String)> {
     let mirror = store.cluster_settings().await?.updates.and_then(|u| u.mirror);
-    match role {
-        Role::Dashboard => {
+    match role.asset() {
+        Some(asset) => {
             let releases = Releases::new(mirror.as_deref())?;
-            let tgz = releases.download(REPO, version, DASH_ASSET).await?;
-            let sums = releases.download(REPO, version, &format!("{DASH_ASSET}.sha256")).await?;
+            let tgz = releases.download(REPO, version, asset).await?;
+            let sums = releases.download(REPO, version, &format!("{asset}.sha256")).await?;
             let sha = sha256_hex(&tgz);
             let want = String::from_utf8_lossy(&sums).split_whitespace().next().unwrap_or_default().to_string();
             if sha != want {
-                bail!("{DASH_ASSET} of {version}: SHA-256 {sha}, the release says {want}");
+                bail!("{asset} of {version}: SHA-256 {sha}, the release says {want}");
             }
             Ok((Package::unpack(&tgz)?, sha))
         }
-        Role::Browser => {
+        None => {
             let files = Registry::new().await?.files(version).await?;
             let mut all = Vec::new();
             for (p, b) in &files {
@@ -311,29 +336,44 @@ async fn fetch(store: &Store, role: Role, version: &str) -> Result<(Package, Str
     }
 }
 
+/// The worker celeiro installed as the API, if it did.
+async fn api_worker(store: &Store) -> Result<Option<String>> {
+    Ok(store.update_target(&system_key(Role::Api.as_str())).await?.and_then(|t| t.worker))
+}
+
 /// Deploys `pkg` as `name`, keeping what the admin set on the live worker.
 /// Returns the version deployed.
 async fn deploy(store: &Store, role: Role, name: &str, pkg: Package, hosts: &[String]) -> Result<String> {
     let Package { mut manifest, upload } = pkg;
     manifest.name = name.to_string();
     manifest.version = uuid::Uuid::now_v7().to_string();
-    match store.get_worker(name).await? {
-        Some(live) => {
-            manifest.hosts = live.hosts;
-            manifest.sys = live.sys;
-            manifest.labels = live.labels;
-            // The admin's values win, but for the version Kitesurf reports;
-            // vars the new version dropped go.
-            for (k, v) in live.vars {
-                if k == "KITESURF_VERSION" {
-                    continue;
-                }
-                if let Some(slot) = manifest.vars.get_mut(&k) {
-                    *slot = v;
-                }
+    if let Some(live) = store.get_worker(name).await? {
+        manifest.hosts = live.hosts;
+        manifest.sys = live.sys;
+        manifest.labels = live.labels;
+        // The admin's values win, but for the version Kitesurf reports;
+        // vars the new version dropped go.
+        for (k, v) in live.vars {
+            if k == "KITESURF_VERSION" {
+                continue;
+            }
+            if let Some(slot) = manifest.vars.get_mut(&k) {
+                *slot = v;
             }
         }
-        None => manifest.sys = (role == Role::Dashboard).then_some(SysAccess::Admin),
+    }
+    // What each needs, whatever it had: the API acts on the cluster for the
+    // people it signs in; the dashboard only reads the nodes' heartbeats.
+    manifest.sys = match role {
+        Role::Api => Some(SysAccess::Admin),
+        Role::Dashboard => Some(SysAccess::Read),
+        Role::Browser => manifest.sys,
+    };
+    if role == Role::Dashboard {
+        let api = api_worker(store).await?.context("the dashboard needs the API: `celeiro system install api` first")?;
+        for s in manifest.services.iter_mut().filter(|s| s.binding == API_BINDING) {
+            s.service = api.clone();
+        }
     }
     for h in hosts {
         if !manifest.hosts.contains(h) {
@@ -346,25 +386,40 @@ async fn deploy(store: &Store, role: Role, name: &str, pkg: Package, hosts: &[St
 }
 
 /// `celeiro system install`: deploys `role` and has celeiro keep it up to date.
-pub async fn install(store: &Store, role: Role, name: Option<String>, hosts: &[String], version: Option<String>, package: Option<std::path::PathBuf>) -> Result<()> {
+/// `setup_token_sha256` (the API's) is the hash of the token that makes the first admin.
+pub async fn install(store: &Store, role: Role, name: Option<String>, hosts: &[String], version: Option<String>, package: Option<std::path::PathBuf>, setup_token_sha256: Option<String>) -> Result<()> {
     let key = system_key(role.as_str());
-    let name = name.unwrap_or_else(|| match role {
-        Role::Dashboard => "dash".into(),
-        Role::Browser => store_browser_default(),
-    });
-    let (pkg, version, sha) = match (package, role) {
+    if let Some(h) = &setup_token_sha256 {
+        if role != Role::Api {
+            bail!("--setup-token-sha256 is the API's");
+        }
+        if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+            bail!("--setup-token-sha256: expected the SHA-256 of the token, 64 hex digits");
+        }
+    }
+    let name = match name {
+        Some(n) => n,
+        // Where it is installed already, or its usual name.
+        None => match (store.update_target(&key).await?.and_then(|t| t.worker), role) {
+            (Some(n), _) => n,
+            (None, Role::Api) => "api".into(),
+            (None, Role::Dashboard) => "dash".into(),
+            (None, Role::Browser) => store_browser_default(),
+        },
+    };
+    let (pkg, version, sha) = match (package, role.asset()) {
         (Some(p), _) => {
             let tgz = std::fs::read(&p).with_context(|| format!("reading {}", p.display()))?;
             let pkg = Package::unpack(&tgz)?;
             // A package built here: the version this celeiro is.
             (pkg, version.unwrap_or_else(|| VERSION.into()), sha256_hex(&tgz))
         }
-        (None, Role::Dashboard) => {
+        (None, Some(_)) => {
             let v = version.unwrap_or_else(|| VERSION.into());
             let (pkg, sha) = fetch(store, role, &v).await?;
             (pkg, v, sha)
         }
-        (None, Role::Browser) => {
+        (None, None) => {
             let v = match version {
                 Some(v) => v,
                 None => Registry::new().await?.latest().await?,
@@ -377,6 +432,16 @@ pub async fn install(store: &Store, role: Role, name: Option<String>, hosts: &[S
         eprintln!("warning: browser bindings use {}; `celeiro settings browser {name}` points them here", store_browser(store).await?);
     }
     let deployed = deploy(store, role, &name, pkg, hosts).await?;
+    if role == Role::Api {
+        let has = store.get_worker(&name).await?.map(|m| m.secrets.iter().flat_map(|r| r.names.clone()).collect::<Vec<_>>()).unwrap_or_default();
+        // The key its sessions are signed with: made once, known to nobody.
+        if !has.iter().any(|n| n == AUTH_SECRET) {
+            store.set_secret(&name, AUTH_SECRET, Some(&random_hex(32)?)).await.context("giving the API its session key (nodes need CELEIRO_KMS to hold secrets)")?;
+        }
+        if let Some(h) = &setup_token_sha256 {
+            store.set_secret(&name, SETUP_SECRET, Some(&h.to_ascii_lowercase())).await?;
+        }
+    }
     store
         .change_update_target(&key, |t| {
             t.from = Some(t.version.clone()).filter(|v| !v.is_empty() && *v != version);
@@ -393,9 +458,16 @@ pub async fn install(store: &Store, role: Role, name: Option<String>, hosts: &[S
     Ok(())
 }
 
+/// `bytes` random bytes, in hex.
+fn random_hex(bytes: usize) -> Result<String> {
+    let mut b = vec![0u8; bytes];
+    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).context("reading /dev/urandom")?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
 fn source(role: Role) -> &'static str {
     match role {
-        Role::Dashboard => "celeiro",
+        Role::Api | Role::Dashboard => "celeiro",
         Role::Browser => "Kitesurf",
     }
 }
@@ -412,7 +484,7 @@ async fn store_browser(store: &Store) -> Result<String> {
 pub async fn status(store: &Store) -> Result<()> {
     let mode = store.cluster_settings().await?.updates.map(|u| u.system).unwrap_or_default();
     println!("system workers: {}", if mode == SystemMode::Auto { "kept up to date" } else { "not updated (celeiro settings system auto)" });
-    for role in [Role::Dashboard, Role::Browser] {
+    for role in ROLES {
         match store.update_target(&system_key(role.as_str())).await? {
             Some(t) => {
                 println!("\n{}: {} ({} {})", role.as_str(), t.worker.as_deref().unwrap_or("?"), source(role), t.version);
@@ -431,8 +503,69 @@ pub async fn status(store: &Store) -> Result<()> {
 
 /* ---------- on a node ---------- */
 
-/// Every `interval`, on the first node: moves each system worker on.
-pub async fn run(store: Store, node: String, interval: Duration) {
+/// What a node is told to install by itself (`celeiro serve`): the hosts of
+/// the API and the dashboard, and the hash of the first admin's setup token.
+#[derive(Clone, Default)]
+pub struct Bootstrap {
+    pub api_host: Option<String>,
+    pub dash_host: Option<String>,
+    pub setup_token_sha256: Option<String>,
+}
+
+impl Bootstrap {
+    fn wanted(&self) -> Vec<(Role, Option<&String>)> {
+        let mut out = Vec::new();
+        if self.api_host.is_some() || self.dash_host.is_some() {
+            out.push((Role::Api, self.api_host.as_ref()));
+        }
+        if self.dash_host.is_some() {
+            out.push((Role::Dashboard, self.dash_host.as_ref()));
+        }
+        out
+    }
+}
+
+/// How often a node asked to install the API and the dashboard tries, until it has.
+const BOOTSTRAP_RETRY: Duration = Duration::from_secs(30);
+
+/// On the first node: installs what `boot` asks for and the cluster lacks.
+/// Returns whether nothing is left to install. What is installed is never
+/// touched: its hosts and the rest are the admin's from then on.
+async fn bootstrap(store: &Store, node: &str, boot: &Bootstrap) -> Result<bool> {
+    let mut missing = Vec::new();
+    for (role, host) in boot.wanted() {
+        if store.update_target(&system_key(role.as_str())).await?.and_then(|t| t.worker).is_none() {
+            missing.push((role, host));
+        }
+    }
+    if missing.is_empty() {
+        return Ok(true);
+    }
+    let nodes = peers(store).await?;
+    if !nodes.iter().any(|p| p.node == node) || place(&nodes, node) != 0 {
+        return Ok(false);
+    }
+    for (role, host) in missing {
+        tracing::info!(role = role.as_str(), host = host.map(String::as_str).unwrap_or("none"), "installing a system worker, as this node was told to");
+        let setup = boot.setup_token_sha256.clone().filter(|_| role == Role::Api);
+        install(store, role, None, host.map(std::slice::from_ref).unwrap_or_default(), None, None, setup).await?;
+    }
+    Ok(true)
+}
+
+/// On the first node: installs what `boot` asks for, then every `interval`
+/// moves each system worker on.
+pub async fn run(store: Store, node: String, interval: Duration, boot: Bootstrap) {
+    if !boot.wanted().is_empty() {
+        loop {
+            tokio::time::sleep(BOOTSTRAP_RETRY).await;
+            match bootstrap(&store, &node, &boot).await {
+                Ok(true) => break,
+                Ok(false) => {}
+                Err(e) => tracing::warn!(error = %format!("{e:#}"), "installing the system workers failed; trying again"),
+            }
+        }
+    }
     loop {
         tokio::time::sleep(interval).await;
         if let Err(e) = step(&store, &node).await {
@@ -450,14 +583,21 @@ async fn step(store: &Store, node: &str) -> Result<()> {
     if place(&nodes, node) != 0 {
         return Ok(());
     }
-    for role in [Role::Dashboard, Role::Browser] {
+    for role in ROLES {
         let key = system_key(role.as_str());
         let Some(t) = store.update_target(&key).await? else { continue };
         let Some(name) = t.worker.clone() else { continue };
         let want = match role {
-            // Once every node runs this celeiro: the dashboard may use what it added.
-            Role::Dashboard if nodes.iter().all(|p| p.celeiro_version == VERSION) => VERSION.to_string(),
-            Role::Dashboard => continue,
+            // Once every node runs this celeiro: they may use what it added.
+            Role::Api | Role::Dashboard if !nodes.iter().all(|p| p.celeiro_version == VERSION) => continue,
+            // A dashboard from before the API: it stays as it is until the API is installed.
+            Role::Dashboard if api_worker(store).await?.is_none() => {
+                if t.version != VERSION {
+                    tracing::warn!(worker = %name, "the dashboard is not updated: this version needs the API (`celeiro system install api`)");
+                }
+                continue;
+            }
+            Role::Api | Role::Dashboard => VERSION.to_string(),
             Role::Browser => {
                 let latest = Registry::new().await?.latest().await?;
                 if t.latest.as_deref() != Some(&latest) {
@@ -522,6 +662,19 @@ async fn update(store: &Store, node: &str, role: Role, key: &str, name: &str, fr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_node_is_told_what_to_install() {
+        let wanted = |api: Option<&str>, dash: Option<&str>| {
+            let b = Bootstrap { api_host: api.map(String::from), dash_host: dash.map(String::from), setup_token_sha256: None };
+            b.wanted().into_iter().map(|(r, h)| (r, h.cloned())).collect::<Vec<_>>()
+        };
+        assert_eq!(wanted(None, None), []);
+        assert_eq!(wanted(Some("api.example.com"), None), [(Role::Api, Some("api.example.com".to_string()))]);
+        // The dashboard calls the API: it comes first, with no host of its own.
+        assert_eq!(wanted(None, Some("dash.example.com")), [(Role::Api, None), (Role::Dashboard, Some("dash.example.com".to_string()))]);
+        assert_eq!(ROLES[0], Role::Api);
+    }
 
     #[test]
     fn package_round_trips() {

@@ -25,4 +25,6 @@ module "celeiro" {
   s3_secret_access_key = var.s3_secret_access_key
   github_mirror        = var.github_mirror
   env                  = var.env
+  dashboard_host       = var.dashboard_host
+  api_host             = var.api_host
 }

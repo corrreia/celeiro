@@ -59,11 +59,12 @@ writes config.
 
 ### Workers on top
 
-Ordinary Workers; `system/dash` has a `--sys admin` grant.
+Ordinary Workers; `system/api` has a `--sys admin` grant, `system/dash` a `read` one.
 
 | Worker | Uses |
 |---|---|
-| `system/dash` | `env.SYS`: dashboard, versions, rollback |
+| `system/api` | `env.SYS`, D1: logins, and Cloudflare's API paths for the CLI and the dashboard ([api.md](api.md)) |
+| `system/dash` | a service binding to `api`, D1, a cron: the dashboard and its request history |
 | `examples/demo` | a Durable Object, D1, R2, KV, a queue, a cron trigger |
 
 ## Generations and the cluster

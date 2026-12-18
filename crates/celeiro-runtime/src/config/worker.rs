@@ -217,13 +217,13 @@ fn bindings(m: &WorkerManifest, deployed: &BTreeMap<&str, bool>, wfs: &[&Workflo
         ));
     }
     for b in &m.services {
-        let Some(&admin) = deployed.get(b.service.as_str()) else {
+        let Some(&admins_only) = deployed.get(b.service.as_str()) else {
             // Deploys check the target exists; it was deleted since.
             tracing::warn!(worker = %m.name, binding = %b.binding, service = %b.service, "service binding to a worker that is not deployed; leaving it out");
             continue;
         };
-        if admin && m.sys != Some(SysAccess::Admin) && b.service != m.name {
-            tracing::warn!(worker = %m.name, binding = %b.binding, service = %b.service, "service binding to a worker with admin access to SYS, from one without; leaving it out");
+        if admins_only && m.sys != Some(SysAccess::Admin) && b.service != m.name {
+            tracing::warn!(worker = %m.name, binding = %b.binding, service = %b.service, "service binding to a worker only admins of SYS may call, from one that is not; leaving it out");
             continue;
         }
         let mut d = format!("(name = {}", q(&b.service));

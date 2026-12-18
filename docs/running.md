@@ -63,6 +63,8 @@ changed with `celeiro settings`, `env.SYS.settings` or the dashboard
 | `CELEIRO_OUTBOUND_ALLOW` | `public` | what Workers' `fetch()` and `connect()` reach: CIDRs, `public`, `private`, `local`, `network` (workerd's `allow`) |
 | `CELEIRO_OUTBOUND_DENY` | none | CIDRs carved out of the allowed ones |
 | `CELEIRO_OUTBOUND_CA` | none | PEM file of CAs trusted besides the browser ones |
+| `CELEIRO_DASH_HOST`, `CELEIRO_API_HOST` | none | hostnames: the cluster installs the dashboard and the API itself ([system workers](#system-workers)) |
+| `CELEIRO_SETUP_TOKEN_SHA256` | none | with them: the SHA-256 of the token that makes the first admin |
 | `CELEIRO_DOCKER_SOCKET` | none | Docker's socket, for Durable Objects' containers; the node must share Docker's host network |
 | `CELEIRO_CONTAINER_EGRESS_IMAGE` | `cloudflare/proxy-everything:main` | the sidecar workerd puts beside each container |
 | `CELEIRO_KMS` | none | the KMS whose key seals workers' secrets ([below](#secrets)); without it they are `null` |
@@ -141,18 +143,25 @@ install by hand (or new VMs): 0.5 has no updater.
 
 ### System workers
 
-The dashboard and the browser worker are workers like any other, but celeiro
-can install them and keep them up to date:
+The API, the dashboard and the browser worker are workers like any other,
+but celeiro can install them and keep them up to date:
 
 ```sh
-celeiro system install dashboard --host dash.example.com   # from this celeiro's release
+celeiro system install api                                 # from this celeiro's release
+celeiro system install dashboard --host dash.example.com   # the same; it calls the API, so that comes first
 celeiro system install browser                             # Kitesurf, from its image
 celeiro system status                                      # what celeiro keeps up to date
 celeiro settings system off                                # stop updating them
 ```
 
-Each celeiro release carries the dashboard built (`celeiro-dash.tar.gz`):
-once every node runs a new celeiro, the first node deploys its dashboard,
+A node told `CELEIRO_DASH_HOST` (and `CELEIRO_API_HOST`, for a hostname of
+the API's own) installs the first two by itself, once: the first node, when
+the cluster has neither. `CELEIRO_SETUP_TOKEN_SHA256` goes with them: the
+hash of the token that makes the first admin ([api.md](api.md#installing-it)).
+
+Each celeiro release carries the API and the dashboard built
+(`celeiro-api.tar.gz`, `celeiro-dash.tar.gz`): once every node runs a new
+celeiro, the first node deploys them, the API first,
 whose API may need the new nodes. Kitesurf has no GitHub releases; it tags
 its image, `ghcr.io/cloudflare/kitesurf`, almost every day. The first node
 looks for a new tag every `CELEIRO_UPDATE_INTERVAL`, downloads the image's

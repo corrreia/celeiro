@@ -76,8 +76,9 @@ export async function main(argv: string[]): Promise<number> {
     }
     throw new CliError(`no command \`${words.join(" ")}\`\n\n${help(depth > 0 ? words.slice(0, depth) : [])}`);
   } catch (e) {
-    if (e instanceof CliError) {
-      note(`celeiro: ${e.message}`);
+    // A mistake of the person's: ours, or Node's argument parser's.
+    if (e instanceof CliError || String((e as { code?: unknown }).code).startsWith("ERR_PARSE_ARGS_")) {
+      note(`celeiro: ${(e as Error).message}`);
       return 1;
     }
     throw e;

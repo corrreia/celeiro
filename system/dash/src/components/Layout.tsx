@@ -27,15 +27,19 @@ import {
   MagnifyingGlassIcon,
   MoonIcon,
   ShippingContainerIcon,
+  SignOutIcon,
   StackIcon,
   SunIcon,
+  UserCircleIcon,
 } from "@phosphor-icons/react";
 import type { Icon } from "@phosphor-icons/react";
-import { Breadcrumbs, Button, CommandPalette, LinkButton, LinkProvider, Sidebar, Toasty } from "@cloudflare/kumo";
-import { useClusterState } from "../api";
+import { Breadcrumbs, Button, CommandPalette, DropdownMenu, Empty, Input, LinkButton, LinkProvider, Sidebar, Toasty } from "@cloudflare/kumo";
+import type { Me } from "../api";
+import { useChangePassword, useClusterState, useSession, useSignOut } from "../api";
 import { ago } from "../format";
 import { useSystem } from "../system";
-import { AppLink, SearchContext, Status, cn, docs } from "./ui";
+import { Login } from "../routes/Login";
+import { AppLink, FormDialog, SearchContext, Status, cn, docs, useToast } from "./ui";
 
 type Leaf = { to: string; label: string; icon: Icon };
 type Group = { label: string; icon: Icon; items: Leaf[] };
@@ -188,7 +192,7 @@ function Crumbs() {
 
 function Live() {
   const { data, isError, dataUpdatedAt } = useClusterState();
-  if (isError) return <Status tone="bad">SYS unreachable</Status>;
+  if (isError) return <Status tone="bad">API unreachable</Status>;
   if (!data) return null;
   const up = data.nodes.filter((n) => !n.stale && n.health === "ready").length;
   return (
@@ -258,7 +262,74 @@ function Search({ open, onClose }: { open: boolean; onClose: () => void }) {
   );
 }
 
+function PasswordDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const change = useChangePassword();
+  const toast = useToast();
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  useEffect(() => {
+    setCurrent("");
+    setNext("");
+  }, [open]);
+  return (
+    <FormDialog
+      open={open}
+      onClose={onClose}
+      title="Change password"
+      action="Change"
+      valid={!!current && next.length >= 12}
+      busy={change.isPending}
+      onSubmit={() => change.mutate({ currentPassword: current, newPassword: next }, { onSuccess: () => (toast("Password changed; other sessions are signed out"), onClose()), onError: (e) => toast(e.message, true) })}
+    >
+      <Input type="password" label="Current password" autoComplete="current-password" className="w-full" value={current} onChange={(e) => setCurrent(e.target.value)} />
+      <Input type="password" label="New password" autoComplete="new-password" className="w-full" value={next} onChange={(e) => setNext(e.target.value)} description="12 characters or more." />
+    </FormDialog>
+  );
+}
+
+/** Who is signed in, and the way out. */
+function Account({ me }: { me: Me }) {
+  const signOut = useSignOut();
+  const [password, setPassword] = useState(false);
+  return (
+    <>
+      <DropdownMenu>
+        <DropdownMenu.Trigger render={<Button variant="ghost" shape="square" aria-label={`Signed in as ${me.email}`} icon={UserCircleIcon} />} />
+        <DropdownMenu.Content align="end">
+          <div className="grid gap-0.5 px-2 py-1.5">
+            <span className="font-medium text-kumo-default">{me.email}</span>
+            <span className="text-sm text-kumo-subtle">{me.role === "admin" ? "Admin" : "User: read only"}</span>
+          </div>
+          <DropdownMenu.Separator />
+          <DropdownMenu.Item icon={KeyIcon} onClick={() => setPassword(true)}>
+            Change password
+          </DropdownMenu.Item>
+          <DropdownMenu.Item icon={SignOutIcon} onClick={() => signOut.mutate()}>
+            Sign out
+          </DropdownMenu.Item>
+        </DropdownMenu.Content>
+      </DropdownMenu>
+      <PasswordDialog open={password} onClose={() => setPassword(false)} />
+    </>
+  );
+}
+
+/** The app for someone signed in; the sign-in screen otherwise. */
 export function Layout() {
+  const session = useSession();
+  if (session.isLoading) return null;
+  if (session.isError) {
+    return (
+      <div className="grid h-full place-items-center">
+        <Empty title="The API is unreachable" description={session.error.message} />
+      </div>
+    );
+  }
+  if (!session.data) return <Login />;
+  return <Shell me={session.data} />;
+}
+
+function Shell({ me }: { me: Me }) {
   const [search, setSearch] = useState(false);
   const [dark, toggleTheme] = useTheme();
   useEffect(() => {
@@ -282,10 +353,11 @@ export function Layout() {
                 <Crumbs />
                 <div className="ml-auto flex shrink-0 items-center gap-1">
                   <Live />
-                  <LinkButton variant="ghost" icon={BookOpenIcon} href={docs("sys.md")} target="_blank" rel="noreferrer">
+                  <LinkButton variant="ghost" icon={BookOpenIcon} href={docs("api.md")} target="_blank" rel="noreferrer">
                     Docs
                   </LinkButton>
                   <Button variant="ghost" shape="square" aria-label={dark ? "Light theme" : "Dark theme"} icon={dark ? SunIcon : MoonIcon} onClick={toggleTheme} />
+                  <Account me={me} />
                 </div>
               </header>
               <main className="flex grow flex-col">

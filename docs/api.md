@@ -7,50 +7,79 @@ bucket's credentials, to deploy.
 | | |
 |---|---|
 | `system/api` | the `api` Worker: signs people in, answers the API, calls [SYS](sys.md) as an admin |
+| `system/dash` | the dashboard: the same API, in a browser |
 | `system/api/openapi.yaml` | the API's description; the Worker's routes and the CLI's commands are checked against it |
 | `cli` | the CLI, in TypeScript (`npm run build` gives `dist/celeiro.mjs`, Node 22.18 or later) |
 
 The node-side `celeiro` binary keeps its commands (`deploy`, `secret`,
-`list`, ...): they need the bucket, and are what installs the API in the
-first place.
+`list`, ...): they need the bucket's credentials, and are the way in when
+the API is not.
 
-Early: one account, two roles, and the dashboard does not use it yet.
+Early: one account and two roles.
 
 ## Installing it
 
+A cluster made by [deploy/terraform](../deploy/terraform/README.md) with a
+`dashboard_host` installs both itself, and `terraform output -raw setup_url`
+is the link below. By hand, with the bucket's credentials:
+
 ```sh
-npm ci --prefix system/api
-celeiro deploy -c system/api --host api.celeiro.example.com --sys admin
-
-# The key sessions are signed with:
-openssl rand -base64 32 | tr -d '\n' | celeiro secret put BETTER_AUTH_SECRET --name api
-
 # A setup token, to create the first admin; the cluster keeps only its hash:
 TOKEN=$(openssl rand -hex 24)
-echo -n "$TOKEN" | sha256sum | cut -d' ' -f1 | tr -d '\n' | celeiro secret put SETUP_TOKEN_SHA256 --name api
-echo "https://api.celeiro.example.com/setup#token=$TOKEN"
+celeiro system install api --setup-token-sha256 "$(echo -n "$TOKEN" | sha256sum | cut -d' ' -f1)"
+celeiro system install dashboard --host dash.celeiro.example.com
+echo "https://dash.celeiro.example.com/setup#token=$TOKEN"
 ```
 
 Open the link, choose an email and a password: that is the first admin. The
 token works once, and only while the cluster has no user; after that
-`/setup` refuses everyone. Nothing has a default password.
+`/setup` refuses everyone. Nothing has a default password. Then sign in to
+the dashboard, and add the others under Settings → Users.
+
+`system install` takes both from this celeiro's release and keeps them up to
+date ([running](running.md#system-workers)); the API gets the key its
+sessions are signed with there, made once and sealed with the Workers'
+secrets (nodes need `CELEIRO_KMS`). Nodes do the same by themselves when
+told the hostnames: `CELEIRO_DASH_HOST`, `CELEIRO_API_HOST` and
+`CELEIRO_SETUP_TOKEN_SHA256` in their environment, which is what the
+Terraform modules write.
+
+The dashboard's hostname serves the API too (`/client/v4`, `/api/auth`,
+`/setup`, `/device`): its Worker hands those to the API over a service
+binding, so one hostname is enough, for the CLI as well. `--host
+api.celeiro.example.com` on the API gives it one of its own.
+
+From a checkout: `celeiro deploy -c system/api --sys admin --label
+celeiro.system=api`, the secrets `BETTER_AUTH_SECRET` (any long random text)
+and `SETUP_TOKEN_SHA256` with `celeiro secret put --name api`, then `celeiro
+deploy -c system/dash --sys read`.
+
+A cluster that had the dashboard before the API: it stays as it was, with no
+login, until `celeiro system install api`; then the first node moves it to
+the one that signs people in.
 
 | Variable or secret of `api` | |
 |---|---|
 | `BETTER_AUTH_SECRET` (secret) | required; without it the Worker answers 503 |
 | `SETUP_TOKEN_SHA256` (secret) | the SHA-256 of the setup token, in hex; without it there is no setup |
-| `PUBLIC_URL` | the API's URL as people reach it, when the `Host` it sees is another |
-| `TRUSTED_ORIGINS` | origins, comma-separated, whose pages may call the API with a session cookie (a dashboard on another host) |
+| `TRUSTED_ORIGINS` | origins, comma-separated, whose pages may call the API with a session cookie: a page of yours on another host, not the dashboard, which calls it as its own origin |
 
 Users, sessions and tokens live in the Worker's D1 database, `celeiro-api`.
-Only system Workers can bind it (`reach.rs`).
+No other Worker can bind it. Any Worker may call the API by a service
+binding, as the dashboard does: it asks each request who sends it
+([naming](naming.md)).
+
+TLS ends at the load balancer, so the API takes the scheme people use from
+`X-Forwarded-Proto`: session cookies are `Secure` behind HTTPS.
 
 ## Signing in
 
 [Better Auth](https://better-auth.com) under `/api/auth/*`: email and
 password, sessions, API tokens (`cel_...`), and the device flow (RFC 8628)
-for the CLI. Signing up is closed: an admin creates users (Better Auth's
-admin endpoints, `/api/auth/admin/*`).
+for the CLI. Signing up is closed: an admin adds people in the dashboard
+(Settings → Users, which is Better Auth's admin endpoints,
+`/api/auth/admin/*`), with a password to give them; they change it once
+signed in.
 
 A request is who its `Authorization: Bearer` says: an API token, or a
 session's token. A browser's session cookie counts too, and then a request
@@ -79,7 +108,7 @@ Cloudflare's API, where Cloudflare has one: the same paths under
 | `/accounts/{id}/workers/scripts[/{name}]` | list, get, upload (`PUT`), delete; `/content`, `/versions`, `/deployments`, `/secrets` |
 | `/accounts/{id}/hyperdrive/configs`, `/mtls_certificates` | as Cloudflare's |
 | `/accounts/{id}/analytics_engine/sql` | Analytics Engine's SQL API |
-| `/accounts/{id}/celeiro/...` | what Cloudflare has no name for: `nodes`, `updates`, `settings`, `inventory`, `analytics/datasets` |
+| `/accounts/{id}/celeiro/...` | what Cloudflare has no name for: `nodes`, `updates`, `settings`, `inventory`, `analytics/datasets`, and one var of a Worker (`workers/{name}/vars/{var}`) |
 
 `openapi.yaml` has every operation. Not Cloudflare's API whole: a client
 written for Cloudflare works only as far as these paths go.
@@ -99,10 +128,11 @@ A deploy through the API keeps the Worker's SYS grant and cannot give one:
 
 ```sh
 cd cli && npm ci && npm run build      # bin/celeiro.js runs it
-celeiro login api.celeiro.example.com  # shows a code; approve it in a browser
+celeiro login dash.celeiro.example.com # shows a code; approve it in a browser
 celeiro deploy                         # the project in this directory
 celeiro workers list
 celeiro workers secrets put demo API_KEY < key.txt
+celeiro workers vars put demo LIMIT --value 5
 celeiro workers deployments create demo --versions '[{"version_id":"<version>","percentage":100}]'   # roll back
 ```
 
@@ -127,11 +157,21 @@ operation with `x-forge-require-confirmation` wants `--yes`. Adding an
 operation to the API is: the route, its entry in `openapi.yaml`, `npm run
 generate`.
 
+## The dashboard
+
+`system/dash` is the same API in a browser: the app calls `/client/v4` and
+`/api/auth` on its own origin, and every change is made as the person
+signed in. Its Worker changes nothing in the cluster itself: it hands those
+paths to the API, and keeps the request history (a week, per minute, in its
+D1 database), for which it reads the nodes' heartbeats with a `read` grant
+to [SYS](sys.md).
+
 ## Working on it
 
 ```sh
 (cd system/api && npm ci && npx tsc --noEmit && npm test)
 (cd cli && npm ci && npx tsc --noEmit && npm test)
+(cd system/dash && npm ci && npm run check)
 ```
 
 The tests check that the Worker's routes, the description and the CLI's

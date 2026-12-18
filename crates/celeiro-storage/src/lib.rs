@@ -20,6 +20,7 @@ pub use settings::{BrowserSettings, ClusterSettings, DEFAULT_BROWSER_WORKER, Otl
 pub use updates::{CELEIRO_TARGET_KEY, SystemMode, system_key, CeleiroMode, CeleiroSettings, CeleiroVersion, UpdateFailure, UpdateSettings, UpdateTarget, WORKERD_TARGET_KEY, WorkerdMode, WorkerdSettings, WorkerdVersion};
 pub use conformance::{CheckResult, run_conformance};
 pub use workers::{
+    API_ROLE, SYSTEM_LABEL, admins_only,
     AnalyticsEngineBinding, Assets, Conflict, ContainerConfig, D1Binding, HyperdriveBinding, MtlsBinding, DeployMode, DurableObjectBinding, DurableObjectClass, KvNamespaceBinding,
     MAX_ASSET_BYTES, MAX_ASSET_FILES, MAX_MODULES, Module, ModuleKind, QueueBinding, ServiceBinding, Upload,
     WorkerLoaderBinding, validate_file_path, version_timestamp,

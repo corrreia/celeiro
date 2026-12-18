@@ -36,3 +36,9 @@ output "network_tag" {
 output "backend_service" {
   value = one(google_compute_backend_service.router[*].id)
 }
+
+output "setup_url" {
+  description = "With dashboard_host or api_host: open it once the hostname reaches the cluster, to choose the first admin's email and password. It works once. `terraform output -raw setup_url`."
+  value       = module.bootstrap.setup_url
+  sensitive   = true
+}

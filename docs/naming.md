@@ -22,10 +22,12 @@ guarantees, and a fourth for its own workers:
   rollbacks, shown by `celeiro list` and the dashboard, and filter
   `celeiro list --label k=v` and `GET /workers?label=k=v`.
 - **Only a worker with admin access to SYS reaches one.** Such a worker
-  (the dashboard) deploys and deletes every other, so a worker without that
+  deploys and deletes every other, so a worker without that
   access may not call it, bind its Durable Objects or Workflows, or share a
   KV namespace, D1 database, R2 bucket or queue with it: the deploy fails,
   whichever of the two comes second, and a node leaves out a service binding
-  that slipped through. Likewise the browser worker (Kitesurf) is reached
+  that slipped through. The API worker (`celeiro.system=api`) is the one
+  that may be called, by a service binding, as it asks each request who
+  sends it; its data stays closed. Likewise the browser worker (Kitesurf) is reached
   through `browser` bindings, which keep its limits, and never by a service
   or Durable Object binding.

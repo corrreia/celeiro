@@ -295,6 +295,13 @@ resource "azurerm_key_vault_secret" "storage_key" {
 
 # --- Nodes ---------------------------------------------------------------
 
+# The dashboard and the API, installed by the first node, and the first admin's link.
+module "bootstrap" {
+  source         = "../bootstrap"
+  dashboard_host = var.dashboard_host
+  api_host       = var.api_host
+}
+
 module "cloud_init" {
   source        = "../cloud-init"
   github_mirror = var.github_mirror
@@ -305,7 +312,7 @@ module "cloud_init" {
     CELEIRO_KMS           = "azure-keyvault-key://${local.vault}/${azurerm_key_vault_key.secrets.name}"
     # Long enough for a load balancer's probe to see 503.
     CELEIRO_DRAIN_SECONDS = "15"
-  }, var.env)
+  }, module.bootstrap.env, var.env)
   packages = var.extra_packages
   files = concat([{
     path        = "/usr/local/sbin/celeiro-azure-storage-key"

@@ -30,6 +30,13 @@ resource "proxmox_download_file" "debian" {
   overwrite    = false
 }
 
+# The dashboard and the API, installed by the first node, and the first admin's link.
+module "bootstrap" {
+  source         = "../bootstrap"
+  dashboard_host = var.dashboard_host
+  api_host       = var.api_host
+}
+
 module "cloud_init" {
   source              = "../cloud-init"
   count               = var.node_count
@@ -54,6 +61,7 @@ module "cloud_init" {
       CELEIRO_CLUSTER_ADVERTISE = local.ula[count.index]
       CELEIRO_OPS_LISTEN        = "[${local.ula[count.index]}]:8081"
     },
+    module.bootstrap.env,
     var.env,
   )
 }
