@@ -2,6 +2,7 @@
 // any other; the dashboard only shows them apart, so that Workers lists the
 // ones people deploy.
 
+import { useMemo } from "react";
 import type { Manifest } from "../shared/types";
 import { DEFAULT_BROWSER_WORKER } from "../shared/types";
 import { useClusterState, useSettings } from "./api";
@@ -26,10 +27,13 @@ export function useSystem() {
   const state = useClusterState();
   const settings = useSettings();
   const browserWorker = settings.data?.browser?.worker ?? DEFAULT_BROWSER_WORKER;
-  const roles = new Map<string, string>();
-  for (const w of state.data?.workers ?? []) {
-    const r = systemRole(w, browserWorker);
-    if (r) roles.set(w.name, r);
-  }
+  const roles = useMemo(() => {
+    const roles = new Map<string, string>();
+    for (const w of state.data?.workers ?? []) {
+      const r = systemRole(w, browserWorker);
+      if (r) roles.set(w.name, r);
+    }
+    return roles;
+  }, [state.data, browserWorker]);
   return { roles, browserWorker, ready: !!state.data && !settings.isLoading };
 }

@@ -10,6 +10,7 @@ import { useClusterState, useInventory } from "../api";
 import { colors, useDark } from "../components/charts";
 import { AppLink, AsideSection, DataTable, Kv, ListPage, Loading, SearchToolbar, docs } from "../components/ui";
 import { ago, bytes, compact } from "../format";
+import { useSystem } from "../system";
 
 type Kind = "classes" | "kv" | "d1" | "r2" | "queues" | "workflows";
 
@@ -90,16 +91,19 @@ export function StoragePage({ kind }: { kind: Kind }) {
   const state = useClusterState();
   const [q, setQ] = useState("");
   const [page, setPage] = useState(1);
+  const { roles } = useSystem();
 
   // Which workers bind each name, and named resources no inventory row has yet (empty ones).
+  // What only the cluster's own workers keep is theirs, and listed with them (System).
   const rows = useMemo(() => {
+    const own = (r: Named & { users: string[] }) => (k.owned ? !!r.worker && roles.has(r.worker) : r.users.length > 0 && r.users.every((u) => roles.has(u)));
     const users = new Map<string, Set<string>>();
     for (const m of state.data?.workers ?? []) for (const n of k.usedBy(m)) (users.get(n) ?? users.set(n, new Set()).get(n)!).add(m.name);
     const list: (Named & { users: string[] })[] = (inv.data?.[kind] ?? []).map((r) => ({ ...r, users: [...(users.get(r.name) ?? [])] }));
     for (const [name, u] of users) if (!list.some((r) => r.name === name)) list.push({ name, objects: 0, bytes: 0, durable_objects: 0, users: [...u] });
     const needle = q.trim().toLowerCase();
-    return list.filter((r) => !needle || r.name.toLowerCase().includes(needle) || r.worker?.includes(needle) || r.users.some((u) => u.includes(needle))).sort((a, b) => a.name.localeCompare(b.name));
-  }, [inv.data, state.data, kind, k, q]);
+    return list.filter((r) => !own(r)).filter((r) => !needle || r.name.toLowerCase().includes(needle) || r.worker?.includes(needle) || r.users.some((u) => u.includes(needle))).sort((a, b) => a.name.localeCompare(b.name));
+  }, [inv.data, state.data, kind, k, q, roles]);
 
   const totals = rows.reduce((s, r) => ({ bytes: s.bytes + r.bytes, objects: s.objects + r.objects, dos: s.dos + r.durable_objects }), { bytes: 0, objects: 0, dos: 0 });
   const shown = rows.slice((page - 1) * PER_PAGE, page * PER_PAGE);

@@ -8,6 +8,7 @@ import { CaretRightIcon, ChartLineIcon, CodeIcon, CubeIcon, DatabaseIcon, HardDr
 import { Badge, Empty, InputGroup, LayerCard, RefreshButton, Table } from "@cloudflare/kumo";
 import type { Range } from "../../shared/types";
 import { useClusterState, useInventory, useSeries, useTop } from "../api";
+import { useSystem } from "../system";
 import { Legend, RequestsChart, StatusChart, statusSeries, useDark, colors } from "../components/charts";
 import { Centered } from "../components/Layout";
 import { ChartCard, Metric } from "../components/metrics";
@@ -47,6 +48,7 @@ export function Home() {
   const openSearch = useOpenSearch();
   const state = useClusterState();
   const inv = useInventory();
+  const { roles } = useSystem();
   const series = useSeries(range);
   const top = useTop(range);
 
@@ -54,7 +56,7 @@ export function Home() {
   const nodes = useMemo(() => (state.data?.nodes ?? []).filter((n) => !n.stale).sort((a, b) => a.node.localeCompare(b.node)), [state.data]);
   const busiest = useMemo(() => Object.entries(top.data ?? {}).sort((a, b) => b[1].requests - a[1].requests).slice(0, 8), [top.data]);
   const used = inv.data ? Object.values(inv.data.areas).reduce((s, a) => s + a.bytes, 0) : null;
-  const objects = inv.data ? inv.data.classes.reduce((s, c) => s + c.durable_objects, 0) : 0;
+  const objects = inv.data ? inv.data.classes.filter((c) => !c.worker || !roles.has(c.worker)).reduce((s, c) => s + c.durable_objects, 0) : 0;
   const d = series.data;
   const t = d?.totals;
   const props = { points: d?.points ?? [], range, step: d?.step_ms ?? 0, loading: !d, height: 200 };
