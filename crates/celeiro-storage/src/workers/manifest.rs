@@ -167,6 +167,31 @@ pub enum ModuleKind {
     Json,
 }
 
+impl ModuleKind {
+    /// wrangler's default module rules, by extension (workerd's `kind_of`).
+    pub fn of_extension(ext: &str) -> Option<Self> {
+        match ext {
+            "js" | "mjs" => Some(Self::EsModule),
+            "cjs" => Some(Self::CommonJs),
+            "wasm" => Some(Self::Wasm),
+            "txt" | "html" | "sql" => Some(Self::Text),
+            "bin" => Some(Self::Data),
+            _ => None,
+        }
+    }
+
+    /// A module's kind by its name: the config's `rules` (extension and
+    /// kind), then wrangler's defaults.
+    pub fn of_name(name: &str, rules: &[(String, ModuleKind)]) -> Option<Self> {
+        let file = name.rsplit('/').next().unwrap_or(name);
+        rules
+            .iter()
+            .find(|(ext, _)| file.ends_with(&format!(".{ext}")))
+            .map(|(_, k)| *k)
+            .or_else(|| Self::of_extension(file.rsplit_once('.')?.1))
+    }
+}
+
 /// A module besides the main one, by its name as the main module imports it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Module {

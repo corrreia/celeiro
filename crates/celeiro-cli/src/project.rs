@@ -135,30 +135,11 @@ pub fn bundle(root: &Path, main: &Path, settings: &Esbuild, loaders: &[(String, 
     result
 }
 
-/// wrangler's default module rules, by extension (workerd's `kind_of`).
-fn default_kind(ext: &str) -> Option<ModuleKind> {
-    match ext {
-        "js" | "mjs" => Some(ModuleKind::EsModule),
-        "cjs" => Some(ModuleKind::CommonJs),
-        "wasm" => Some(ModuleKind::Wasm),
-        "txt" | "html" | "sql" => Some(ModuleKind::Text),
-        "bin" => Some(ModuleKind::Data),
-        _ => None,
-    }
-}
-
 /// `main` and the modules beside it, as they are: `"no_bundle": true`.
 /// `rules` come before wrangler's defaults.
 pub fn unbundled(main: &Path, rules: &[(String, ModuleKind)]) -> Result<Bundle> {
     let main = std::path::absolute(main)?;
-    let kind = |p: &Path| {
-        let name = p.file_name()?.to_str()?;
-        rules
-            .iter()
-            .find(|(ext, _)| name.ends_with(&format!(".{ext}")))
-            .map(|(_, k)| *k)
-            .or_else(|| default_kind(p.extension()?.to_str()?))
-    };
+    let kind = |p: &Path| ModuleKind::of_name(p.file_name()?.to_str()?, rules);
     if !matches!(main.extension().and_then(|e| e.to_str()), Some("js" | "mjs")) {
         bail!("main: {}: must be a .js or .mjs ES module under \"no_bundle\"", main.display());
     }

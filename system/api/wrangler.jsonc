@@ -1,0 +1,13 @@
+// celeiro's API: the cluster's control plane, for the CLI and the dashboard.
+// A Worker with admin access to SYS that signs people in (Better Auth, in
+// its own D1 database) and answers Cloudflare's API paths (/client/v4/...).
+//
+//   npm ci --prefix system/api
+//   celeiro deploy -c system/api --host api.celeiro.example.com --sys admin
+{
+  "name": "api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "d1_databases": [{ "binding": "DB", "database_name": "celeiro-api", "database_id": "celeiro-api" }]
+}

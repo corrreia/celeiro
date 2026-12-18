@@ -1,0 +1,32 @@
+{
+  "name": "celeiro",
+  "version": "0.5.1",
+  "description": "The CLI of a celeiro cluster: sign in, deploy Workers, run the cluster's API.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "celeiro": "bin/celeiro.js"
+  },
+  "files": [
+    "bin",
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "generate": "node generate.ts",
+    "build": "node generate.ts && esbuild src/main.ts --bundle --platform=node --format=esm --target=node22 --external:esbuild --outfile=dist/celeiro.mjs",
+    "check": "tsc --noEmit",
+    "test": "node --test test/*.test.ts",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "esbuild": "^0.28.2"
+  },
+  "devDependencies": {
+    "@cloudflare/forge": "0.5.0",
+    "@types/node": "^22.18.0",
+    "typescript": "^5.9.3"
+  }
+}

@@ -5,7 +5,9 @@
 //!   GET    /workers/<name>                   live manifest
 //!   GET    /workers/<name>/versions          stored versions, newest first
 //!   GET    /workers/<name>/versions/<v>/code source
-//!   PUT    /workers/<name>                   deploy a new version   (admin)
+//!   PUT    /workers/<name>                   deploy a new version   (admin):
+//!                                            JSON, one module; or multipart/form-data,
+//!                                            a project's modules and assets
 //!   GET    /workers/<name>/secrets           secret names (never values)
 //!   PUT    /workers/<name>/secrets/<key>     {"value": "..."}       (admin)
 //!   DELETE /workers/<name>/secrets/<key>                            (admin)
@@ -27,7 +29,10 @@ use std::path::Path;
 use anyhow::Result;
 use bytes::Bytes;
 use celeiro_storage::wrangler::Wrangler;
-use celeiro_storage::{ClusterSettings, HyperdriveOrigin, Conflict, DeployMode, Store, WorkerManifest, validate_worker_name};
+use celeiro_storage::{
+    Assets, ClusterSettings, Conflict, DeployMode, HyperdriveOrigin, MAX_ASSET_BYTES, MAX_ASSET_FILES, MAX_MODULES, Module, ModuleKind, Store, Upload, WorkerManifest, validate_file_path,
+    validate_worker_name,
+};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
 use hyper::header::{CONTENT_TYPE, HeaderValue};
@@ -40,6 +45,9 @@ use crate::unix_http;
 
 /// Deploy bodies carry the code; same cap as a Cloudflare worker upload.
 const MAX_BODY: usize = 10 * 1024 * 1024;
+/// A multipart deploy carries the project's assets too. The node holds it
+/// in memory until it is in the bucket.
+const MAX_UPLOAD: usize = 256 * 1024 * 1024;
 
 pub async fn serve(socket: &Path, store: Store, admin: bool) -> Result<()> {
     let listener = unix_http::bind(socket, None)?;
@@ -51,6 +59,7 @@ pub async fn serve(socket: &Path, store: Store, admin: bool) -> Result<()> {
     .await
 }
 
+#[derive(Debug)]
 struct ApiError(StatusCode, String);
 
 impl ApiError {
@@ -257,7 +266,10 @@ async fn handle(req: Request<Incoming>, store: &Store, admin: bool) -> ApiResult
             );
             Ok(r)
         }
-        (&Method::PUT, ["workers", name]) => deploy(store, name, req).await,
+        (&Method::PUT, ["workers", name]) => match multipart_boundary(&req) {
+            Some(boundary) => upload(store, name, req, boundary).await,
+            None => deploy(store, name, req).await,
+        },
         (&Method::GET, ["workers", name, "secrets"]) => {
             let m = store.get_worker(name).await?.ok_or_else(|| not_found("worker"))?;
             ok(m.secrets.map(|r| r.names).unwrap_or_default())
@@ -397,13 +409,36 @@ async fn handle(req: Request<Incoming>, store: &Store, admin: bool) -> ApiResult
     }
 }
 
-/// `PUT /workers/<name>`: a deploy from a config and one bundled module.
-async fn deploy(store: &Store, name: &str, req: Request<Incoming>) -> ApiResult {
+/// What both kinds of deploy say about the worker besides its files.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UploadSpec {
+    /// The part holding the main module; none for a worker of assets alone.
+    #[serde(default)]
+    main_module: String,
+    config: Value,
+    /// Over the config's, as Cloudflare's upload metadata has them.
+    compatibility_date: Option<String>,
+    compatibility_flags: Option<Vec<String>>,
+    #[serde(default)]
+    hosts: Vec<String>,
+    #[serde(default)]
+    labels: BTreeMap<String, Option<String>>,
+    #[serde(default)]
+    create: bool,
+}
+
+fn bad(e: anyhow::Error) -> ApiError {
+    ApiError::new(StatusCode::BAD_REQUEST, format!("{e:#}"))
+}
+
+/// The manifest of a deploy through SYS, from its config, and whether it
+/// only creates. A SYS deploy never grants SYS: it keeps whatever the CLI
+/// granted. `files` says the request carries the project's files, so the
+/// config may name `assets`.
+async fn manifest_of(store: &Store, name: &str, spec: UploadSpec, files: bool) -> Result<(WorkerManifest, Wrangler, DeployMode), ApiError> {
     validate_worker_name(name)?;
-    let name = name.to_string();
-    let spec: DeploySpec = body_json(req).await?;
-    // A SYS deploy never grants SYS: it keeps whatever the CLI granted.
-    let current = store.get_worker(&name).await?;
+    let current = store.get_worker(name).await?;
     if spec.create && current.is_some() {
         return Err(ApiError::new(StatusCode::CONFLICT, format!("worker {name} exists")));
     }
@@ -415,12 +450,18 @@ async fn deploy(store: &Store, name: &str, req: Request<Incoming>) -> ApiResult 
             None => labels.remove(&k),
         };
     }
-    let bad = |e: anyhow::Error| ApiError::new(StatusCode::BAD_REQUEST, format!("{e:#}"));
-    let config: Wrangler = serde_json::from_value(spec.config)
-        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("invalid config: {e}")))?;
+    let mut config = spec.config;
+    if let (Some(d), Some(c)) = (spec.compatibility_date, config.as_object_mut()) {
+        c.insert("compatibility_date".into(), d.into());
+    }
+    if let (Some(f), Some(c)) = (spec.compatibility_flags, config.as_object_mut()) {
+        c.insert("compatibility_flags".into(), f.into());
+    }
+    let config: Wrangler =
+        serde_json::from_value(config).map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("invalid config: {e}")))?;
     let hosts = Wrangler::deploy_hosts(&spec.hosts, Some(&config)).map_err(bad)?;
     let mut manifest = WorkerManifest {
-        name,
+        name: name.to_string(),
         version: uuid::Uuid::now_v7().to_string(),
         hosts,
         main_module: spec.main_module,
@@ -428,21 +469,134 @@ async fn deploy(store: &Store, name: &str, req: Request<Incoming>) -> ApiResult 
         labels,
         ..Default::default()
     };
-    if let Some(f) = config.project_fields().first() {
-        return Err(ApiError::new(
-            StatusCode::BAD_REQUEST,
-            format!("{f} needs the project's files: deploy it with `celeiro deploy`"),
-        ));
+    if let Some(f) = config.project_fields().into_iter().find(|f| !files || *f != "assets") {
+        let how = if files { "run the build before the upload, and leave the field out" } else { "deploy it with `celeiro deploy`" };
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, format!("{f} needs the project's files: {how}")));
     }
     config.apply(&mut manifest).map_err(bad)?;
     if config.keep_vars {
         store.keep_live_vars(&mut manifest).await?;
     }
     let mode = if spec.create { DeployMode::Create } else { DeployMode::Upsert };
-    let manifest = store
-        .deploy_worker(&manifest, Bytes::from(spec.code), mode)
-        .await?;
+    Ok((manifest, config, mode))
+}
+
+/// `PUT /workers/<name>`, JSON: a deploy from a config and one bundled module.
+async fn deploy(store: &Store, name: &str, req: Request<Incoming>) -> ApiResult {
+    let spec: DeploySpec = body_json(req).await?;
+    let code = Bytes::from(spec.code);
+    let spec = UploadSpec {
+        main_module: spec.main_module,
+        config: spec.config,
+        compatibility_date: None,
+        compatibility_flags: None,
+        hosts: spec.hosts,
+        labels: spec.labels,
+        create: spec.create,
+    };
+    let (manifest, _, mode) = manifest_of(store, name, spec, false).await?;
+    let manifest = store.deploy_worker(&manifest, code, mode).await?;
     tracing::info!(worker = %manifest.name, version = %manifest.version, "deployed via SYS");
+    ok(manifest)
+}
+
+/// The boundary of a multipart/form-data request, if it is one.
+fn multipart_boundary(req: &Request<Incoming>) -> Option<String> {
+    multer::parse_boundary(req.headers().get(CONTENT_TYPE)?.to_str().ok()?).ok()
+}
+
+/// A part of a multipart deploy.
+enum Part {
+    Metadata(Bytes),
+    Asset(String, Bytes),
+    Module(String, Bytes),
+}
+
+async fn parts(body: Bytes, boundary: String) -> Result<Vec<Part>, ApiError> {
+    let invalid = |e: multer::Error| ApiError::new(StatusCode::BAD_REQUEST, format!("invalid multipart body: {e}"));
+    let stream = futures::stream::once(async move { Ok::<_, std::convert::Infallible>(body) });
+    let mut form = multer::Multipart::new(stream, boundary);
+    let mut out = Vec::new();
+    while let Some(field) = form.next_field().await.map_err(invalid)? {
+        let name = field.name().unwrap_or_default().to_string();
+        let file = field.file_name().map(str::to_string);
+        let bytes = field.bytes().await.map_err(invalid)?;
+        out.push(match (name.as_str(), file) {
+            ("metadata", _) => Part::Metadata(bytes),
+            ("assets", Some(path)) => Part::Asset(path, bytes),
+            ("assets", None) => return Err(ApiError::new(StatusCode::BAD_REQUEST, "an assets part needs a filename: the file's path")),
+            ("", _) => return Err(ApiError::new(StatusCode::BAD_REQUEST, "a part without a name")),
+            _ => Part::Module(name, bytes),
+        });
+    }
+    Ok(out)
+}
+
+/// `PUT /workers/<name>`, multipart/form-data: a deploy of a project's
+/// files, as Cloudflare takes a script upload. The `metadata` part is JSON
+/// (`main_module`, `config`: the wrangler.jsonc as an object, and `hosts`,
+/// `labels`, `create`); a part named `assets` is an asset file, its filename
+/// the file's path in the assets directory; every other part is a module,
+/// named by its path, its kind by the config's `rules` and wrangler's
+/// defaults, as under `"no_bundle": true`.
+async fn upload(store: &Store, name: &str, req: Request<Incoming>, boundary: String) -> ApiResult {
+    let body = Limited::new(req.into_body(), MAX_UPLOAD)
+        .collect()
+        .await
+        .map_err(|e| ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, format!("reading body: {e}")))?
+        .to_bytes();
+    let mut spec: Option<UploadSpec> = None;
+    let mut modules = Vec::new();
+    let mut assets = Vec::new();
+    for part in parts(body, boundary).await? {
+        match part {
+            Part::Metadata(b) => {
+                spec = Some(serde_json::from_slice(&b).map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("invalid metadata: {e}")))?)
+            }
+            Part::Asset(path, b) => assets.push((path, b)),
+            Part::Module(name, b) => modules.push((name, b)),
+        }
+    }
+    let spec = spec.ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "no metadata part"))?;
+    let (mut manifest, config, mode) = manifest_of(store, name, spec, true).await?;
+    let code = match modules.iter().position(|(n, _)| *n == manifest.main_module) {
+        Some(i) => modules.swap_remove(i).1,
+        // No main module: a worker of assets alone, as wrangler deploys one.
+        None if manifest.main_module.is_empty() && config.assets.is_some() => Bytes::new(),
+        None => return Err(ApiError::new(StatusCode::BAD_REQUEST, format!("no part named {:?}, the main module", manifest.main_module))),
+    };
+    if modules.len() > MAX_MODULES {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, format!("{} modules beside main; at most {MAX_MODULES}", modules.len())));
+    }
+    if assets.len() > MAX_ASSET_FILES {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, format!("assets: {} files; at most {MAX_ASSET_FILES}", assets.len())));
+    }
+    let rules = config.rule_kinds().map_err(bad)?;
+    modules.sort_by(|a, b| a.0.cmp(&b.0));
+    for (n, _) in &modules {
+        validate_file_path("module name", n).map_err(bad)?;
+        let kind = ModuleKind::of_name(n, &rules)
+            .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, format!("module {n}: no rule gives a file of this extension a type")))?;
+        manifest.modules.push(Module { name: n.clone(), kind });
+    }
+    match &config.assets {
+        Some(a) => {
+            let text = |f: &str| assets.iter().find(|(p, _)| p == f).map(|(_, b)| String::from_utf8_lossy(b).into_owned());
+            let service = a.service_config(text("_headers"), text("_redirects"), text(".assetsignore")).map_err(bad)?;
+            manifest.assets = Some(Assets { binding: a.binding.clone(), config: service, files: assets.len() });
+        }
+        None if !assets.is_empty() => return Err(ApiError::new(StatusCode::BAD_REQUEST, "asset files, but the config has no assets")),
+        None => {}
+    }
+    assets.sort_by(|a, b| a.0.cmp(&b.0));
+    for (path, b) in &assets {
+        validate_file_path("asset path", path).map_err(bad)?;
+        if b.len() > MAX_ASSET_BYTES {
+            return Err(ApiError::new(StatusCode::BAD_REQUEST, format!("asset {path}: {} bytes; at most {MAX_ASSET_BYTES}", b.len())));
+        }
+    }
+    let manifest = store.deploy_upload(&manifest, Upload { code, modules, assets }, mode).await?;
+    tracing::info!(worker = %manifest.name, version = %manifest.version, modules = manifest.modules.len(), "deployed via SYS");
     ok(manifest)
 }
 
@@ -466,4 +620,50 @@ async fn nodes(store: &Store) -> ApiResult {
         out.push(v);
     }
     ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn form(parts: &[(&str, Option<&str>, &str)]) -> Bytes {
+        let mut s = String::new();
+        for (name, file, body) in parts {
+            let file = file.map(|f| format!("; filename=\"{f}\"")).unwrap_or_default();
+            s += &format!("--b\r\ncontent-disposition: form-data; name=\"{name}\"{file}\r\n\r\n{body}\r\n");
+        }
+        Bytes::from(s + "--b--\r\n")
+    }
+
+    #[tokio::test]
+    async fn a_multipart_deploy_is_metadata_modules_and_assets() {
+        let body = form(&[
+            ("metadata", None, "{}"),
+            ("index.js", Some("index.js"), "export default {}"),
+            ("chunks/a.mjs", Some("chunks/a.mjs"), "export {}"),
+            ("assets", Some("img/a.svg"), "<svg/>"),
+        ]);
+        let parts = parts(body, "b".into()).await.unwrap();
+        let seen: Vec<String> = parts
+            .iter()
+            .map(|p| match p {
+                Part::Metadata(b) => format!("metadata {}", b.len()),
+                Part::Module(n, b) => format!("module {n} {}", b.len()),
+                Part::Asset(n, b) => format!("asset {n} {}", b.len()),
+            })
+            .collect();
+        assert_eq!(seen, ["metadata 2", "module index.js 17", "module chunks/a.mjs 9", "asset img/a.svg 6"]);
+
+        let no_path = parts_err(form(&[("assets", None, "x")])).await;
+        assert!(no_path.contains("needs a filename"), "{no_path}");
+        let cut = parts_err(Bytes::from("--b\r\ncontent-disposition: form-data; name=\"a\"\r\n\r\nx")).await;
+        assert!(cut.contains("invalid multipart body"), "{cut}");
+    }
+
+    async fn parts_err(body: Bytes) -> String {
+        match parts(body, "b".into()).await {
+            Ok(_) => "no error".into(),
+            Err(e) => e.1,
+        }
+    }
 }

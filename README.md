@@ -120,6 +120,7 @@ supported yet: `wrangler.toml`; probably never: `secrets_store_secrets`. See
 | [Running nodes](docs/running.md) | systemd, ops port, ports, variables |
 | [Bindings, vars and secrets](docs/bindings.md) | `wrangler.jsonc` fields and per-binding differences |
 | [SYS](docs/sys.md) | API for system Workers |
+| [The API and its CLI](docs/api.md) | logins, Cloudflare's API paths, deploying from anywhere |
 | [Metrics](docs/metrics.md) | the series pushed over OpenTelemetry |
 | [Naming](docs/naming.md) | names, hosts and labels |
 | [What it has held](docs/results.md) | scale, load and failover tests, and what broke |

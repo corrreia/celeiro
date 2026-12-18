@@ -37,6 +37,8 @@ The full rule, goals and non-goals: [docs/scope.md](docs/scope.md).
 | `crates/celeiro-sys` | SYS API, node heartbeats, traces, bucket inventory |
 | `crates/celeiro-ops` | `/livez`, `/readyz`, metrics pushed over OTLP |
 | `system/dash` | the dashboard Worker |
+| `system/api` | the API Worker: logins (Better Auth) and Cloudflare's API paths over SYS; `openapi.yaml` describes it |
+| `cli` | the CLI that speaks that API, in TypeScript; its commands are generated from `openapi.yaml` |
 | `deploy/terraform` | a cluster on Proxmox, AWS, Google Cloud or Azure: a module each, and an example that calls it |
 | `examples/` | small Workers to deploy |
 
@@ -47,6 +49,8 @@ The full rule, goals and non-goals: [docs/scope.md](docs/scope.md).
 cargo test && cargo clippy --all-targets # both must be clean
 node --test crates/celeiro-runtime/src/config/  # Analytics Engine SQL → SQLite
 scripts/check-terraform.sh               # after touching deploy/terraform
+(cd system/api && npx tsc --noEmit && npm test)  # after touching system/api or its openapi.yaml
+(cd cli && npm run generate && npx tsc --noEmit && npm test)  # and after touching cli
 ```
 
 After bumping the pinned workerd (`PINNED_WORKERD`, `scripts/fetch-workerd.sh`,
@@ -66,6 +70,7 @@ commits.
 | [docs/cluster.md](docs/cluster.md) | nodes, Durable Objects, generations, leases |
 | [docs/bindings.md](docs/bindings.md) | what a `wrangler.jsonc` can use, and how deploy builds it |
 | [docs/sys.md](docs/sys.md) | the SYS API |
+| [docs/api.md](docs/api.md) | the API people and the CLI use: logins, roles, the first admin |
 | [docs/metrics.md](docs/metrics.md) | every metric series, and the OTLP collector |
 | [docs/naming.md](docs/naming.md) | the shared namespace: Worker names, hosts, labels |
 | [docs/running.md](docs/running.md) | running nodes |

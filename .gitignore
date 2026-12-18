@@ -9,3 +9,5 @@
 *.tfvars
 .terraform.tfstate.lock.info
 deploy/terraform/modules/*/.terraform.lock.hcl
+node_modules/
+/cli/dist

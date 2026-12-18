@@ -81,6 +81,7 @@ cover the bucket layout, which the binary does not show.
 | `crates/celeiro-cli/src/system.rs` (`kitesurf_package`) | Kitesurf's image (`ghcr.io/cloudflare/kitesurf`): the worker under `/opt/kitesurf`, the `config.capnp` its `scripts/workerd-config.mjs` generates (modules, `fromEnvironment` vars, `workerLoader`, an `AssetWorker` binding, the assets config) and the vars' defaults in `env.sh`; a line celeiro does not know fails the update | Kitesurf publishes a wrangler config or a Build Output |
 | `crates/celeiro-runtime/src/config/browser.js` | The Browser Run binding's protocol, as `@cloudflare/puppeteer` speaks it (`/v1/devtools/browser`, `/v1/sessions`, `/v1/limits`), and Kitesurf's CDP endpoint (`/devtools/browser`) | workerd or Kitesurf implements the binding |
 | `crates/celeiro-runtime/src/config/worker.rs` (containers, Hyperdrive) | `containerEngine.localDocker` and `DurableObjectNamespace.container`, which workerd documents for development; a Hyperdrive password embedded from a file (mode 0600 in the generation's directory), as workerd takes it only in the config | workerd's container engine targets production, or takes Hyperdrive passwords from its environment |
+| `system/api`, `cli` | Cloudflare's API: the paths under `/client/v4`, the envelope, the script upload's multipart form (`metadata`, module parts), as `api.cloudflare.com` and `cf` have them; workerd has no API. Cloudflare's Forge (`@cloudflare/forge`, early) reads the description for the CLI | workerd, or a Cloudflare project, ships a control-plane API to implement or a CLI that takes another base URL and a subset of the API |
 | `crates/celeiro-sys/src/otlp.rs` | `tracing.otlp` with `exportLogs`: workerd's OTLP/JSON exports, forwarded with celeiro's resource attributes; workerd takes one collector | workerd sends to several collectors, or adds resource attributes from config |
 
 ## What to delete when upstream ships
@@ -112,6 +113,8 @@ Works:
   OpenTelemetry push (workerd's traces and logs, and celeiro's metrics,
   each node its own) to a collector named in the cluster's settings, SYS and a dashboard
   Worker;
+- an API with logins (Better Auth), shaped as Cloudflare's, and a CLI that
+  deploys through it without the bucket's credentials ([api.md](api.md));
 - S3-compatible stores (keys, a keys file, EKS Pod Identity, an ECS task
   role), Google Cloud Storage (a service account key or the metadata server,
   so GKE Workload Identity) and Azure Blob Storage (an account key or AKS
@@ -136,10 +139,13 @@ the store), changing `CELEIRO_KMS` once secrets are sealed.
 
 ## Next
 
+Started: an API Worker with logins and a CLI that deploys through it
+([api.md](api.md)). One account, admins and read-only users.
+
 1. Accounts in the core: every Worker, host and resource belongs to one;
    resource names are per account; bindings to another account's Workers or
    resources are refused.
-2. Deploys through the API with per-account tokens, not the bucket's
-   credentials.
-3. Dashboard login, users and roles.
+2. The dashboard on the API, behind its login; `api` installed with the
+   cluster (`celeiro system install`, Terraform giving the setup link).
+3. Roles per account, and tokens scoped to one.
 4. Quotas and admission control per account.

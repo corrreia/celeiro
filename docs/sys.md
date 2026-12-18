@@ -54,6 +54,15 @@ one HTTP/JSON request
 (`GET /workers`, `PUT /workers/<name>`, `POST /workers/<name>/rollback`,
 `GET /nodes`, … — see `crates/celeiro-sys/src/api.rs`).
 
+`PUT /workers/<name>` also takes `multipart/form-data`, as Cloudflare takes
+a script upload: a project's files, not one module. A `metadata` part
+(JSON: `main_module`, `config`, `hosts`, `labels`, `create`), a part per
+module named by its path, and parts named `assets` with each file's path as
+the filename. Modules get their kind from the config's `rules` and
+wrangler's defaults, as under `"no_bundle": true`; `_headers`, `_redirects`
+and `.assetsignore` are read as `celeiro deploy` reads them. It is what
+[the API](api.md) hands its uploads to, through `env.SYS.fetch`.
+
 - Workers without a grant have no `env.SYS`. A `read` grant is wired to a
   socket that refuses writes.
 - Deploys made through SYS keep the target Worker's existing grant and can

@@ -1,0 +1,629 @@
+# celeiro's API, as the `api` Worker answers it (src/routes.ts; a test checks
+# the two agree). The CLI's commands are generated from this file with Forge:
+# `npm run generate` in cli/.
+#
+# Paths, shapes and the envelope are Cloudflare's where Cloudflare has the
+# thing; /accounts/{account_id}/celeiro/... is what only celeiro has. An
+# operationId is `<group>.<method>`: `workers.secrets.put` is
+# `client.workers.secrets.put()` in the SDK and `celeiro workers secrets put`
+# in the CLI.
+openapi: 3.1.0
+info:
+  title: celeiro
+  version: 0.5.1
+  description: The API of a celeiro cluster.
+servers:
+  - url: https://api.celeiro.example.com/client/v4
+security:
+  - token: []
+tags:
+  - { name: user, description: Who is calling, and their API tokens. }
+  - { name: accounts, description: "The cluster's account: one, for now." }
+  - { name: workers, description: "Workers, their versions, deployments and secrets." }
+  - { name: hyperdrive, description: Hyperdrive configs. }
+  - { name: mtls, description: mTLS certificates. }
+  - { name: analytics, description: Analytics Engine. }
+  - { name: nodes, description: "The cluster's nodes." }
+  - { name: updates, description: The versions the cluster runs. }
+  - { name: settings, description: "The cluster's settings." }
+  - { name: inventory, description: What the bucket holds. }
+
+paths:
+  /user:
+    get:
+      operationId: user.get
+      tags: [user]
+      summary: Who is calling
+      responses:
+        "200": { description: The user., content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { result: { $ref: "#/components/schemas/User" } } }] } } } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /user/tokens/verify:
+    get:
+      operationId: user.tokens.verify
+      tags: [user]
+      summary: Verify the token the request carries
+      responses:
+        "200": { description: The token works., content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { result: { type: object, properties: { id: { type: string }, status: { type: string } } } } }] } } } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /user/tokens:
+    get:
+      operationId: user.tokens.list
+      tags: [user]
+      summary: List your API tokens
+      responses:
+        "200": { description: The tokens; never their values., content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { result: { type: array, items: { $ref: "#/components/schemas/Token" } } } }] } } } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: user.tokens.create
+      tags: [user]
+      summary: Create an API token
+      description: The token's value is in the answer and is never shown again.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, description: What the token is for. }
+                expires_on: { type: string, description: "When it stops working (RFC 3339), a day or more from now. Without it, never." }
+      responses:
+        "200": { description: The token and its value., content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { result: { $ref: "#/components/schemas/Token" } } }] } } } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /user/tokens/{token_id}:
+    delete:
+      operationId: user.tokens.delete
+      tags: [user]
+      summary: Delete an API token
+      x-forge-require-confirmation: Whatever uses this token stops working.
+      parameters:
+        - { name: token_id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Deleted., content: { application/json: { schema: { $ref: "#/components/schemas/Envelope" } } } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /accounts:
+    get:
+      operationId: accounts.list
+      tags: [accounts]
+      summary: List accounts
+      responses:
+        "200": { description: The accounts., content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { result: { type: array, items: { $ref: "#/components/schemas/Account" } } } }] } } } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /accounts/{account_id}:
+    get:
+      operationId: accounts.get
+      tags: [accounts]
+      summary: Get an account
+      parameters:
+        - { $ref: "#/components/parameters/account_id" }
+      responses:
+        "200": { description: The account., content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { result: { $ref: "#/components/schemas/Account" } } }] } } } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /accounts/{account_id}/workers/scripts:
+    get:
+      operationId: workers.list
+      tags: [workers]
+      summary: List Workers
+      parameters:
+        - { $ref: "#/components/parameters/account_id" }
+      responses:
+        "200": { description: The deployed Workers., content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { result: { type: array, items: { $ref: "#/components/schemas/Script" } } } }] } } } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /accounts/{account_id}/workers/scripts/{script_name}:
+    get:
+      operationId: workers.get
+      tags: [workers]
+      summary: Get a Worker
+      parameters:
+        - { $ref: "#/components/parameters/account_id" }
+        - { $ref: "#/components/parameters/script_name" }
+      responses:
+        "200": { description: The Worker., content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { result: { $ref: "#/components/schemas/Script" } } }] } } } }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      operationId: workers.upload
+      tags: [workers]
+      summary: Deploy a Worker
+      description: >-
+        A new version, live at once. `metadata.config` is the project's
+        wrangler.jsonc as an object. Every other part is a module, named by
+        its path: the one `metadata.main_module` names is the Worker's main
+        module, and the rest get their type from the config's `rules` and
+        wrangler's defaults. Parts named `assets` are the files of the
+        config's `assets` directory, each with its path as its filename.
+        Admins only.
+      parameters:
+        - { $ref: "#/components/parameters/account_id" }
+        - { $ref: "#/components/parameters/script_name" }
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [metadata]
+              properties:
+                metadata:
+                  type: object
+                  required: [config]
+                  properties:
+                    main_module: { type: string, description: "The part holding the main module; none for a Worker of assets alone." }
+                    compatibility_date: { type: string }
+                    compatibility_flags: { type: array, items: { type: string } }
+                    config: { type: object, additionalProperties: true, description: The wrangler.jsonc. }
+                    hosts: { type: array, items: { type: string }, description: Hostnames to serve the Worker at. }
+                    labels: { type: object, additionalProperties: { type: [string, "null"] }, description: "Labels to set; null removes one." }
+                    create: { type: boolean, description: Fail if the Worker exists. }
+              additionalProperties: { type: string, format: binary }
+      responses:
+        "200": { description: The Worker as deployed., content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { result: { $ref: "#/components/schemas/Script" } } }] } } } }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: workers.delete
+      tags: [workers]
+      summary: Delete a Worker
+      description: Stops serving it everywhere and frees its hostnames. Its versions and data stay stored. Admins only.
+      x-forge-require-confirmation: The Worker stops serving on every node.
+      parameters:
+        - { $ref: "#/components/parameters/account_id" }
+        - { $ref: "#/components/parameters/script_name" }
+      responses:
+        "200": { description: Deleted., content: { application/json: { schema: { $ref: "#/components/schemas/Envelope" } } } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /accounts/{account_id}/workers/scripts/{script_name}/content:
+    get:
+      operationId: workers.content
+      tags: [workers]
+      summary: Download a Worker's main module
+      parameters:
+        - { $ref: "#/components/parameters/account_id" }
+        - { $ref: "#/components/parameters/script_name" }
+        - { name: version_id, in: query, schema: { type: string }, description: A stored version; the live one without it. }
+      responses:
+        "200": { description: The source., content: { application/javascript: { schema: { type: string } } } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /accounts/{account_id}/workers/scripts/{script_name}/versions:
+    get:
+      operationId: workers.versions.list
+      tags: [workers]
+      summary: List a Worker's versions
+      parameters:
+        - { $ref: "#/components/parameters/account_id" }
+        - { $ref: "#/components/parameters/script_name" }
+      responses:
+        "200":
+          description: The stored versions, newest first.
+          content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { result: { type: object, properties: { items: { type: array, items: { $ref: "#/components/schemas/Version" } } } } } }] } } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /accounts/{account_id}/workers/scripts/{script_name}/deployments:
+    get:
+      operationId: workers.deployments.list
+      tags: [workers]
+      summary: List a Worker's deployments
+      description: celeiro serves one version of a Worker everywhere, so there is one deployment.
+      parameters:
+        - { $ref: "#/components/parameters/account_id" }
+        - { $ref: "#/components/parameters/script_name" }
+      responses:
+        "200":
+          description: The deployment.
+          content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { result: { type: object, properties: { deployments: { type: array, items: { $ref: "#/components/schemas/Deployment" } } } } } }] } } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: workers.deployments.create
+      tags: [workers]
+      summary: Make a stored version live
+      description: A rollback, or a roll forward. Admins only.
+      parameters:
+        - { $ref: "#/components/parameters/account_id" }
+        - { $ref: "#/components/parameters/script_name" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [versions]
+              properties:
+                strategy: { type: string, enum: [percentage] }
+                versions:
+                  type: array
+                  description: One version, at 100.
+                  items: { $ref: "#/components/schemas/DeploymentVersion" }
+      responses:
+        "200": { description: The deployment., content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { result: { $ref: "#/components/schemas/Deployment" } } }] } } } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /accounts/{account_id}/workers/scripts/{script_name}/secrets:
+    get:
+      operationId: workers.secrets.list
+      tags: [workers]
+      summary: List a Worker's secrets
+      parameters:
+        - { $ref: "#/components/parameters/account_id" }
+        - { $ref: "#/components/parameters/script_name" }
+      responses:
+        "200": { description: Their names; never their values., content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { result: { type: array, items: { $ref: "#/components/schemas/Secret" } } } }] } } } }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      operationId: workers.secrets.put
+      tags: [workers]
+      summary: Set a secret of a Worker
+      description: Admins only.
+      parameters:
+        - { $ref: "#/components/parameters/account_id" }
+        - { $ref: "#/components/parameters/script_name" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, text]
+              properties:
+                name: { type: string, description: "The binding's name." }
+                text: { type: string, description: The value., x-forge-sensitive: true }
+                type: { type: string, enum: [secret_text] }
+      responses:
+        "200": { description: Set., content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { result: { $ref: "#/components/schemas/Secret" } } }] } } } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /accounts/{account_id}/workers/scripts/{script_name}/secrets/{secret_name}:
+    delete:
+      operationId: workers.secrets.delete
+      tags: [workers]
+      summary: Delete a secret of a Worker
+      description: Admins only.
+      x-forge-require-confirmation: The Worker loses the secret.
+      parameters:
+        - { $ref: "#/components/parameters/account_id" }
+        - { $ref: "#/components/parameters/script_name" }
+        - { name: secret_name, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Deleted., content: { application/json: { schema: { $ref: "#/components/schemas/Envelope" } } } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /accounts/{account_id}/hyperdrive/configs:
+    get:
+      operationId: hyperdrive.list
+      tags: [hyperdrive]
+      summary: List Hyperdrive configs
+      parameters:
+        - { $ref: "#/components/parameters/account_id" }
+      responses:
+        "200": { description: The configs; never their passwords., content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { result: { type: array, items: { $ref: "#/components/schemas/Hyperdrive" } } } }] } } } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: hyperdrive.create
+      tags: [hyperdrive]
+      summary: Create a Hyperdrive config
+      description: Its name is its id. Admins only.
+      parameters:
+        - { $ref: "#/components/parameters/account_id" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - { $ref: "#/components/schemas/HyperdriveSpec" }
+                - { type: object, required: [name], properties: { name: { type: string } } }
+      responses:
+        "200": { description: The config., content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { result: { $ref: "#/components/schemas/Hyperdrive" } } }] } } } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /accounts/{account_id}/hyperdrive/configs/{hyperdrive_id}:
+    get:
+      operationId: hyperdrive.get
+      tags: [hyperdrive]
+      summary: Get a Hyperdrive config
+      parameters:
+        - { $ref: "#/components/parameters/account_id" }
+        - { $ref: "#/components/parameters/hyperdrive_id" }
+      responses:
+        "200": { description: The config., content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { result: { $ref: "#/components/schemas/Hyperdrive" } } }] } } } }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      operationId: hyperdrive.update
+      tags: [hyperdrive]
+      summary: Change a Hyperdrive config
+      description: Without `origin.password` the stored password is kept. Admins only.
+      parameters:
+        - { $ref: "#/components/parameters/account_id" }
+        - { $ref: "#/components/parameters/hyperdrive_id" }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/HyperdriveSpec" } } }
+      responses:
+        "200": { description: The config., content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { result: { $ref: "#/components/schemas/Hyperdrive" } } }] } } } }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: hyperdrive.delete
+      tags: [hyperdrive]
+      summary: Delete a Hyperdrive config
+      description: Refused while a Worker binds it. Admins only.
+      x-forge-require-confirmation: The config and its password are deleted.
+      parameters:
+        - { $ref: "#/components/parameters/account_id" }
+        - { $ref: "#/components/parameters/hyperdrive_id" }
+      responses:
+        "200": { description: Deleted., content: { application/json: { schema: { $ref: "#/components/schemas/Envelope" } } } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /accounts/{account_id}/mtls_certificates:
+    get:
+      operationId: mtls.list
+      tags: [mtls]
+      summary: List mTLS certificates
+      parameters:
+        - { $ref: "#/components/parameters/account_id" }
+      responses:
+        "200": { description: The certificates; never their keys., content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { result: { type: array, items: { $ref: "#/components/schemas/Certificate" } } } }] } } } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: mtls.create
+      tags: [mtls]
+      summary: Upload an mTLS certificate
+      description: Its name is its id. Admins only.
+      parameters:
+        - { $ref: "#/components/parameters/account_id" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, certificates, private_key]
+              properties:
+                name: { type: string }
+                certificates: { type: string, description: "The certificate chain, PEM." }
+                private_key: { type: string, description: "The key, PEM.", x-forge-sensitive: true }
+      responses:
+        "200": { description: The certificate., content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { result: { $ref: "#/components/schemas/Certificate" } } }] } } } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /accounts/{account_id}/mtls_certificates/{mtls_certificate_id}:
+    delete:
+      operationId: mtls.delete
+      tags: [mtls]
+      summary: Delete an mTLS certificate
+      description: Refused while a Worker binds it. Admins only.
+      x-forge-require-confirmation: The certificate and its key are deleted.
+      parameters:
+        - { $ref: "#/components/parameters/account_id" }
+        - { name: mtls_certificate_id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Deleted., content: { application/json: { schema: { $ref: "#/components/schemas/Envelope" } } } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /accounts/{account_id}/analytics_engine/sql:
+    post:
+      operationId: analytics.sql
+      tags: [analytics]
+      summary: Query Analytics Engine
+      description: "Cloudflare's Analytics Engine SQL over one dataset. The answer is the query's result itself, with no envelope: JSON, or text under FORMAT JSONEachRow or TabSeparated."
+      parameters:
+        - { $ref: "#/components/parameters/account_id" }
+      requestBody:
+        required: true
+        content: { text/plain: { schema: { type: string, description: The query. } } }
+      responses:
+        "200": { description: The rows., content: { application/json: { schema: { type: object, additionalProperties: true } } } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /accounts/{account_id}/celeiro/analytics/datasets:
+    get:
+      operationId: analytics.datasets
+      tags: [analytics]
+      summary: List Analytics Engine datasets
+      parameters:
+        - { $ref: "#/components/parameters/account_id" }
+      responses:
+        "200": { description: "Each dataset: its points, and the first and last.", content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { result: { type: array, items: { type: object, additionalProperties: true } } } }] } } } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /accounts/{account_id}/celeiro/nodes:
+    get:
+      operationId: nodes.list
+      tags: [nodes]
+      summary: List nodes
+      parameters:
+        - { $ref: "#/components/parameters/account_id" }
+      responses:
+        "200": { description: "Each node's last heartbeat: health, versions, and requests per Worker.", content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { result: { type: array, items: { type: object, additionalProperties: true } } } }] } } } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /accounts/{account_id}/celeiro/nodes/{node}:
+    delete:
+      operationId: nodes.delete
+      tags: [nodes]
+      summary: Forget a node
+      description: Deletes the heartbeat of a node that is gone. A node that still runs writes it again. Admins only.
+      parameters:
+        - { $ref: "#/components/parameters/account_id" }
+        - { name: node, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Forgotten., content: { application/json: { schema: { $ref: "#/components/schemas/Envelope" } } } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /accounts/{account_id}/celeiro/updates:
+    get:
+      operationId: updates.get
+      tags: [updates]
+      summary: Show the versions the cluster runs
+      parameters:
+        - { $ref: "#/components/parameters/account_id" }
+      responses:
+        "200": { description: "workerd's, celeiro's and the system workers' versions, and the ones that failed.", content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { result: { type: object, additionalProperties: true } } }] } } } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /accounts/{account_id}/celeiro/settings:
+    get:
+      operationId: settings.get
+      tags: [settings]
+      summary: Show the cluster's settings
+      parameters:
+        - { $ref: "#/components/parameters/account_id" }
+      responses:
+        "200": { description: The settings. Header values never come back., content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { result: { type: object, additionalProperties: true } } }] } } } }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      operationId: settings.update
+      tags: [settings]
+      summary: Replace the cluster's settings
+      description: "`otlp_headers` replaces the OTLP headers; without it they are kept. Admins only."
+      parameters:
+        - { $ref: "#/components/parameters/account_id" }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, additionalProperties: true } } }
+      responses:
+        "200": { description: The settings., content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { result: { type: object, additionalProperties: true } } }] } } } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /accounts/{account_id}/celeiro/inventory:
+    get:
+      operationId: inventory.get
+      tags: [inventory]
+      summary: Show what the bucket holds
+      parameters:
+        - { $ref: "#/components/parameters/account_id" }
+      responses:
+        "200": { description: "Storage per area, database, namespace, queue, bucket and class.", content: { application/json: { schema: { allOf: [{ $ref: "#/components/schemas/Envelope" }, { type: object, properties: { result: { type: object, additionalProperties: true } } }] } } } }
+        default: { $ref: "#/components/responses/Error" }
+
+components:
+  securitySchemes:
+    token:
+      type: http
+      scheme: bearer
+      description: An API token (`cel_...`), or a session's token.
+  parameters:
+    account_id: { name: account_id, in: path, required: true, schema: { type: string }, description: "The account: `GET /accounts` lists it." }
+    script_name: { name: script_name, in: path, required: true, schema: { type: string }, description: "The Worker's name." }
+    hyperdrive_id: { name: hyperdrive_id, in: path, required: true, schema: { type: string }, description: "The config's name." }
+  responses:
+    Error:
+      description: What went wrong.
+      content: { application/json: { schema: { $ref: "#/components/schemas/Envelope" } } }
+  schemas:
+    Envelope:
+      type: object
+      required: [success, errors, messages]
+      properties:
+        success: { type: boolean }
+        errors: { type: array, items: { $ref: "#/components/schemas/Message" } }
+        messages: { type: array, items: { $ref: "#/components/schemas/Message" } }
+        result_info:
+          type: object
+          properties: { page: { type: integer }, per_page: { type: integer }, count: { type: integer }, total_count: { type: integer } }
+    Message:
+      type: object
+      required: [code, message]
+      properties: { code: { type: integer }, message: { type: string } }
+    User:
+      type: object
+      required: [id, email]
+      properties: { id: { type: string }, email: { type: string }, name: { type: string }, role: { type: string, enum: [admin, user] } }
+    Account:
+      type: object
+      required: [id, name]
+      properties: { id: { type: string }, name: { type: string } }
+    Token:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        status: { type: string }
+        prefix: { type: string, description: How the value starts. }
+        issued_on: { type: [string, "null"] }
+        expires_on: { type: [string, "null"] }
+        last_used_on: { type: [string, "null"] }
+        value: { type: string, description: "The token itself: only in the answer that creates it.", x-forge-sensitive: true }
+    Script:
+      type: object
+      required: [id]
+      properties:
+        id: { type: string, description: "The Worker's name." }
+        etag: { type: string, description: The live version. }
+        modified_on: { type: string }
+        compatibility_date: { type: string }
+        compatibility_flags: { type: array, items: { type: string } }
+        has_assets: { type: boolean }
+        has_modules: { type: boolean }
+        hosts: { type: array, items: { type: string } }
+        labels: { type: object, additionalProperties: { type: string } }
+        manifest: { type: object, additionalProperties: true, description: "celeiro's manifest of the live version: its bindings, vars and the rest." }
+    Version:
+      type: object
+      required: [id]
+      properties:
+        id: { type: string }
+        metadata: { type: object, properties: { created_on: { type: string }, source: { type: string } } }
+        main_module: { type: string }
+        live: { type: boolean }
+    DeploymentVersion:
+      type: object
+      required: [version_id]
+      properties: { version_id: { type: string }, percentage: { type: number } }
+    Deployment:
+      type: object
+      required: [id]
+      properties:
+        id: { type: string }
+        created_on: { type: string }
+        source: { type: string }
+        strategy: { type: string }
+        versions: { type: array, items: { $ref: "#/components/schemas/DeploymentVersion" } }
+    Secret:
+      type: object
+      required: [name]
+      properties: { name: { type: string }, type: { type: string } }
+    HyperdriveOrigin:
+      type: object
+      properties:
+        scheme: { type: string, enum: [postgresql, mysql] }
+        host: { type: string }
+        port: { type: integer }
+        database: { type: string }
+        user: { type: string }
+        password: { type: string, description: Never returned., x-forge-sensitive: true }
+    HyperdriveSpec:
+      type: object
+      description: The origin, or a connection string (postgres://user:password@host:port/db, or mysql://).
+      properties:
+        origin: { $ref: "#/components/schemas/HyperdriveOrigin" }
+        connection_string: { type: string }
+    Hyperdrive:
+      type: object
+      required: [id]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        origin: { $ref: "#/components/schemas/HyperdriveOrigin" }
+        created_on: { type: string }
+        modified_on: { type: string }
+    Certificate:
+      type: object
+      required: [id]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        certificates: { type: string }
+        subject: { type: string }
+        issuer: { type: string }
+        expires_on: { type: [string, "null"] }
+        uploaded_on: { type: string }
+        ca: { type: boolean }
