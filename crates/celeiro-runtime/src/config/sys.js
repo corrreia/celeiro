@@ -88,6 +88,14 @@ class Sys {
       /** SQL over one dataset, in SQLite's dialect: { meta, data, rows, rows_read }. */
       query: (sql) => analytics.query(sql),
     });
+    this.updates = Object.freeze({
+      /**
+       * The versions the cluster runs: { settings: { workerd: { mode, version? },
+       * celeiro: { mode, version? }, mirror? }, workerd, celeiro }, each of the
+       * last two { version, since_ms, from?, latest?, binaries, failed } or null.
+       */
+      get: () => call("GET", "/updates"),
+    });
     this.settings = Object.freeze({
       /** The cluster's settings, e.g. { otlp: { endpoint, traces, logs, metrics, metrics_interval_s, headers } }; header values are never returned. */
       get: () => call("GET", "/settings"),

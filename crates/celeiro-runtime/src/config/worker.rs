@@ -8,7 +8,7 @@ pub(super) fn define(
     out: &mut Out,
     i: usize,
     w: &LocalWorker<'_>,
-    names: &BTreeSet<&str>,
+    deployed: &BTreeMap<&str, bool>,
     classes: &BTreeMap<&str, Vec<(&str, &str)>>,
     workflow_owner: &BTreeMap<&str, &str>,
     res: &Resources,
@@ -87,11 +87,11 @@ pub(super) fn define(
         q(&front)
     )?;
     let wfs = owned(m, workflow_owner);
-    let bindings = bindings(m, names, &wfs, res)?;
+    let bindings = bindings(m, deployed, &wfs, res)?;
     let actors = actors(m, classes, !wfs.is_empty());
     let engine = engine(m, &wfs);
     let modules = modules(w);
-    let tails = tails(m, names);
+    let tails = tails(m, deployed);
     let docker = match (&res.docker, m.containers.is_empty()) {
         (Some(d), false) => format!(
             "  containerEngine = (localDocker = (socketPath = {}, containerEgressInterceptorImage = {}, sessionId = {})),\n",
@@ -131,12 +131,12 @@ pub fn cache_dir(worker: &str) -> String {
 /// The workers that receive this one's tail events: `tails` (each
 /// invocation's, after it) and `streamingTails` (as they happen). One that
 /// is no longer deployed is left out.
-fn tails(m: &WorkerManifest, names: &BTreeSet<&str>) -> String {
+fn tails(m: &WorkerManifest, deployed: &BTreeMap<&str, bool>) -> String {
     let list = |field: &str, ts: &[String]| -> String {
         let live: Vec<String> = ts
             .iter()
             .filter(|t| {
-                let ok = names.contains(t.as_str());
+                let ok = deployed.contains_key(t.as_str());
                 if !ok {
                     tracing::warn!(worker = %m.name, tail = %t, "tail consumer is not deployed; leaving it out");
                 }
@@ -150,7 +150,7 @@ fn tails(m: &WorkerManifest, names: &BTreeSet<&str>) -> String {
 }
 
 /// The worker's bindings, in the order workerd gets them.
-fn bindings(m: &WorkerManifest, names: &BTreeSet<&str>, wfs: &[&WorkflowBinding], res: &Resources) -> Result<Vec<String>> {
+fn bindings(m: &WorkerManifest, deployed: &BTreeMap<&str, bool>, wfs: &[&WorkflowBinding], res: &Resources) -> Result<Vec<String>> {
     let mut bindings = Vec::new();
     for (k, v) in &m.vars {
         bindings.push(match v {
@@ -217,9 +217,13 @@ fn bindings(m: &WorkerManifest, names: &BTreeSet<&str>, wfs: &[&WorkflowBinding]
         ));
     }
     for b in &m.services {
-        if !names.contains(b.service.as_str()) {
+        let Some(&admin) = deployed.get(b.service.as_str()) else {
             // Deploys check the target exists; it was deleted since.
             tracing::warn!(worker = %m.name, binding = %b.binding, service = %b.service, "service binding to a worker that is not deployed; leaving it out");
+            continue;
+        };
+        if admin && m.sys != Some(SysAccess::Admin) && b.service != m.name {
+            tracing::warn!(worker = %m.name, binding = %b.binding, service = %b.service, "service binding to a worker with admin access to SYS, from one without; leaving it out");
             continue;
         }
         let mut d = format!("(name = {}", q(&b.service));

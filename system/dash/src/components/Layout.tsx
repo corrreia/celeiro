@@ -34,6 +34,7 @@ import type { Icon } from "@phosphor-icons/react";
 import { Breadcrumbs, Button, CommandPalette, LinkButton, LinkProvider, Sidebar, Toasty } from "@cloudflare/kumo";
 import { useClusterState } from "../api";
 import { ago } from "../format";
+import { useSystem } from "../system";
 import { AppLink, SearchContext, Status, cn, docs } from "./ui";
 
 type Leaf = { to: string; label: string; icon: Icon };
@@ -74,6 +75,7 @@ const NAV: Section[] = [
     title: "Manage cluster",
     entries: [
       { to: "/nodes", label: "Nodes", icon: HardDrivesIcon },
+      { to: "/system", label: "System", icon: StackIcon },
       { to: "/storage", label: "Bucket usage", icon: HardDriveIcon },
       { to: "/mtls", label: "mTLS certificates", icon: CertificateIcon },
       { to: "/settings", label: "Settings", icon: GearIcon },
@@ -167,12 +169,15 @@ const CRUMBS: Record<string, { label: string; icon: Icon }> = {
 function Crumbs() {
   const path = useLocation({ select: (l) => l.pathname });
   const parts = path.split("/").filter(Boolean);
-  const c = CRUMBS[parts[0]];
+  const { roles } = useSystem();
+  // The cluster's own workers sit under System, not Workers.
+  const system = parts[0] === "workers" && !!parts[1] && roles.has(decodeURIComponent(parts[1]));
+  const c = system ? { label: "System", icon: StackIcon } : CRUMBS[parts[0]];
   if (!c || !parts[1]) return null;
   const I = c.icon;
   return (
     <Breadcrumbs>
-      <Breadcrumbs.Link href={`/${parts[0]}`} icon={<I />}>
+      <Breadcrumbs.Link href={system ? "/system" : `/${parts[0]}`} icon={<I />}>
         {c.label}
       </Breadcrumbs.Link>
       <Breadcrumbs.Separator />

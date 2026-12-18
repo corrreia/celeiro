@@ -1,6 +1,6 @@
 // The parts of env.SYS the dashboard uses (crates/celeiro-runtime/src/config/sys.js).
 
-import type { ClusterSettings, Dataset, HyperdriveConfig, HyperdriveSpec, Inventory, Manifest, MtlsCertificate, NodeReport, QueryResult, Version } from "../shared/types";
+import type { ClusterSettings, Dataset, HyperdriveConfig, HyperdriveSpec, Inventory, Manifest, MtlsCertificate, NodeReport, QueryResult, Updates, Version } from "../shared/types";
 
 export interface Sys {
   workers: {
@@ -22,6 +22,9 @@ export interface Sys {
   nodes: {
     list(): Promise<NodeReport[]>;
     forget(node: string): Promise<unknown>;
+  };
+  updates: {
+    get(): Promise<Updates>;
   };
   settings: {
     get(): Promise<ClusterSettings>;

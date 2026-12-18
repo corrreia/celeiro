@@ -21,7 +21,7 @@ await browser.close();`;
 
 const NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
-function ChangeDialog({ open, current, onClose }: { open: boolean; current: string; onClose: () => void }) {
+export function BrowserWorkerDialog({ open, current, onClose }: { open: boolean; current: string; onClose: () => void }) {
   const settings = useSettings();
   const put = usePutSettings();
   const toast = useToast();
@@ -32,8 +32,8 @@ function ChangeDialog({ open, current, onClose }: { open: boolean; current: stri
   const w = worker.trim();
   const submit = () =>
     put.mutate(
-      // A put replaces every setting: keep OpenTelemetry as it is.
-      { otlp: settings.data?.otlp, browser: w === DEFAULT_BROWSER_WORKER ? undefined : { worker: w } },
+      // A put replaces every setting: keep the others as they are.
+      { ...settings.data, browser: w === DEFAULT_BROWSER_WORKER ? undefined : { worker: w } },
       {
         onSuccess: () => {
           toast(`Browser bindings use ${w}; nodes pick it up within 15 seconds`);
@@ -144,7 +144,7 @@ export function BrowserRun() {
           </SettingsSection>
         </div>
       )}
-      <ChangeDialog open={changing} current={worker} onClose={() => setChanging(false)} />
+      <BrowserWorkerDialog open={changing} current={worker} onClose={() => setChanging(false)} />
     </ListPage>
   );
 }

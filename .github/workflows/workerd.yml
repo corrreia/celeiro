@@ -1,0 +1,43 @@
+# Every day: celeiro against workerd's latest release, as the nodes will run
+# it (crates/celeiro-runtime/src/updates.rs). The nodes refuse a workerd that
+# lacks a coupling; this finds out first, and opens an issue.
+name: workerd
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  latest:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Latest workerd
+        id: v
+        run: echo "version=$(curl -fsSI https://github.com/cloudflare/workerd/releases/latest | sed -n 's|^location: .*/tag/v\([^[:space:]]*\).*|\1|ip')" >> "$GITHUB_OUTPUT"
+      - run: WORKERD_VERSION=${{ steps.v.outputs.version }} ./scripts/fetch-workerd.sh
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Couplings
+        run: ./scripts/check-workerd.sh
+      - name: Tests
+        run: cargo test
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - name: Analytics Engine SQL
+        run: node --test crates/celeiro-runtime/src/config/
+      - name: Open or update an issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.v.outputs.version }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="workerd $VERSION breaks celeiro"
+          body="celeiro fails against workerd $VERSION: $RUN. Nodes refuse this version until celeiro is fixed."
+          n=$(gh issue list --state open --search "in:title \"$title\"" --json number -q '.[0].number')
+          if [ -n "$n" ]; then gh issue comment "$n" --body "$body"; else gh issue create --title "$title" --body "$body"; fi

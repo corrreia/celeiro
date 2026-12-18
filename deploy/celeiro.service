@@ -2,16 +2,23 @@
 Description=celeiro node (router + workerd + bindings)
 After=network-online.target
 Wants=network-online.target
+# A new celeiro that keeps failing must keep being restarted, for the guard
+# to undo it.
+StartLimitIntervalSec=0
 
 [Service]
 User=celeiro
 Group=celeiro
 EnvironmentFile=/etc/celeiro/env
 Environment=CELEIRO_DATA_DIR=/var/lib/celeiro
-Environment=CELEIRO_WORKERD_BIN=/usr/local/bin/workerd
-ExecStart=/usr/local/bin/celeiro serve
+# Releases under /opt/celeiro: the node updates itself (`celeiro settings
+# celeiro`), and the release before undoes a new one that does not start.
+Environment=CELEIRO_INSTALL_DIR=/opt/celeiro
+Environment=CELEIRO_WORKERD_BIN=/opt/celeiro/current/workerd
+ExecStartPre=-/opt/celeiro/previous/celeiro update-guard
+ExecStart=/opt/celeiro/current/celeiro serve
 Restart=always
-RestartSec=500ms
+RestartSec=2s
 StateDirectory=celeiro
 # SIGTERM: /readyz answers 503 for CELEIRO_DRAIN_SECONDS (5), then celeiro
 # stops workerd, which hands its Durable Objects over (up to 8 + 4 s).
@@ -21,7 +28,7 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
-ReadWritePaths=/var/lib/celeiro
+ReadWritePaths=/var/lib/celeiro /opt/celeiro
 LimitNOFILE=65536
 
 [Install]

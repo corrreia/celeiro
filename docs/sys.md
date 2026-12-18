@@ -5,6 +5,8 @@ through a `sys` grant, which only the CLI, with the bucket's credentials, can
 give:
 
 ```sh
+celeiro system install dashboard --host dash.celeiro.example.com   # built, from the release; kept up to date
+# or from a checkout:
 npm ci --prefix system/dash     # the dashboard is a Vite app: deploy runs its build
 celeiro deploy -c system/dash --host dash.celeiro.example.com --sys admin
 ```
@@ -17,6 +19,7 @@ await env.SYS.workers.versions("demo")       // [{ id, created_ms, main_module, 
 await env.SYS.workers.code("demo", version)
 await env.SYS.workers.secrets.list("demo")   // names only: no grant can read a value
 await env.SYS.nodes.list()                   // heartbeats + counters of every node
+await env.SYS.updates.get()                  // { settings, workerd, celeiro, system }: what the cluster runs and moves to
 await env.SYS.inventory()                    // bucket usage per database, namespace, bucket, class
 await env.SYS.settings.get()                 // the cluster's settings: { otlp: { endpoint, …, headers: [names] } }
 await env.SYS.hyperdrive.list()              // Hyperdrive configs, never their passwords

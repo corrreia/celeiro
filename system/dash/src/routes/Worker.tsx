@@ -597,7 +597,8 @@ export function WorkerSettings() {
   const consumers = tr.filter((x) => x.type !== "Cron");
 
   return (
-    <div className="grid grow grid-cols-1 xl:grid-cols-[minmax(0,1fr)_auto] xl:divide-x xl:divide-kumo-line">
+    <div className="@container grow">
+    <div className="grid min-h-full grid-cols-1 @xl:grid-cols-[minmax(0,1fr)_auto] @xl:divide-x @xl:divide-kumo-line">
       <div className="grid min-w-0 content-start gap-10 px-4 py-8 md:px-8">
         <SettingsSection id="domains" title="Domains & Routes">
           <DataTable empty={!w.hosts.length && <Empty icon={emptyIcon(GlobeIcon)} title="No hosts" description="Requests reach a worker through the hosts it is deployed with." />}
@@ -764,8 +765,8 @@ export function WorkerSettings() {
         </SettingsSection>
       </div>
 
-      <div className="hidden xl:block">
-        <TableOfContents className="sticky top-[calc(var(--header-height)*2)] w-58 p-4">
+      <div className="hidden @xl:block">
+        <TableOfContents className="sticky top-[calc(var(--header-height)*2)] w-44 p-4 @4xl:w-58">
           <TableOfContents.List>
             {SECTIONS.map((s) => (
               <TableOfContents.Item key={s.id} href={`#${s.id}`} active={activeId === s.id} onClick={() => selectSection(s.id)} className={s.id === "danger-zone" ? "text-kumo-danger" : undefined}>
@@ -830,6 +831,7 @@ export function WorkerSettings() {
           )
         }
       />
+    </div>
     </div>
   );
 }

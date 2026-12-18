@@ -1,5 +1,5 @@
-# How every celeiro node is set up, whatever the cloud: the binaries from a
-# release, deploy/celeiro.service, /etc/celeiro/env, and the cloud's own
+# How every celeiro node is set up, whatever the cloud: the latest release
+# (then the node updates itself), deploy/celeiro.service, /etc/celeiro/env, and the cloud's own
 # files and steps before celeiro starts. As a cloud-config (`user_data`), or
 # as a script run at every boot (`script`) where the image has no cloud-init.
 
@@ -7,20 +7,10 @@ terraform {
   required_version = ">= 1.9"
 }
 
-variable "celeiro_version" {
-  description = "A release tag without the v: the GitHub release's binaries."
+variable "github_mirror" {
+  description = "Stands in for https://github.com: where nodes install celeiro's latest release from."
   type        = string
   default     = null
-}
-
-variable "release_url" {
-  description = "Instead: a base URL holding celeiro-linux-<amd64|arm64>.tar.gz and its .sha256."
-  type        = string
-  default     = null
-  validation {
-    condition     = var.release_url != null || var.celeiro_version != null
-    error_message = "Set celeiro_version or release_url."
-  }
 }
 
 variable "env" {
@@ -75,20 +65,29 @@ variable "unit_after" {
 }
 
 locals {
-  release_url = var.release_url != null ? var.release_url : "https://github.com/corrreia/celeiro/releases/download/v${var.celeiro_version}"
-  install     = <<-SH
+  github = coalesce(var.github_mirror, "https://github.com")
+  # celeiro-install: the latest release for this machine, checked, into
+  # /opt/celeiro/<version>, made `current` when there is none yet. From then
+  # on the node updates itself (CELEIRO_INSTALL_DIR in celeiro.service), and
+  # goes to the version the cluster runs before it serves.
+  install = <<-SH
     #!/bin/sh
-    # celeiro-install <base url>: the release for this machine, checked.
     set -eu
+    [ -e /opt/celeiro/current ] && exit 0
     f="celeiro-linux-$(dpkg --print-architecture).tar.gz"
+    url="${local.github}/corrreia/celeiro/releases/latest/download"
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"' EXIT
     cd "$tmp"
-    curl -fsSLo "$f" "$1/$f"
-    curl -fsSLo "$f.sha256" "$1/$f.sha256"
+    curl -fsSLo "$f" "$url/$f"
+    curl -fsSLo "$f.sha256" "$url/$f.sha256"
     sha256sum -c "$f.sha256"
     tar xzf "$f"
-    install -m 0755 celeiro workerd /usr/local/bin/
+    v=$(./celeiro --version | cut -d' ' -f2)
+    install -d -o celeiro -g celeiro -m 0755 /opt/celeiro "/opt/celeiro/$v"
+    install -o celeiro -g celeiro -m 0755 celeiro workerd "/opt/celeiro/$v/"
+    ln -sfn "$v" /opt/celeiro/current
+    chown -h celeiro:celeiro /opt/celeiro/current
   SH
 
   dropin = length(var.unit_after) + length(var.environment_files) == 0 ? [] : [{
@@ -130,13 +129,13 @@ locals {
     packages    = local.packages
     write_files = local.files_all
     runcmd = concat(
-      [["/usr/local/sbin/celeiro-install", local.release_url]],
+      ["/usr/local/sbin/celeiro-install"],
       var.before_start,
       local.start,
     )
   })
 
-  # Every boot: files rewritten, the release installed when it changed.
+  # Every boot: files rewritten, the release installed when there is none.
   script = join("\n", concat(
     [
       "#!/bin/bash",
@@ -149,12 +148,7 @@ locals {
       "base64 -d > '${f.path}' <<'EOF'\n${base64encode(f.content)}\nEOF",
       "chmod ${f.permissions} '${f.path}'",
     ]]),
-    [
-      "if [ \"$(cat /var/lib/celeiro-release 2>/dev/null)\" != '${local.release_url}' ]; then",
-      "  /usr/local/sbin/celeiro-install '${local.release_url}'",
-      "  echo '${local.release_url}' > /var/lib/celeiro-release",
-      "fi",
-    ],
+    ["/usr/local/sbin/celeiro-install"],
     var.before_start,
     local.start,
     [""],

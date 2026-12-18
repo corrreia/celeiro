@@ -30,8 +30,8 @@ run "defaults" {
     error_message = "Debian's image, DHCP only"
   }
   assert {
-    condition     = strcontains(module.cloud_init[0].user_data, "releases/download/v0.5.1")
-    error_message = "the release of celeiro_version"
+    condition     = strcontains(module.cloud_init[0].user_data, "https://github.com/corrreia/celeiro/releases/latest/download")
+    error_message = "the latest release, from GitHub"
   }
   assert {
     condition     = strcontains(module.cloud_init[1].user_data, "\"hostname\": \"celeiro-2\"")
@@ -46,7 +46,7 @@ run "own_image_ula_and_extras" {
     cluster_ipv6_prefix = "fd12:3456:789a::/64"
     tags                = ["prod"]
     extra_packages      = ["prometheus-node-exporter"]
-    release_url         = "https://mirror.internal/celeiro/0.5.1"
+    github_mirror       = "https://mirror.internal/github"
   }
   assert {
     condition     = length(proxmox_download_file.debian) == 0 && proxmox_virtual_environment_vm.node[0].disk[0].file_id == var.image_file_id

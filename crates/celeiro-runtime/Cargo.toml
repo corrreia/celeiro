@@ -13,6 +13,11 @@ tracing.workspace = true
 libc = "0.2"
 serde_json.workspace = true
 percent-encoding = "2"
+aws-lc-rs.workspace = true
+flate2 = "1"
+memchr = "2"
+reqwest = { workspace = true, features = ["json"] }
+serde.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -15,6 +15,7 @@
 //!   DELETE /workers/<name>                   undeploy               (admin)
 //!   GET    /settings                         the cluster's settings (header names only)
 //!   PUT    /settings                         {"otlp": {...}, "otlp_headers": {...}} (admin)
+//!   GET    /updates                          {settings, workerd, celeiro}: the versions the cluster runs
 //!   GET    /nodes                            node heartbeats
 //!   DELETE /nodes/<node>                     forget a node          (admin)
 //!   GET    /inventory                        storage per area, database, namespace,
@@ -316,6 +317,15 @@ async fn handle(req: Request<Incoming>, store: &Store, admin: bool) -> ApiResult
         }
 
         (&Method::GET, ["settings"]) => ok(store.cluster_settings().await?),
+        (&Method::GET, ["updates"]) => ok(json!({
+            "settings": store.cluster_settings().await?.updates.unwrap_or_default(),
+            "workerd": store.update_target(celeiro_storage::WORKERD_TARGET_KEY).await?,
+            "celeiro": store.update_target(celeiro_storage::CELEIRO_TARGET_KEY).await?,
+            "system": {
+                "dashboard": store.update_target(&celeiro_storage::system_key("dashboard")).await?,
+                "browser": store.update_target(&celeiro_storage::system_key("browser")).await?,
+            },
+        })),
         (&Method::PUT, ["settings"]) => {
             // The settings, and `otlp_headers` beside them: header values go
             // in, sealed, and never come out.

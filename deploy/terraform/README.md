@@ -61,7 +61,7 @@ The modules take the same settings under the same names:
 | | |
 |---|---|
 | Nodes | `name`, `node_count`, `arch`, `disk_gb`, the machine size (`instance_type`, `machine_type`, `vm_size`; `cores`/`memory_mb` on Proxmox), your own image (`ami_id`, `image`, `image_file_id`) |
-| Release | `celeiro_version`, or `release_url` for a mirror of the release files |
+| Release | none: the latest, then the cluster [updates itself](../../docs/running.md#updates); `github_mirror` for a mirror of github.com |
 | Node setup | `env` (any `/etc/celeiro/env` setting), `extra_files`, `extra_packages` |
 | Load balancer (clouds) | `load_balancer`: `public` (default), `internal` (AWS, Azure) or `none`, then yours: `target_group_arns` (AWS), `instance_group` output (Google), `*_backend_pool_ids` (Azure) |
 | Who reaches the nodes (clouds) | `router_cidrs` (:8080), `ops_cidrs` (:8081), `ssh_cidrs` |
@@ -81,20 +81,13 @@ validates and plans every module and example against mocked providers
 
 ## Releases
 
-Nodes install `celeiro-linux-<amd64|arm64>.tar.gz` from
-`https://github.com/corrreia/celeiro/releases/download/v<celeiro_version>`,
-checked against its `.sha256`. A tag `v*` builds them
+A new node installs the latest `celeiro-linux-<amd64|arm64>.tar.gz` from
+`https://github.com/corrreia/celeiro/releases/latest/download` (or
+`github_mirror`), checked against its `.sha256`, into `/opt/celeiro`. Before
+it serves, it goes to the version the cluster runs; from then on the cluster
+updates itself ([docs/running.md](../../docs/running.md#updates)), so no
+version is set here. A tag `v*` builds the releases
 ([`.github/workflows/release.yml`](../../.github/workflows/release.yml)).
-To install your own build, put the two files anywhere the nodes can reach
-and set `release_url`:
-
-```sh
-docker build -t celeiro .
-id=$(docker create celeiro); mkdir -p dist
-docker cp $id:/usr/local/bin/celeiro dist/; docker cp $id:/usr/local/bin/workerd dist/
-tar czf celeiro-linux-amd64.tar.gz -C dist celeiro workerd
-sha256sum celeiro-linux-amd64.tar.gz > celeiro-linux-amd64.tar.gz.sha256
-```
 
 ## Health checks
 
@@ -107,12 +100,12 @@ the clouds' balancers, long enough for their checks to see the 503.
 
 ## Changing a running cluster
 
-A changed setup (version, `env`) makes a new template; the group replaces
-VMs one at a time (AWS: instance refresh; Google: one per zone; Azure:
-rolling upgrade). On Proxmox the user data is ignored after creation: update
-the nodes in place with `deploy/rolling-update.sh <version> <hosts>` and then
-set `celeiro_version`, or replace them one at a time
-(`terraform apply -replace='proxmox_virtual_environment_vm.node[0]'`).
+Versions change through the cluster itself (`celeiro settings celeiro`, the
+dashboard), not here. A changed setup (`env`, sizes) makes a new template;
+the group replaces VMs one at a time (AWS: instance refresh; Google: one per
+zone; Azure: rolling upgrade). On Proxmox the user data is ignored after
+creation: change `/etc/celeiro/env` on the nodes, or replace them one at a
+time (`terraform apply -replace='proxmox_virtual_environment_vm.node[0]'`).
 
 ## Use
 

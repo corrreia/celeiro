@@ -53,11 +53,16 @@ workerd process or VM per tenant).
 
 ## Couplings to workerd internals
 
-celeiro pins one workerd release. On every bump, re-check each row against
-workerd's source at the pinned tag (`v` + `WORKERD_VERSION` in
-`scripts/fetch-workerd.sh`); its website lags. `scripts/check-workerd.sh` looks
-for each name in the pinned binary, which embeds the bundled Workers' source;
-the tests of `ids.rs` and `inventory.rs` cover the bucket layout.
+celeiro is released with one workerd (`PINNED_WORKERD` in
+`crates/celeiro-runtime/src/updates.rs`), and nodes then follow workerd's
+releases ([running.md](running.md#workerd)). On every bump, re-check
+each row against workerd's source at the pinned tag; its website lags.
+`crates/celeiro-runtime/src/couplings.rs` lists each name celeiro relies on;
+a workerd binary embeds the bundled Workers' source, so each must appear in it.
+Every node checks a new workerd so before it runs it, and so do
+`celeiro check-workerd` (`scripts/check-workerd.sh`) and a daily workflow
+against workerd's latest release. The tests of `ids.rs` and `inventory.rs`
+cover the bucket layout, which the binary does not show.
 
 | Where | Depends on | Exit when |
 |---|---|---|
@@ -73,6 +78,7 @@ the tests of `ids.rs` and `inventory.rs` cover the bucket layout.
 | `crates/celeiro-runtime/src/lib.rs` (`check`) | workerd reports each error in a service's config or startup as `service <name>: ...`, at level `error` under `structuredLogging`, before it refuses to serve; a bucket service takes `localDisk` outside a cluster | workerd serves a config despite one Worker's errors, marking that Worker broken, as it does for cluster deployments (`server/config.rs`, `Reporter`) |
 | `crates/celeiro-sys/src/telemetry.rs` | Span names and attributes (`kv_*`, `cloudflare.outcome`, ...) | workerd exports metrics, not only spans |
 | `crates/celeiro-runtime/src/config/analytics.js` | The JSON workerd posts for `writeDataPoint()` (`AnalyticsEngineEvent` in `api/analytics-engine.capnp`: Data fields as bytes, `timestamp` in ns) to the service named after the dataset, needing `--experimental` | workerd keeps datasets itself |
+| `crates/celeiro-cli/src/system.rs` (`kitesurf_package`) | Kitesurf's image (`ghcr.io/cloudflare/kitesurf`): the worker under `/opt/kitesurf`, the `config.capnp` its `scripts/workerd-config.mjs` generates (modules, `fromEnvironment` vars, `workerLoader`, an `AssetWorker` binding, the assets config) and the vars' defaults in `env.sh`; a line celeiro does not know fails the update | Kitesurf publishes a wrangler config or a Build Output |
 | `crates/celeiro-runtime/src/config/browser.js` | The Browser Run binding's protocol, as `@cloudflare/puppeteer` speaks it (`/v1/devtools/browser`, `/v1/sessions`, `/v1/limits`), and Kitesurf's CDP endpoint (`/devtools/browser`) | workerd or Kitesurf implements the binding |
 | `crates/celeiro-runtime/src/config/worker.rs` (containers, Hyperdrive) | `containerEngine.localDocker` and `DurableObjectNamespace.container`, which workerd documents for development; a Hyperdrive password embedded from a file (mode 0600 in the generation's directory), as workerd takes it only in the config | workerd's container engine targets production, or takes Hyperdrive passwords from its environment |
 | `crates/celeiro-sys/src/otlp.rs` | `tracing.otlp` with `exportLogs`: workerd's OTLP/JSON exports, forwarded with celeiro's resource attributes; workerd takes one collector | workerd sends to several collectors, or adds resource attributes from config |
@@ -109,7 +115,10 @@ Works:
 - S3-compatible stores (keys, a keys file, EKS Pod Identity, an ECS task
   role), Google Cloud Storage (a service account key or the metadata server,
   so GKE Workload Identity) and Azure Blob Storage (an account key or AKS
-  Workload Identity), all reached by workerd with its own variables.
+  Workload Identity), all reached by workerd with its own variables;
+- updates: nodes follow workerd's releases and take celeiro's (each, or
+  the one an admin picks), from GitHub or a mirror, one node at a time with
+  no downtime, undoing and recording a version that fails.
 
 - a Worker that workerd refuses to start (a missing module, a top-level
   throw) is left out of the generation, or kept at the version the node

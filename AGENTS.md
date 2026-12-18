@@ -49,7 +49,8 @@ node --test crates/celeiro-runtime/src/config/  # Analytics Engine SQL → SQLit
 scripts/check-terraform.sh               # after touching deploy/terraform
 ```
 
-After bumping `WORKERD_VERSION`, run `./scripts/check-workerd.sh`.
+After bumping the pinned workerd (`PINNED_WORKERD`, `scripts/fetch-workerd.sh`,
+the Dockerfile), run `./scripts/check-workerd.sh`; a test checks the three agree.
 Running a cluster locally: the README's Quick start and
 [docs/running.md](docs/running.md).
 

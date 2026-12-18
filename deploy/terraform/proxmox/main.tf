@@ -23,7 +23,6 @@ module "celeiro" {
   s3_region            = var.s3_region
   s3_access_key_id     = var.s3_access_key_id
   s3_secret_access_key = var.s3_secret_access_key
-  celeiro_version      = var.celeiro_version
-  release_url          = var.release_url
+  github_mirror        = var.github_mirror
   env                  = var.env
 }

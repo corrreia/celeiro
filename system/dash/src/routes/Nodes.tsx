@@ -68,6 +68,7 @@ export function Nodes() {
               <Table.Head>Node</Table.Head>
               <Table.Head>Health</Table.Head>
               <Table.Head>Version</Table.Head>
+              <Table.Head>workerd</Table.Head>
               <Table.Head className="text-right">Uptime</Table.Head>
               <Table.Head className="text-right">Workers</Table.Head>
               <Table.Head className="text-right">Requests</Table.Head>
@@ -90,6 +91,7 @@ export function Nodes() {
                   <Status tone={healthTone(n)}>{n.stale ? "gone" : n.health}</Status>
                 </Table.Cell>
                 <Table.Cell className="font-mono">{n.celeiro_version}</Table.Cell>
+                <Table.Cell className="font-mono">{n.workerd_version || "—"}</Table.Cell>
                 <Table.Cell className={R}>{n.stale ? "—" : duration(now - n.started_ms)}</Table.Cell>
                 <Table.Cell className={R}>{n.workers_loaded}</Table.Cell>
                 <Table.Cell className={R}>{t ? compact(t.requests) : "0"}</Table.Cell>

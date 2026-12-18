@@ -161,10 +161,13 @@ export function SettingsLayout({ sections, children }: { sections: { id: string;
   const root = useMemo(() => document.getElementById("scroll"), []);
   const { activeId, selectSection } = useTableOfContentsActiveId({ ids: sections.map((s) => s.id), offset: 2 * 58 + 16, root });
   return (
-    <div className="grid grow grid-cols-1 xl:grid-cols-[minmax(0,1fr)_auto] xl:divide-x xl:divide-kumo-line">
+    // As Cloudflare's: the contents column shows once the content area (a
+    // container, not the window) is 36rem wide.
+    <div className="@container grow">
+    <div className="grid min-h-full grid-cols-1 @xl:grid-cols-[minmax(0,1fr)_auto] @xl:divide-x @xl:divide-kumo-line">
       <div className="grid min-w-0 content-start gap-10 px-4 py-8 md:px-8">{children}</div>
-      <div className="hidden xl:block">
-        <TableOfContents className="sticky top-[calc(var(--header-height)*2)] w-58 p-4">
+      <div className="hidden @xl:block">
+        <TableOfContents className="sticky top-[calc(var(--header-height)*2)] w-44 p-4 @4xl:w-58">
           <TableOfContents.List>
             {sections.map((s) => (
               <TableOfContents.Item key={s.id} href={`#${s.id}`} active={activeId === s.id} onClick={() => selectSection(s.id)} className={s.id === "danger-zone" ? "text-kumo-danger" : undefined}>
@@ -174,6 +177,7 @@ export function SettingsLayout({ sections, children }: { sections: { id: string;
           </TableOfContents.List>
         </TableOfContents>
       </div>
+    </div>
     </div>
   );
 }

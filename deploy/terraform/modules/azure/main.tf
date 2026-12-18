@@ -296,9 +296,8 @@ resource "azurerm_key_vault_secret" "storage_key" {
 # --- Nodes ---------------------------------------------------------------
 
 module "cloud_init" {
-  source          = "../cloud-init"
-  celeiro_version = var.celeiro_version
-  release_url     = var.release_url
+  source        = "../cloud-init"
+  github_mirror = var.github_mirror
   env = merge({
     CELEIRO_BUCKET        = "az://${azurerm_storage_container.this.name}"
     AZURE_STORAGE_ACCOUNT = azurerm_storage_account.this.name

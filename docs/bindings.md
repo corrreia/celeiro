@@ -142,9 +142,10 @@ deploys refuse them.
   `@cloudflare/playwright` (`puppeteer.launch(env.BROWSER)`) and hands each
   session to the cluster's browser Worker, [Kitesurf](https://github.com/cloudflare/kitesurf)
   deployed as `kitesurf` (`celeiro settings browser <worker>` names another).
-  Kitesurf is a Worker: deploy its image's `/opt/kitesurf` with a
-  `wrangler.jsonc` of its `config.capnp` (`worker_loaders`, `assets` as
-  `FONT_ASSETS`, its vars). Without it the binding answers 503.
+  Kitesurf is a Worker: `celeiro system install browser` deploys it from
+  its image and keeps it up to date ([running.md](running.md#system-workers)).
+  Without it the binding answers 503. Kitesurf is experimental and runs page
+  JavaScript in workerd, beside every other worker: open trusted sites only.
 - **Containers** (`containers: [{ class_name, image, max_instances }]`) give
   a Durable Object class `ctx.container`, run by workerd's Docker engine on
   the node that leads the object. Nodes need `CELEIRO_DOCKER_SOCKET` and

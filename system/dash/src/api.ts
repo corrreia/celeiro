@@ -1,7 +1,7 @@
 // Talking to the dashboard Worker (worker/index.ts).
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { ClusterSettings, Dataset, HyperdriveConfig, HyperdriveSpec, Inventory, Manifest, MtlsCertificate, QueryResult, Range, Series, State, Top, Version } from "../shared/types";
+import type { ClusterSettings, Dataset, HyperdriveConfig, HyperdriveSpec, Inventory, Manifest, MtlsCertificate, QueryResult, Range, Series, State, Top, Updates, Version } from "../shared/types";
 
 export class ApiError extends Error {
   constructor(
@@ -94,6 +94,7 @@ export const usePutVar = (name: string) =>
   useAction(({ key, value }: { key: string; value: unknown }) => call("PUT", `${w(name)}/vars/${encodeURIComponent(key)}`, { value }));
 export const useDeleteVar = (name: string) => useAction((key: string) => call("DELETE", `${w(name)}/vars/${encodeURIComponent(key)}`));
 export const useSettings = () => useQuery({ queryKey: ["settings"], queryFn: () => call<ClusterSettings>("GET", "/settings") });
+export const useUpdates = () => useQuery({ queryKey: ["updates"], queryFn: () => call<Updates>("GET", "/updates"), refetchInterval: 30_000 });
 export const usePutSettings = () => useAction((s: ClusterSettings & { otlp_headers?: Record<string, string> }) => call<ClusterSettings>("PUT", "/settings", s));
 export const useForgetNode = () => useAction((node: string) => call("DELETE", `/nodes/${encodeURIComponent(node)}`));
 

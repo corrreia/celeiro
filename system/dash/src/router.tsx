@@ -8,8 +8,9 @@ import { Home } from "./routes/Home";
 import { HyperdriveDetail, HyperdriveList } from "./routes/Hyperdrive";
 import { MtlsCertificates } from "./routes/Mtls";
 import { Nodes } from "./routes/Nodes";
-import { ClusterSettings } from "./routes/Settings";
+import { ClusterSettings, GeneralSettings, ObservabilitySettings, UpdatesSettings } from "./routes/Settings";
 import { BucketUsage, StoragePage } from "./routes/Storage";
+import { System } from "./routes/System";
 import { WorkerDeployments, WorkerLayout, WorkerMetrics, WorkerOverview, WorkerSettings } from "./routes/Worker";
 import { Workers } from "./routes/Workers";
 
@@ -29,6 +30,8 @@ const root = createRootRoute({
 const r = () => root;
 const worker = createRoute({ getParentRoute: r, path: "/workers/$name", component: WorkerLayout });
 const w = () => worker;
+const settings = createRoute({ getParentRoute: r, path: "/settings", component: ClusterSettings });
+const s = () => settings;
 
 const tree = root.addChildren([
   createRoute({ getParentRoute: r, path: "/", component: Home }),
@@ -54,7 +57,12 @@ const tree = root.addChildren([
   createRoute({ getParentRoute: r, path: "/r2", component: () => <StoragePage kind="r2" /> }),
   createRoute({ getParentRoute: r, path: "/nodes", component: Nodes }),
   createRoute({ getParentRoute: r, path: "/storage", component: BucketUsage }),
-  createRoute({ getParentRoute: r, path: "/settings", component: ClusterSettings }),
+  createRoute({ getParentRoute: r, path: "/system", component: System }),
+  settings.addChildren([
+    createRoute({ getParentRoute: s, path: "/", component: GeneralSettings }),
+    createRoute({ getParentRoute: s, path: "/updates", component: UpdatesSettings }),
+    createRoute({ getParentRoute: s, path: "/observability", component: ObservabilitySettings }),
+  ]),
 ]);
 
 export const router = createRouter({ routeTree: tree, defaultPreload: "intent" });

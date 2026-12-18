@@ -191,9 +191,8 @@ resource "aws_iam_instance_profile" "node" {
 # --- Nodes ---------------------------------------------------------------
 
 module "cloud_init" {
-  source          = "../cloud-init"
-  celeiro_version = var.celeiro_version
-  release_url     = var.release_url
+  source        = "../cloud-init"
+  github_mirror = var.github_mirror
   env = merge({
     CELEIRO_BUCKET          = "s3://${local.bucket}"
     AWS_REGION              = local.region

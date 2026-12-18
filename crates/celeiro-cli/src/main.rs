@@ -15,6 +15,8 @@ use celeiro_storage::{
 use clap::{Parser, Subcommand};
 
 mod project;
+mod system;
+mod upgrade;
 
 #[derive(Parser)]
 #[command(
@@ -64,6 +66,33 @@ enum Cmd {
     MtlsCertificate {
         #[command(subcommand)]
         cmd: MtlsCmd,
+    },
+    /// The workerd and celeiro the cluster runs and moves to, the versions
+    /// that failed, and what each node runs.
+    Updates {
+        #[command(flatten)]
+        bucket: BucketArgs,
+    },
+    /// Checks a workerd binary for everything celeiro relies on (its
+    /// couplings to workerd internals, docs/scope.md). Every node checks a
+    /// new workerd so before it runs it.
+    CheckWorkerd {
+        /// The binary.
+        #[arg(default_value = "bin/workerd")]
+        bin: PathBuf,
+    },
+    /// Before each start (systemd's ExecStartPre, from the previous
+    /// release): undoes a new celeiro that does not become ready.
+    #[command(hide = true)]
+    UpdateGuard {
+        #[arg(long, env = "CELEIRO_INSTALL_DIR")]
+        install_dir: PathBuf,
+    },
+    /// The cluster's own workers celeiro installs and keeps up to date:
+    /// the dashboard and the browser worker.
+    System {
+        #[command(subcommand)]
+        cmd: SystemCmd,
     },
     /// The cluster's settings, kept in the bucket and read by every node.
     Settings {
@@ -116,6 +145,22 @@ struct ServeArgs {
     data_dir: PathBuf,
     #[arg(long, env = "CELEIRO_WORKERD_BIN", default_value = "workerd")]
     workerd_bin: PathBuf,
+    /// The version of CELEIRO_WORKERD_BIN: the one celeiro is released with
+    /// unless you installed another.
+    #[arg(long, env = "CELEIRO_WORKERD_VERSION", default_value = celeiro_runtime::PINNED_WORKERD)]
+    workerd_version: String,
+    /// Where releases of celeiro go, for the node to update itself:
+    /// `<dir>/current/celeiro` is what systemd runs (deploy/celeiro.service).
+    /// Unset (Docker, hand-installed), the node does not update itself.
+    #[arg(long, env = "CELEIRO_INSTALL_DIR")]
+    install_dir: Option<PathBuf>,
+    /// Seconds between checks for new workerd and celeiro releases.
+    #[arg(long, env = "CELEIRO_UPDATE_INTERVAL", default_value_t = 600)]
+    update_interval: u64,
+    /// Seconds between one node taking a new version and the next, and that
+    /// a node watches a new version before it counts as good.
+    #[arg(long, env = "CELEIRO_UPDATE_SOAK", default_value_t = 900)]
+    update_soak: u64,
     /// How often to check the bucket for deploys, in seconds.
     #[arg(long, env = "CELEIRO_POLL_INTERVAL", default_value_t = 2)]
     poll_interval: u64,
@@ -243,6 +288,10 @@ struct DeployArgs {
     /// Only create: fail if a worker of this name exists or ever existed.
     #[arg(long)]
     new: bool,
+    /// Write what would be uploaded to this file (a .tar.gz) instead: how a
+    /// release carries the dashboard, built (`celeiro system install`).
+    #[arg(long, hide = true)]
+    out: Option<PathBuf>,
 }
 
 #[derive(clap::Args)]
@@ -383,6 +432,99 @@ enum SettingsCmd {
         /// The worker's name.
         worker: String,
     },
+    /// Which workerd the nodes run. `auto` (the default) follows workerd's
+    /// releases, V8's security fixes among them: nodes take each new one in
+    /// turn, with no downtime, and go back if it fails. `pinned` and `off`
+    /// are strongly discouraged: they keep known vulnerabilities running.
+    Workerd {
+        #[command(flatten)]
+        bucket: BucketArgs,
+        #[arg(value_enum)]
+        mode: WorkerdModeArg,
+        /// The version `pinned` runs, e.g. 1.20261216.1.
+        #[arg(required_if_eq("mode", "pinned"))]
+        version: Option<String>,
+    },
+    /// Which celeiro the nodes run. `manual` (the default): the cluster
+    /// moves to a version when you name it here or in the dashboard; `auto`:
+    /// to each release; `off`: never (something else installs celeiro).
+    /// Nodes take it in turn, and only forwards.
+    Celeiro {
+        #[command(flatten)]
+        bucket: BucketArgs,
+        #[arg(value_enum)]
+        mode: CeleiroModeArg,
+        /// With `manual`: the version to move to, e.g. 0.6.0.
+        version: Option<String>,
+    },
+    /// A mirror of github.com for both (Artifactory, Nexus), for a cluster
+    /// without internet access; `--off` for github.com itself.
+    Mirror {
+        #[command(flatten)]
+        bucket: BucketArgs,
+        #[arg(required_unless_present = "off")]
+        url: Option<String>,
+        #[arg(long, conflicts_with = "url")]
+        off: bool,
+    },
+    /// Whether the system workers celeiro installed follow their releases.
+    System {
+        #[command(flatten)]
+        bucket: BucketArgs,
+        #[arg(value_enum)]
+        mode: SystemModeArg,
+    },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum SystemModeArg {
+    Auto,
+    Off,
+}
+
+#[derive(Subcommand)]
+enum SystemCmd {
+    /// What celeiro keeps up to date.
+    Status {
+        #[command(flatten)]
+        bucket: BucketArgs,
+    },
+    /// Deploys the dashboard (from this celeiro's release) or the browser
+    /// worker (Kitesurf, from its image), and has celeiro keep it up to date.
+    /// An existing worker of that name keeps its hosts, labels and vars.
+    Install {
+        #[command(flatten)]
+        bucket: BucketArgs,
+        #[arg(value_enum)]
+        role: system::Role,
+        /// The worker's name: dash, or the cluster's browser worker.
+        #[arg(long)]
+        name: Option<String>,
+        /// Hostname to route to it (repeatable).
+        #[arg(long = "host")]
+        hosts: Vec<String>,
+        /// A celeiro version for the dashboard, a Kitesurf tag for the
+        /// browser worker. Defaults to this celeiro's, and Kitesurf's latest.
+        #[arg(long)]
+        version: Option<String>,
+        /// A package `celeiro deploy --out` wrote, instead of a release.
+        #[arg(long, hide = true)]
+        package: Option<PathBuf>,
+    },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum WorkerdModeArg {
+    Auto,
+    Pinned,
+    Off,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum CeleiroModeArg {
+    Auto,
+    Manual,
+    Off,
 }
 
 fn parse_header(s: &str) -> Result<(String, String), String> {
@@ -613,6 +755,59 @@ async fn main() -> Result<()> {
                 Ok(())
             }
         },
+        Cmd::CheckWorkerd { bin } => {
+            let bytes = std::fs::read(&bin).with_context(|| format!("reading {}", bin.display()))?;
+            let missing = celeiro_runtime::missing_couplings(&bytes);
+            for (place, text) in celeiro_runtime::WORKERD_COUPLINGS {
+                let ok = !missing.contains(&(*place, *text));
+                println!("{}  {place:<44} {text}", if ok { "ok  " } else { "GONE" });
+            }
+            anyhow::ensure!(missing.is_empty(), "some couplings changed: update celeiro before using this workerd");
+            println!("all couplings found");
+            Ok(())
+        }
+        Cmd::UpdateGuard { install_dir } => upgrade::guard(&install_dir),
+        Cmd::System { cmd } => match cmd {
+            SystemCmd::Status { bucket } => system::status(&Store::connect(&bucket.resolve()?)?).await,
+            SystemCmd::Install { bucket, role, name, hosts, version, package } => system::install(&Store::connect(&bucket.resolve()?)?, role, name, &hosts, version, package).await,
+        },
+        Cmd::Updates { bucket } => {
+            let store = Store::connect(&bucket.resolve()?)?;
+            let u = store.cluster_settings().await?.updates.unwrap_or_default();
+            let mode = |m: serde_json::Value| m.as_str().unwrap_or("?").to_string();
+            println!("mirror: {}", u.mirror.as_deref().unwrap_or("none (github.com)"));
+            for (name, key, m) in [
+                ("workerd", celeiro_storage::WORKERD_TARGET_KEY, mode(serde_json::to_value(u.workerd.mode)?)),
+                ("celeiro", celeiro_storage::CELEIRO_TARGET_KEY, mode(serde_json::to_value(u.celeiro.mode)?)),
+            ] {
+                println!("\n{name}: {m}");
+                if name == "workerd" && u.workerd.mode != celeiro_storage::WorkerdMode::Auto {
+                    println!("  strongly discouraged: the cluster does not get workerd's security fixes");
+                }
+                match store.update_target(key).await? {
+                    Some(t) => {
+                        let since = chrono::DateTime::from_timestamp_millis(t.since_ms as i64).map(|d| d.to_rfc3339()).unwrap_or_default();
+                        println!("  target: {} (since {since})", t.version);
+                        if let Some(l) = &t.latest {
+                            println!("  latest release: {l}");
+                        }
+                        for (f, sha) in &t.binaries {
+                            println!("  {f} sha256 {sha}");
+                        }
+                        for f in &t.failed {
+                            println!("  failed: {} on {}: {}", f.version, f.node, f.error);
+                        }
+                    }
+                    None => println!("  target: none yet"),
+                }
+            }
+            println!();
+            for r in celeiro_sys::fresh_reports(&store).await? {
+                let w = if r.workerd_version.is_empty() { "?" } else { &r.workerd_version };
+                println!("node {}: celeiro {} · workerd {w}{}", r.node, r.celeiro_version, if r.self_update { "" } else { " · does not update itself" });
+            }
+            Ok(())
+        }
         Cmd::Settings { cmd } => match cmd {
             SettingsCmd::Browser { bucket, worker } => {
                 let store = Store::connect(&bucket.resolve()?)?;
@@ -621,6 +816,38 @@ async fn main() -> Result<()> {
                 let s = store.put_cluster_settings(s, None).await?;
                 println!("{}", serde_json::to_string_pretty(&s)?);
                 Ok(())
+            }
+            SettingsCmd::Workerd { bucket, mode, version } => {
+                let mode = match mode {
+                    WorkerdModeArg::Auto => celeiro_storage::WorkerdMode::Auto,
+                    WorkerdModeArg::Pinned => celeiro_storage::WorkerdMode::Pinned,
+                    WorkerdModeArg::Off => celeiro_storage::WorkerdMode::Off,
+                };
+                change_updates(bucket, |u| u.workerd = celeiro_storage::WorkerdSettings { mode, version }).await?;
+                if mode != celeiro_storage::WorkerdMode::Auto {
+                    eprintln!(
+                        "warning: strongly discouraged. workerd is updated constantly, V8's security fixes with it, and the cluster should follow: `celeiro settings workerd auto`"
+                    );
+                }
+                Ok(())
+            }
+            SettingsCmd::Celeiro { bucket, mode, version } => {
+                let mode = match mode {
+                    CeleiroModeArg::Auto => celeiro_storage::CeleiroMode::Auto,
+                    CeleiroModeArg::Manual => celeiro_storage::CeleiroMode::Manual,
+                    CeleiroModeArg::Off => celeiro_storage::CeleiroMode::Off,
+                };
+                change_updates(bucket, |u| u.celeiro = celeiro_storage::CeleiroSettings { mode, version }).await
+            }
+            SettingsCmd::Mirror { bucket, url, off: _ } => change_updates(bucket, |u| u.mirror = url).await,
+            SettingsCmd::System { bucket, mode } => {
+                change_updates(bucket, |u| {
+                    u.system = match mode {
+                        SystemModeArg::Auto => celeiro_storage::SystemMode::Auto,
+                        SystemModeArg::Off => celeiro_storage::SystemMode::Off,
+                    }
+                })
+                .await
             }
             SettingsCmd::Show { bucket } => {
                 let s = Store::connect(&bucket.resolve()?)?.cluster_settings().await?;
@@ -682,6 +909,16 @@ async fn main() -> Result<()> {
     }
 }
 
+/// Changes `updates` in the cluster's settings, and prints them.
+async fn change_updates(bucket: BucketArgs, f: impl FnOnce(&mut celeiro_storage::UpdateSettings)) -> Result<()> {
+    let store = Store::connect(&bucket.resolve()?)?;
+    let mut s = store.cluster_settings().await?;
+    f(s.updates.get_or_insert_with(Default::default));
+    let s = store.put_cluster_settings(s, None).await?;
+    println!("{}", serde_json::to_string_pretty(&s.updates)?);
+    Ok(())
+}
+
 /// Runs a node until a stop signal, then stops workerd gracefully.
 async fn serve(a: ServeArgs) -> Result<()> {
     let ServeArgs {
@@ -691,6 +928,10 @@ async fn serve(a: ServeArgs) -> Result<()> {
         drain_seconds,
         data_dir,
         workerd_bin,
+        workerd_version,
+        install_dir,
+        update_interval,
+        update_soak,
         poll_interval,
         trusted_proxies,
         node_name,
@@ -739,8 +980,39 @@ async fn serve(a: ServeArgs) -> Result<()> {
     let control_socket = data_dir.join("ops.sock");
     let collector = Arc::new(celeiro_sys::Telemetry::default());
     let exporter = Arc::new(celeiro_sys::otlp::Exporter::new(node_name.clone()));
+    // workerd runs inside each generation's dir: a relative path must be
+    // made absolute; a bare name still goes through $PATH.
+    // Resolved now: `/opt/celeiro/current/workerd` moves when celeiro updates.
+    let workerd_bin = if workerd_bin.components().count() > 1 { std::fs::canonicalize(&workerd_bin).or_else(|_| std::path::absolute(&workerd_bin))? } else { workerd_bin };
+    let builtin = celeiro_runtime::WorkerdBinary { path: workerd_bin.clone(), version: workerd_version };
+    let workerd = celeiro_runtime::WorkerdState::new(builtin.clone());
+    let updates = celeiro_runtime::UpdateConfig {
+        node: node_name.clone(),
+        dir: data_dir.join("workerd"),
+        builtin,
+        interval: Duration::from_secs(update_interval.max(60)),
+        soak: Duration::from_secs(update_soak),
+    };
+    let restart = Arc::new(tokio::sync::Notify::new());
+    let system_interval = updates.interval;
+    let upgrader = upgrade::Updater {
+        node: node_name.clone(),
+        dir: install_dir.map(std::path::absolute).transpose()?,
+        interval: updates.interval,
+        soak: updates.soak,
+        restart: restart.clone(),
+    };
+    stats.set_self_update(upgrader.dir.is_some());
+    match upgrader.boot(&store).await {
+        // Started again by systemd, on the version the cluster runs.
+        Ok(true) => return Ok(()),
+        Ok(false) => {}
+        Err(e) => tracing::error!(error = %format!("{e:#}"), "celeiro update at start failed; serving on this version"),
+    }
+    celeiro_runtime::updates::boot(&updates, &store, &workerd).await;
     let cfg = RuntimeConfig {
         workerd_bin,
+        workerd: Some(workerd.clone()),
         data_dir,
         poll_interval: Duration::from_secs(poll_interval.max(1)),
         cluster,
@@ -760,7 +1032,10 @@ async fn serve(a: ServeArgs) -> Result<()> {
     let shutdown = {
         let (draining, stats) = (draining.clone(), stats.clone());
         async move {
-            shutdown_signal().await;
+            tokio::select! {
+                _ = shutdown_signal() => {}
+                _ = restart.notified() => tracing::info!("restarting on a new celeiro"),
+            }
             draining.start();
             stats.set_health(celeiro_router::Health::Draining);
             if drain_seconds > 0 {
@@ -786,13 +1061,25 @@ async fn serve(a: ServeArgs) -> Result<()> {
         r = celeiro_runtime::run(cfg, store.clone(), routes.clone(), stats.clone(), ready_tx, shutdown) => r,
         r = celeiro_router::serve(listen, routes, node_name.clone(), stats.clone(), Arc::new(trusted_proxies), ready_rx.clone()) => r,
         r = celeiro_ops::watch_health(stats.clone(), draining.clone(), ready_rx.clone(), probe_ip) => r,
-        r = celeiro_ops::serve_control(&control_socket, stats.clone(), draining, ready_rx, node_name.clone(), probe_ip) => r,
+        r = celeiro_ops::serve_control(&control_socket, stats.clone(), draining, ready_rx.clone(), node_name.clone(), probe_ip) => r,
+        r = async {
+            upgrader.run(store.clone(), ready_rx).await;
+            std::future::pending::<Result<()>>().await
+        } => r,
+        r = async {
+            system::run(store.clone(), node_name.clone(), system_interval).await;
+            Ok(())
+        } => r,
         r = celeiro_ops::serve(ops_listen, stats.clone(), node_name.clone()) => r,
         r = celeiro_sys::serve(&sys_read_socket, store.clone(), false) => r,
         r = celeiro_sys::serve(&sys_admin_socket, store.clone(), true) => r,
         r = celeiro_sys::otlp::watch(store.clone(), exporter.clone()) => r,
         r = celeiro_ops::otlp::push(store.clone(), exporter.clone(), reports.clone()) => r,
         r = celeiro_sys::heartbeat(store.clone(), reports.clone()) => r,
+        r = async {
+            celeiro_runtime::updates::run(updates, store.clone(), workerd, std::future::pending::<()>()).await;
+            std::future::pending::<Result<()>>().await
+        } => r,
         r = async {
             match &telemetry_socket {
                 Some(sock) => celeiro_sys::telemetry::serve(sock, collector.clone(), exporter.clone()).await,
@@ -819,6 +1106,7 @@ async fn deploy(a: DeployArgs) -> Result<()> {
         labels,
         new,
         prebuilt,
+        out,
     } = a;
     let cfg = find_config(config, prebuilt)?;
     if let Some((c, dir)) = &cfg
@@ -882,25 +1170,12 @@ async fn deploy(a: DeployArgs) -> Result<()> {
         None => (None, Vec::new()),
     };
     let all_hosts = Wrangler::deploy_hosts(&hosts, cfg.as_ref().map(|(c, _)| c))?;
-    let store = Store::connect(&bucket.resolve()?)?;
-    let mut all_labels = match new {
-        true => Default::default(),
-        false => store.get_worker(&name).await?.map(|m| m.labels).unwrap_or_default(),
-    };
-    for (k, v) in labels {
-        if v.is_empty() {
-            all_labels.remove(&k);
-        } else {
-            all_labels.insert(k, v);
-        }
-    }
     let mut manifest = WorkerManifest {
         name,
         version: uuid::Uuid::now_v7().to_string(),
         hosts: all_hosts,
         main_module: bundle.main_module,
         sys,
-        labels: all_labels,
         modules: bundle.modules.iter().map(|(name, kind, _)| Module { name: name.clone(), kind: *kind }).collect(),
         assets,
         ..Default::default()
@@ -910,9 +1185,6 @@ async fn deploy(a: DeployArgs) -> Result<()> {
             eprintln!("warning: {warning}");
         }
         c.apply(&mut manifest)?;
-        if c.keep_vars {
-            store.keep_live_vars(&mut manifest).await?;
-        }
     }
     if let Some(d) = compatibility_date {
         manifest.compatibility_date = d;
@@ -922,12 +1194,33 @@ async fn deploy(a: DeployArgs) -> Result<()> {
             manifest.compatibility_flags.push(f);
         }
     }
-    let mode = if new { DeployMode::Create } else { DeployMode::Upsert };
     let upload = Upload {
         code: bundle.code.into(),
         modules: bundle.modules.into_iter().map(|(n, _, b)| (n, b.into())).collect(),
         assets: asset_files.into_iter().map(|(p, b)| (p, b.into())).collect(),
     };
+    if let Some(out) = out {
+        std::fs::write(&out, system::Package { manifest, upload }.pack()?).with_context(|| format!("writing {}", out.display()))?;
+        println!("wrote {}", out.display());
+        return Ok(());
+    }
+    let store = Store::connect(&bucket.resolve()?)?;
+    let mut all_labels = match new {
+        true => Default::default(),
+        false => store.get_worker(&manifest.name).await?.map(|m| m.labels).unwrap_or_default(),
+    };
+    for (k, v) in labels {
+        if v.is_empty() {
+            all_labels.remove(&k);
+        } else {
+            all_labels.insert(k, v);
+        }
+    }
+    manifest.labels = all_labels;
+    if cfg.as_ref().is_some_and(|(c, _)| c.keep_vars) {
+        store.keep_live_vars(&mut manifest).await?;
+    }
+    let mode = if new { DeployMode::Create } else { DeployMode::Upsert };
     let manifest = store.deploy_upload(&manifest, upload, mode).await?;
     let required = cfg.as_ref().and_then(|(c, _)| c.secrets.as_ref()).map(|s| s.required.as_slice()).unwrap_or_default();
     let set: Vec<&String> = manifest.secrets.iter().flat_map(|s| &s.names).collect();

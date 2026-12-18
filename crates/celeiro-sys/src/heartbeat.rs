@@ -15,6 +15,12 @@ use serde::{Deserialize, Serialize};
 pub struct NodeReport {
     pub node: String,
     pub celeiro_version: String,
+    /// The workerd (npm version) the live generation runs.
+    #[serde(default)]
+    pub workerd_version: String,
+    /// Whether the node takes celeiro's updates itself.
+    #[serde(default)]
+    pub self_update: bool,
     pub started_ms: u64,
     pub updated_ms: u64,
     /// Seconds between heartbeats, so readers can judge staleness.
@@ -122,6 +128,8 @@ impl Reports {
         NodeReport {
             node: self.node.clone(),
             celeiro_version: env!("CARGO_PKG_VERSION").to_string(),
+            workerd_version: stats.workerd_version(),
+            self_update: stats.self_update(),
             started_ms: self.started_ms,
             updated_ms: now_ms(),
             interval_s: self.interval.as_secs(),

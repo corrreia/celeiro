@@ -27,22 +27,21 @@ resource "google_compute_router_nat" "this" {
 }
 
 module "celeiro" {
-  source          = "../modules/gcp"
-  name            = var.name
-  network         = google_compute_network.this.id
-  subnetwork      = google_compute_subnetwork.this.id
-  region          = var.region
-  bucket_name     = var.bucket_name
-  node_count      = var.node_count
-  machine_type    = var.machine_type
-  arch            = var.arch
-  disk_gb         = var.disk_gb
-  domains         = var.domains
-  ssh_cidrs       = var.ssh_cidrs
-  ops_cidrs       = var.ops_cidrs
-  celeiro_version = var.celeiro_version
-  release_url     = var.release_url
-  env             = var.env
+  source        = "../modules/gcp"
+  name          = var.name
+  network       = google_compute_network.this.id
+  subnetwork    = google_compute_subnetwork.this.id
+  region        = var.region
+  bucket_name   = var.bucket_name
+  node_count    = var.node_count
+  machine_type  = var.machine_type
+  arch          = var.arch
+  disk_gb       = var.disk_gb
+  domains       = var.domains
+  ssh_cidrs     = var.ssh_cidrs
+  ops_cidrs     = var.ops_cidrs
+  github_mirror = var.github_mirror
+  env           = var.env
 
   depends_on = [google_compute_router_nat.this]
 }

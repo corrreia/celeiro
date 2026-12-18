@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Installs or upgrades celeiro on a Debian/Ubuntu host over SSH.
+# Installs celeiro on a Debian/Ubuntu host over SSH; from then on the node
+# updates itself (`celeiro settings celeiro`).
 #   deploy/install-node.sh <user@host> <env-file> [bin-dir]
 # bin-dir must contain `celeiro` and `workerd` built for the target's glibc
 # (e.g. extracted from the Docker image: see docs/running.md). The env file holds the
@@ -11,7 +12,11 @@ scp -q "$bindir/celeiro" "$bindir/workerd" "$here/celeiro.service" "$host:/tmp/"
 scp -q "$envfile" "$host:/tmp/celeiro.env"
 ssh "$host" 'sudo bash -euo pipefail' <<'REMOTE'
 id celeiro >/dev/null 2>&1 || useradd --system --home /var/lib/celeiro --shell /usr/sbin/nologin celeiro
-install -m 0755 /tmp/celeiro /tmp/workerd /usr/local/bin/
+v=$(/tmp/celeiro --version | cut -d' ' -f2)
+install -d -o celeiro -g celeiro -m 0755 /opt/celeiro "/opt/celeiro/$v"
+install -o celeiro -g celeiro -m 0755 /tmp/celeiro /tmp/workerd "/opt/celeiro/$v/"
+ln -sfn "$v" /opt/celeiro/current
+chown -h celeiro:celeiro /opt/celeiro/current
 install -d -m 0750 -o root -g celeiro /etc/celeiro
 install -m 0640 -o root -g celeiro /tmp/celeiro.env /etc/celeiro/env
 install -m 0644 /tmp/celeiro.service /etc/systemd/system/celeiro.service

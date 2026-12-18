@@ -21,8 +21,10 @@
 //! heartbeat reports what is refused.
 
 mod config;
+mod couplings;
 mod docker;
 mod outbound;
+pub mod updates;
 
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
@@ -42,6 +44,8 @@ use tokio::net::{TcpStream, UnixStream};
 use tokio::process::{Child, Command};
 
 pub use outbound::Outbound;
+pub use couplings::{NEEDED as WORKERD_COUPLINGS, missing as missing_couplings};
+pub use updates::{PINNED_WORKERD, UpdateConfig, WorkerdBinary, WorkerdState};
 pub use config::{
     DEFAULT_BROWSER_WORKER, DEFAULT_EGRESS_IMAGE, DO_STORAGE, Docker, LocalWorker, RenderOptions, Resources, SYS_MODULE_FILE, SYS_MODULE_SOURCE, render,
     secret_env,
@@ -65,6 +69,9 @@ pub struct RuntimeConfig {
     pub outbound: Outbound,
     /// The node's Docker, for Durable Objects' containers; None runs none.
     pub docker: Option<Docker>,
+    /// The workerd each generation runs, as `updates.rs` picks it; None
+    /// runs `workerd_bin`.
+    pub workerd: Option<Arc<WorkerdState>>,
 }
 
 /// How each generation joins workerd's cluster.
@@ -114,6 +121,8 @@ struct Generation {
     workers: Vec<WorkerManifest>,
     /// The `(worker, version)` whose asset files this generation serves.
     assets: Vec<(String, String)>,
+    /// The workerd version it runs.
+    workerd: String,
     child: Child,
     dir: PathBuf,
     port: u16,
@@ -164,10 +173,13 @@ pub async fn run(
         }
         retiring.retain(|r| !r.is_finished());
 
-        let crashed = match current.as_mut().map(|g| g.child.try_wait()) {
-            Some(Ok(Some(status))) => {
+        let crashed = match current.as_mut().map(|g| (g.child.try_wait(), g.workerd.clone())) {
+            Some((Ok(Some(status)), version)) => {
                 tracing::error!(%status, "workerd exited unexpectedly; restarting");
                 stats.workerd_restarts.fetch_add(1, Ordering::Relaxed);
+                if let Some(s) = cfg.workerd.as_ref().filter(|s| s.on_probation(&version)) {
+                    s.report_failure(&version, format!("workerd {version} exited: {status}"));
+                }
                 true
             }
             _ => false,
@@ -190,8 +202,19 @@ pub async fn run(
                 continue;
             }
         };
-        let fp = fingerprint(&workers) + &res.1;
+        // The workerd to run: a new one starts a generation, as a deploy does.
+        let bin = cfg.workerd.as_ref().map(|s| s.want()).unwrap_or_else(|| WorkerdBinary { path: cfg.workerd_bin.clone(), version: String::new() });
+        let fp = fingerprint(&workers) + &res.1 + "\nworkerd=" + &bin.version;
         let res = res.0;
+        let gcfg = RuntimeConfig { workerd_bin: bin.path.clone(), ..cfg.clone() };
+        // A generation on another workerd than the live one's: its failures
+        // are the new workerd's, not the workers'.
+        let upgrading = current.as_ref().is_some_and(|g| g.workerd != bin.version);
+        if workers.is_empty()
+            && let Some(s) = &cfg.workerd
+        {
+            s.set_live(&bin.version);
+        }
 
         // Nothing to serve: the router may open.
         if current.is_none() && workers.is_empty() {
@@ -243,7 +266,7 @@ pub async fn run(
             counter += 1;
             let dir = gen_root.join(counter.to_string());
             let keep = current.as_ref().map(|g| g.assets.clone()).unwrap_or_default();
-            match start_generation(&cfg, &store, &serve, &dir, port, &keep, &res).await {
+            match start_generation(&gcfg, &store, &serve, &dir, port, &keep, &res).await {
                 Ok((child, table)) => {
                     tracing::info!(
                         generation = counter,
@@ -257,8 +280,13 @@ pub async fn run(
                     stats.live_port.store(u64::from(port), Ordering::Relaxed);
                     stats.workers_loaded.store(serve.len() as u64, Ordering::Relaxed);
                     stats.set_refused(left_out);
+                    stats.set_workerd_version(&bin.version);
+                    if let Some(s) = &cfg.workerd {
+                        s.set_live(&bin.version);
+                    }
                     failed_fingerprint = None;
                     let new = Generation {
+                        workerd: bin.version.clone(),
                         fingerprint: fp.clone(),
                         assets: asset_versions(&serve),
                         workers: serve,
@@ -274,6 +302,16 @@ pub async fn run(
                 Err(Failure { error, refused: named }) => {
                     stats.generation_failures.fetch_add(1, Ordering::Relaxed);
                     let _ = tokio::fs::remove_dir_all(&dir).await;
+                    if upgrading && let Some(s) = &cfg.workerd {
+                        let mut e = format!("{error:#}");
+                        for (w, why) in &named {
+                            e.push_str(&format!("; it refuses worker {w}: {why}"));
+                        }
+                        tracing::error!(workerd = %bin.version, error = %e, "the new workerd did not start the workers the live one serves; keeping the live one");
+                        s.report_failure(&bin.version, e);
+                        failed_fingerprint = Some(fp.clone());
+                        break;
+                    }
                     let mut more = false;
                     for w in &serve {
                         let Some(e) = named.get(&w.name) else { continue };

@@ -6,8 +6,9 @@ import { Link } from "@tanstack/react-router";
 import { ArrowSquareOutIcon, ArrowUpRightIcon, ChartLineIcon, CodeIcon, DotsThreeIcon, GaugeIcon, GearSixIcon, RocketLaunchIcon } from "@phosphor-icons/react";
 import { Badge, Button, DropdownMenu, Empty, Select, Toolbar } from "@cloudflare/kumo";
 import type { Manifest } from "../../shared/types";
+import { useSystem } from "../system";
 import { useClusterState, useRefusals, useTop } from "../api";
-import { AsideSection, Kv, ListPage, Loading, SearchToolbar, cn, docs } from "../components/ui";
+import { AppLink, AsideSection, Kv, ListPage, Loading, SearchToolbar, cn, docs, underline } from "../components/ui";
 import { ago, compact, latency, percent, uuidTime } from "../format";
 
 type Sort = "modified" | "name" | "requests";
@@ -102,11 +103,12 @@ export function Workers() {
   const top = useTop("24h");
   const [q, setQ] = useState("");
   const [sort, setSort] = useState<Sort>("modified");
+  const { roles } = useSystem();
 
   const workers = useMemo(() => {
     const needle = q.trim().toLowerCase();
     const list = (state.data?.workers ?? []).filter(
-      (w) => !needle || w.name.toLowerCase().includes(needle) || w.hosts.some((h) => h.includes(needle)) || Object.values(w.labels ?? {}).some((v) => v.toLowerCase().includes(needle)),
+      (w) => !roles.has(w.name) && (!needle || w.name.toLowerCase().includes(needle) || w.hosts.some((h) => h.includes(needle)) || Object.values(w.labels ?? {}).some((v) => v.toLowerCase().includes(needle))),
     );
     const by: Record<Sort, (a: Manifest, b: Manifest) => number> = {
       modified: (a, b) => (uuidTime(b.version) ?? 0) - (uuidTime(a.version) ?? 0),
@@ -114,7 +116,7 @@ export function Workers() {
       requests: (a, b) => (top.data?.[b.name]?.requests ?? 0) - (top.data?.[a.name]?.requests ?? 0),
     };
     return list.sort(by[sort]);
-  }, [state.data, q, sort, top.data]);
+  }, [state.data, q, sort, top.data, roles]);
 
   const totals = Object.values(top.data ?? {}).reduce((s, t) => ({ requests: s.requests + t.requests, s5: s.s5 + t.s5 }), { requests: 0, s5: 0 });
   const nodes = state.data?.nodes.filter((n) => !n.stale) ?? [];
@@ -141,13 +143,14 @@ export function Workers() {
             <div>
               <Kv k="Requests (24h)">{compact(totals.requests)}</Kv>
               <Kv k="5xx responses (24h)">{percent(totals.s5, totals.requests)}</Kv>
-              <Kv k="Workers">{state.data?.workers.length ?? "—"}</Kv>
+              <Kv k="Workers">{state.data ? state.data.workers.length - roles.size : "—"}</Kv>
             </div>
           </AsideSection>
           <AsideSection title="Cluster details">
             <div>
               <Kv k="Nodes ready">{nodes.filter((n) => n.health === "ready").length}</Kv>
               <Kv k="celeiro">{nodes[0]?.celeiro_version ?? "—"}</Kv>
+              <Kv k="workerd">{nodes[0]?.workerd_version || "—"}</Kv>
               <Kv k="Generation">{nodes.length ? Math.max(...nodes.map((n) => n.generation)) : "—"}</Kv>
               <Kv k="Workers with SYS">{state.data?.workers.filter((w) => w.sys).length ?? "—"}</Kv>
             </div>
@@ -168,6 +171,20 @@ export function Workers() {
           <WorkerCard key={w.name} w={w} requests={top.data?.[w.name]?.requests} p95={top.data?.[w.name]?.p95} />
         ))}
       </ul>
+      {roles.size > 0 && (
+        <p className="mt-4 text-sm text-kumo-subtle">
+          The cluster&apos;s own workers ({[...roles.keys()].sort().map((n, i) => (
+            <span key={n}>
+              {i > 0 && ", "}
+              <span className="font-mono">{n}</span>
+            </span>
+          ))}) are in{" "}
+          <AppLink href="/system" className={underline}>
+            System
+          </AppLink>
+          .
+        </p>
+      )}
     </ListPage>
   );
 }

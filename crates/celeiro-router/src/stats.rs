@@ -77,6 +77,10 @@ pub struct Stats {
     pub health: AtomicU64,
     /// Deployed workers the live generation does not serve as deployed.
     refused: Mutex<BTreeMap<String, Refused>>,
+    /// The workerd version the live generation runs.
+    workerd_version: Mutex<String>,
+    /// Whether this node takes celeiro's updates itself (CELEIRO_INSTALL_DIR).
+    self_update: std::sync::atomic::AtomicBool,
 }
 
 /// A deployed worker version the node does not serve: workerd refused to
@@ -148,6 +152,22 @@ impl Stats {
 
     pub fn set_refused(&self, refused: BTreeMap<String, Refused>) {
         *self.refused.lock().unwrap() = refused;
+    }
+
+    pub fn workerd_version(&self) -> String {
+        self.workerd_version.lock().unwrap().clone()
+    }
+
+    pub fn set_workerd_version(&self, v: &str) {
+        *self.workerd_version.lock().unwrap() = v.to_string();
+    }
+
+    pub fn self_update(&self) -> bool {
+        self.self_update.load(Ordering::Relaxed)
+    }
+
+    pub fn set_self_update(&self, v: bool) {
+        self.self_update.store(v, Ordering::Relaxed);
     }
 
     pub fn get(a: &AtomicU64) -> u64 {

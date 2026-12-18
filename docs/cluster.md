@@ -100,6 +100,10 @@ object that is moving (KV, D1 and queues included) fail at once; retry them.
 In the [failover tests](results.md#failover) a handoff failed about 20 calls at
 ~200 req/s.
 
+A new workerd release swaps the same way: the generation fingerprint includes
+the workerd version, so a node that takes one starts a generation on it
+([running.md](running.md#workerd)).
+
 ## The store must be fast
 
 Leases go through the same bucket as the data, with no priority. If the store

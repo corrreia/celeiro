@@ -116,9 +116,8 @@ resource "google_kms_crypto_key_iam_member" "node" {
 # --- Nodes ---------------------------------------------------------------
 
 module "setup" {
-  source          = "../cloud-init"
-  celeiro_version = var.celeiro_version
-  release_url     = var.release_url
+  source        = "../cloud-init"
+  github_mirror = var.github_mirror
   env = merge({
     CELEIRO_BUCKET          = "gs://${local.bucket}"
     CELEIRO_KMS             = "gcp-kms://${local.key}"

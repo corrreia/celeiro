@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Downloads the pinned workerd release (from npm) into ./bin/workerd.
+# Downloads the pinned workerd release (from GitHub, as the nodes do) into
+# ./bin/workerd. GITHUB=<mirror of github.com> to use a mirror.
 set -euo pipefail
 VERSION="${WORKERD_VERSION:-1.20261209.1}"
 case "$(uname -m)" in
@@ -9,9 +10,10 @@ case "$(uname -m)" in
 esac
 DEST="${1:-$(dirname "$0")/../bin}"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
-curl -fsSL "https://registry.npmjs.org/@cloudflare/workerd-linux-${ARCH}/-/workerd-linux-${ARCH}-${VERSION}.tgz" | tar xz -C "$TMP"
+GITHUB="${GITHUB:-https://github.com}"
+curl -fsSL "$GITHUB/cloudflare/workerd/releases/download/v${VERSION}/workerd-linux-${ARCH}.gz" | gunzip > "$TMP/workerd"
 mkdir -p "$DEST"
-install -m 0755 "$TMP/package/bin/workerd" "$DEST/workerd"
+install -m 0755 "$TMP/workerd" "$DEST/workerd"
 # workerd is Apache-2.0; its license travels with the binary.
-curl -fsSL "https://raw.githubusercontent.com/cloudflare/workerd/v${VERSION}/LICENSE" -o "$DEST/workerd.LICENSE"
+curl -fsSL "$GITHUB/cloudflare/workerd/raw/v${VERSION}/LICENSE" -o "$DEST/workerd.LICENSE"
 "$DEST/workerd" --version

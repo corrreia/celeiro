@@ -33,7 +33,6 @@ module "celeiro" {
   ssh_public_key      = var.ssh_public_key
   ssh_cidrs           = var.ssh_cidrs
   ops_cidrs           = var.ops_cidrs
-  celeiro_version     = var.celeiro_version
-  release_url         = var.release_url
+  github_mirror       = var.github_mirror
   env                 = var.env
 }

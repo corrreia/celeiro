@@ -103,8 +103,7 @@ pub const ANALYTICS_SQL_FILE: &str = "celeiro-analytics-sql.js";
 pub const ANALYTICS_SQL_SOURCE: &str = include_str!("analytics_sql.js");
 pub const BROWSER_MODULE_FILE: &str = "celeiro-browser.js";
 pub const BROWSER_MODULE_SOURCE: &str = include_str!("browser.js");
-/// The worker `browser` bindings use unless the cluster's settings name another.
-pub const DEFAULT_BROWSER_WORKER: &str = "kitesurf";
+pub use celeiro_storage::DEFAULT_BROWSER_WORKER;
 
 const ANALYTICS: &str = "celeiro-analytics";
 const BROWSER: &str = "celeiro-browser";
@@ -226,8 +225,11 @@ pub fn render(workers: &[LocalWorker<'_>], paths: RenderOptions<'_>) -> Result<S
     let empty = Resources::default();
     let res = paths.resources.unwrap_or(&empty);
     resources(&mut out, &manifests, &names, res, paths.outbound)?;
+    // Each worker, and whether it has admin access to SYS: deploys refuse a
+    // call to one from a worker without, but one deployed before would keep it.
+    let deployed: BTreeMap<&str, bool> = manifests.iter().map(|m| (m.name.as_str(), m.sys == Some(SysAccess::Admin))).collect();
     for (i, w) in workers.iter().enumerate() {
-        worker::define(&mut out, i, w, &names, &classes, &workflow_owner, res)?;
+        worker::define(&mut out, i, w, &deployed, &classes, &workflow_owner, res)?;
     }
     writeln!(
         out.services,
@@ -613,6 +615,22 @@ mod tests {
         let out = render(&[lw(&bot), lw(&chat)], RenderOptions::default()).unwrap();
         assert_eq!(out.matches("uniqueKey = \"chat-Room\"").count(), 1, "{out}");
         assert_eq!(out.matches("serviceName = \"chat\"").count(), 2);
+    }
+
+    #[test]
+    fn leaves_out_calls_to_admin_workers_from_others() {
+        let mut dash = manifest("dash");
+        dash.sys = Some(SysAccess::Admin);
+        let mut app = manifest("app");
+        app.services.push(celeiro_storage::ServiceBinding { binding: "D".into(), service: "dash".into(), entrypoint: None, props: None });
+        let mut ops = manifest("ops");
+        ops.sys = Some(SysAccess::Admin);
+        ops.services = app.services.clone();
+        let s = PathBuf::from("/s");
+        let lw = |m| LocalWorker { manifest: m, module_path: "a.js".into(), socket: &s, assets_dir: None };
+        let ad = PathBuf::from("/d/sys-admin.sock");
+        let out = render(&[lw(&dash), lw(&app), lw(&ops)], RenderOptions { sys_admin: Some(&ad), ..Default::default() }).unwrap();
+        assert_eq!(out.matches(r#"(name = "D", service = (name = "dash"))"#).count(), 1, "only ops calls dash: {out}");
     }
 
     #[test]

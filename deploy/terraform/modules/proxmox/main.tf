@@ -33,8 +33,7 @@ resource "proxmox_download_file" "debian" {
 module "cloud_init" {
   source              = "../cloud-init"
   count               = var.node_count
-  celeiro_version     = var.celeiro_version
-  release_url         = var.release_url
+  github_mirror       = var.github_mirror
   ssh_authorized_keys = var.ssh_authorized_keys
   hostname            = "${var.name}-${count.index + 1}"
   packages            = concat(["qemu-guest-agent"], var.extra_packages)

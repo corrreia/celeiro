@@ -5,6 +5,8 @@
 //!
 //!   cluster/settings.json       the settings
 //!   cluster/otlp-headers.json   the OTLP exporter's headers, sealed (`kms.rs`)
+//!   cluster/workerd.json        the workerd the cluster moves to (`updates.rs`)
+//!   cluster/celeiro.json        the celeiro the cluster moves to (`updates.rs`)
 
 use std::collections::BTreeMap;
 
@@ -17,6 +19,9 @@ pub const SETTINGS_KEY: &str = "cluster/settings.json";
 const OTLP_HEADERS_KEY: &str = "cluster/otlp-headers.json";
 const MAX_HEADERS: usize = 16;
 
+/// The worker `browser` bindings use unless the cluster's settings name another.
+pub const DEFAULT_BROWSER_WORKER: &str = "kitesurf";
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClusterSettings {
@@ -27,6 +32,9 @@ pub struct ClusterSettings {
     /// (Kitesurf); `kitesurf` when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser: Option<BrowserSettings>,
+    /// How workerd and celeiro follow their releases (`updates.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updates: Option<crate::UpdateSettings>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,6 +110,9 @@ impl Store {
         let current = self.cluster_settings().await?;
         if let Some(b) = &s.browser {
             crate::workers::validate_worker_name(&b.worker)?;
+        }
+        if let Some(u) = &mut s.updates {
+            u.validate()?;
         }
         if let Some(o) = &mut s.otlp {
             o.endpoint = o.endpoint.trim_end_matches('/').to_string();

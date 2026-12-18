@@ -1,5 +1,6 @@
-# On a tag v*: binaries for Linux amd64 and arm64, a GitHub release with
-# them (what deploy/terraform installs), and the image on ghcr.io.
+# On a tag v*: binaries for Linux amd64 and arm64, the dashboard built, a
+# GitHub release with them (what deploy/terraform installs, and what nodes
+# update to), and the image on ghcr.io.
 name: release
 on:
   push:
@@ -53,8 +54,32 @@ jobs:
           name: celeiro-linux-${{ matrix.arch }}
           path: celeiro-linux-${{ matrix.arch }}.tar.gz*
 
-  release:
+  # The dashboard, built: nodes deploy it from the release once they all
+  # run it (`celeiro system install dashboard`), with no npm or esbuild.
+  dash:
     needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: celeiro-linux-amd64
+      - name: Package
+        run: |
+          tar xzf celeiro-linux-amd64.tar.gz ./celeiro
+          npm ci --prefix system/dash
+          WORKERD_ESBUILD=$PWD/system/dash/node_modules/.bin/esbuild ./celeiro deploy -c system/dash --out celeiro-dash.tar.gz
+          sha256sum celeiro-dash.tar.gz > celeiro-dash.tar.gz.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: celeiro-dash
+          path: celeiro-dash.tar.gz*
+
+  release:
+    needs: [build, dash]
     runs-on: ubuntu-24.04
     steps:
       - uses: docker/login-action@v3
@@ -68,9 +93,9 @@ jobs:
           docker buildx imagetools create -t "$image" "$image-amd64" "$image-arm64"
       - uses: actions/download-artifact@v4
         with:
-          pattern: celeiro-linux-*
+          pattern: celeiro-*
           merge-multiple: true
       - name: Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release create "${{ github.ref_name }}" --repo "${{ github.repository }}" --generate-notes celeiro-linux-*
+        run: gh release create "${{ github.ref_name }}" --repo "${{ github.repository }}" --generate-notes celeiro-linux-* celeiro-dash.tar.gz*

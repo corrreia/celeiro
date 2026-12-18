@@ -9,13 +9,15 @@ mod cloud;
 pub mod kms;
 mod resources;
 mod settings;
+mod updates;
 pub mod workerd;
 mod workers;
 pub mod wrangler;
 
 pub use bucket::{Bucket, BucketArgs};
 pub use resources::{HyperdriveConfig, HyperdriveOrigin, MtlsCertificate};
-pub use settings::{BrowserSettings, ClusterSettings, OtlpSettings, SETTINGS_KEY};
+pub use settings::{BrowserSettings, ClusterSettings, DEFAULT_BROWSER_WORKER, OtlpSettings, SETTINGS_KEY};
+pub use updates::{CELEIRO_TARGET_KEY, SystemMode, system_key, CeleiroMode, CeleiroSettings, CeleiroVersion, UpdateFailure, UpdateSettings, UpdateTarget, WORKERD_TARGET_KEY, WorkerdMode, WorkerdSettings, WorkerdVersion};
 pub use conformance::{CheckResult, run_conformance};
 pub use workers::{
     AnalyticsEngineBinding, Assets, Conflict, ContainerConfig, D1Binding, HyperdriveBinding, MtlsBinding, DeployMode, DurableObjectBinding, DurableObjectClass, KvNamespaceBinding,

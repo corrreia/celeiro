@@ -101,6 +101,9 @@ impl Store {
         if !manifest.workflows.is_empty() {
             self.check_workflow_names(&manifest).await?;
         }
+        let browser = self.cluster_settings().await?.browser.map(|b| b.worker);
+        let others = self.list_workers().await?;
+        check_reach(&manifest, &others, browser.as_deref().unwrap_or(crate::DEFAULT_BROWSER_WORKER))?;
         Ok((manifest, previous))
     }
 
@@ -260,6 +263,24 @@ impl Store {
     /// Takes the worker off every node, frees its hostnames and deletes its
     /// secrets. Its versions and Durable Objects stay, so the name is never
     /// handed to a new worker by a create-only deploy.
+    /// Deletes the stored versions of `name` but its live one and the
+    /// `keep` newest: what celeiro does for the system workers it updates,
+    /// whose versions are large and come often. Returns how many it deleted.
+    pub async fn prune_versions(&self, name: &str, keep: usize) -> Result<usize> {
+        let live = self.get_worker(name).await?.map(|m| m.version);
+        let base = format!("workers/{name}/versions/");
+        let keys = self.list(&base).await?;
+        let mut ids: Vec<&str> = keys.iter().filter_map(|k| k.strip_prefix(&base)?.split('/').next()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        // Version ids are UUIDv7: in order of time.
+        let gone: std::collections::BTreeSet<&str> = ids.iter().rev().skip(keep).copied().filter(|id| live.as_deref() != Some(*id)).collect();
+        for key in keys.iter().filter(|k| k.strip_prefix(&base).and_then(|r| r.split('/').next()).is_some_and(|id| gone.contains(id))) {
+            self.delete(key).await?;
+        }
+        Ok(gone.len())
+    }
+
     pub async fn delete_worker(&self, name: &str) -> Result<()> {
         validate_worker_name(name)?;
         let previous = self.get_worker(name).await?;

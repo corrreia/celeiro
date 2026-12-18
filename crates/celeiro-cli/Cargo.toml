@@ -23,3 +23,8 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
+bytes.workspace = true
+reqwest = { workspace = true, features = ["json"] }
+flate2 = "1"
+serde.workspace = true
+tar = "0.4"

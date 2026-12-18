@@ -67,8 +67,7 @@ module "celeiro" {
   ssh_key_name    = var.ssh_key_name
   ssh_cidrs       = var.ssh_cidrs
   ops_cidrs       = var.ops_cidrs
-  celeiro_version = var.celeiro_version
-  release_url     = var.release_url
+  github_mirror   = var.github_mirror
   env             = var.env
 
   depends_on = [aws_route_table_association.public, aws_vpc_endpoint.s3]

@@ -85,6 +85,7 @@ async function api(req: Request, env: Env, url: URL): Promise<Response> {
       if (method === "DELETE") return json(await sys.workers.vars.delete(name, key));
     }
   }
+  if (head === "updates" && !name && method === "GET") return json(await sys.updates.get());
   if (head === "settings" && !name) {
     if (method === "GET") return json(await sys.settings.get());
     if (method === "PUT") return json(await sys.settings.put(await body(req)));

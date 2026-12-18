@@ -20,6 +20,10 @@ export type Health = "starting" | "ready" | "empty" | "unavailable" | "draining"
 export interface NodeReport {
   node: string;
   celeiro_version: string;
+  /** The workerd (npm version) the live generation runs; "" before 0.6. */
+  workerd_version?: string;
+  /** Whether the node takes celeiro's updates itself. */
+  self_update?: boolean;
   started_ms: number;
   updated_ms: number;
   interval_s: number;
@@ -61,8 +65,39 @@ export interface OtlpSettings {
   metrics_interval_s: number;
   headers?: string[];
 }
+export interface UpdateSettings {
+  workerd: { mode: "auto" | "pinned" | "off"; version?: string };
+  celeiro: { mode: "auto" | "manual" | "off"; version?: string };
+  /** Whether the system workers celeiro installed follow their releases. */
+  system?: "auto" | "off";
+  /** Stands in for https://github.com. */
+  mirror?: string;
+}
+
+/** cluster/workerd.json, cluster/celeiro.json. */
+export interface UpdateTarget {
+  version: string;
+  since_ms: number;
+  from?: string;
+  latest?: string;
+  binaries?: Record<string, string>;
+  /** A system worker's name. */
+  worker?: string;
+  failed?: { version: string; node: string; error: string; at_ms: number }[];
+}
+
+export interface Updates {
+  settings: UpdateSettings;
+  workerd: UpdateTarget | null;
+  celeiro: UpdateTarget | null;
+  /** The system workers celeiro keeps up to date: their source's version (celeiro's, Kitesurf's). */
+  system?: { dashboard: UpdateTarget | null; browser: UpdateTarget | null };
+}
+
 export interface ClusterSettings {
   otlp?: OtlpSettings;
+  /** How workerd and celeiro follow their releases. */
+  updates?: UpdateSettings;
   /** The worker that runs headless browsers for `browser` bindings; "kitesurf" when unset. */
   browser?: { worker: string };
 }

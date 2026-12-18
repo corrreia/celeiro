@@ -76,14 +76,8 @@ variable "ssh_public_key" {
   type        = string
 }
 
-variable "celeiro_version" {
-  description = "A release tag without the v, e.g. 0.5.1."
-  type        = string
-  default     = "0.5.1"
-}
-
-variable "release_url" {
-  description = "Where celeiro-linux-<arch>.tar.gz and .sha256 are, if not the GitHub release."
+variable "github_mirror" {
+  description = "Stands in for https://github.com (an Artifactory or Nexus proxy): nodes install celeiro's latest release from it, then follow the cluster's updates (`celeiro settings celeiro`)."
   type        = string
   default     = null
 }

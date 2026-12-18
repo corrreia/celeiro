@@ -7,7 +7,7 @@ platform serving several users on top of celeiro owns the naming: it deploys
 each user's worker and resources under generated names (`w-7f3k9q2m`,
 `kv-9d1x…`, as Cloudflare does with ids), refuses Durable Object bindings with a `script_name` naming
 other users' workers, and never hands out `SYS`. Celeiro gives it three
-guarantees:
+guarantees, and a fourth for its own workers:
 
 - **Hostnames have one owner.** A deploy or rollback claims each host in
   `hosts/<host>` with an atomic create-if-absent and fails (SYS: 409) if
@@ -21,3 +21,11 @@ guarantees:
   `"labels": {"owner": "42", "tier": null}`) are kept across deploys and
   rollbacks, shown by `celeiro list` and the dashboard, and filter
   `celeiro list --label k=v` and `GET /workers?label=k=v`.
+- **Only a worker with admin access to SYS reaches one.** Such a worker
+  (the dashboard) deploys and deletes every other, so a worker without that
+  access may not call it, bind its Durable Objects or Workflows, or share a
+  KV namespace, D1 database, R2 bucket or queue with it: the deploy fails,
+  whichever of the two comes second, and a node leaves out a service binding
+  that slipped through. Likewise the browser worker (Kitesurf) is reached
+  through `browser` bindings, which keep its limits, and never by a service
+  or Durable Object binding.
