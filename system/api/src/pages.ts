@@ -1,10 +1,11 @@
-// The API's two pages, for clusters with no dashboard: /setup makes the
+// The API's two pages, for clusters with no dashboard (which has its own,
+// in Kumo; these wear its yellow): /setup makes the
 // first admin from the setup token, /device lets a signed-in person approve
 // `celeiro login`. Plain HTML; the scripts talk to this same origin.
 
 const STYLE = `
-:root { color-scheme: light dark; --fg: #1a1a1a; --mute: #666; --bg: #f6f6f4; --card: #fff; --line: #ddd; --accent: #c2410c; }
-@media (prefers-color-scheme: dark) { :root { --fg: #eee; --mute: #999; --bg: #141414; --card: #1e1e1e; --line: #333; --accent: #fb923c; } }
+:root { color-scheme: light dark; --fg: #1a1a1a; --mute: #666; --bg: #f6f6f4; --card: #fff; --line: #ddd; --accent: #f2b705; --ink: #16181d; }
+@media (prefers-color-scheme: dark) { :root { --fg: #eee; --mute: #999; --bg: #141414; --card: #1e1e1e; --line: #333; --accent: #f2b705; --ink: #16181d; } }
 * { box-sizing: border-box; }
 body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, sans-serif; }
 main { width: min(92vw, 380px); background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 28px; }
@@ -12,7 +13,7 @@ h1 { font-size: 18px; margin: 0 0 4px; }
 p { margin: 0 0 16px; color: var(--mute); }
 label { display: block; font-size: 13px; margin: 12px 0 4px; }
 input { width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; font: inherit; }
-button { margin-top: 18px; width: 100%; padding: 10px; border: 0; border-radius: 6px; background: var(--accent); color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+button { margin-top: 18px; width: 100%; padding: 10px; border: 0; border-radius: 6px; background: var(--accent); color: var(--ink); font: inherit; font-weight: 600; cursor: pointer; }
 button.quiet { background: transparent; color: var(--mute); border: 1px solid var(--line); margin-top: 8px; }
 button:disabled { opacity: .6; cursor: default; }
 code { font: 600 22px/1 ui-monospace, monospace; letter-spacing: .12em; display: block; text-align: center; padding: 14px; border: 1px dashed var(--line); border-radius: 6px; }

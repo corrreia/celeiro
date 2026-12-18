@@ -27,12 +27,18 @@ export interface Route {
   id: string;
   method: "GET" | "POST" | "PUT" | "DELETE";
   path: string;
-  /** Who may call it: anyone signed in, or admins. */
-  access: "user" | "admin";
+  /**
+   * Who may call it: anyone signed in (`user`), anyone signed in unless the
+   * Worker it changes is the cluster's own (`write`), or admins.
+   */
+  access: "user" | "write" | "admin";
   run(c: Ctx): Promise<unknown>;
 }
 
 const ACCOUNT_NAME = "celeiro";
+/** As crates/celeiro-storage names them. */
+const SYSTEM_LABEL = "celeiro.system";
+const BROWSER_WORKER = "kitesurf";
 const A = "/accounts/{account_id}";
 const W = `${A}/workers/scripts`;
 const C = `${A}/celeiro`;
@@ -176,12 +182,12 @@ export const routes: Route[] = [
 
   { id: "workers.list", method: "GET", path: W, access: "user", run: async (c) => (await c.env.SYS.workers.list()).map(script) },
   { id: "workers.get", method: "GET", path: `${W}/{script_name}`, access: "user", run: async (c) => script(await worker(c)) },
-  { id: "workers.upload", method: "PUT", path: `${W}/{script_name}`, access: "admin", run: upload },
+  { id: "workers.upload", method: "PUT", path: `${W}/{script_name}`, access: "write", run: upload },
   {
     id: "workers.delete",
     method: "DELETE",
     path: `${W}/{script_name}`,
-    access: "admin",
+    access: "write",
     run: async (c) => {
       await worker(c);
       await c.env.SYS.workers.delete(c.p.script_name);
@@ -224,7 +230,7 @@ export const routes: Route[] = [
     id: "workers.deployments.create",
     method: "POST",
     path: `${W}/{script_name}/deployments`,
-    access: "admin",
+    access: "write",
     run: async (c) => {
       const body = await json<{ strategy?: unknown; versions?: { version_id?: unknown; percentage?: unknown }[] }>(c.req);
       const [v, ...more] = Array.isArray(body.versions) ? body.versions : [];
@@ -246,7 +252,7 @@ export const routes: Route[] = [
     id: "workers.secrets.put",
     method: "PUT",
     path: `${W}/{script_name}/secrets`,
-    access: "admin",
+    access: "write",
     run: async (c) => {
       const body = await json<{ name?: unknown; text?: unknown; type?: unknown }>(c.req);
       if (typeof body.name !== "string" || typeof body.text !== "string") throw bad("give name and text");
@@ -259,7 +265,7 @@ export const routes: Route[] = [
     id: "workers.secrets.delete",
     method: "DELETE",
     path: `${W}/{script_name}/secrets/{secret_name}`,
-    access: "admin",
+    access: "write",
     run: async (c) => {
       await c.env.SYS.workers.secrets.delete(c.p.script_name, c.p.secret_name);
       return null;
@@ -271,7 +277,7 @@ export const routes: Route[] = [
     id: "hyperdrive.create",
     method: "POST",
     path: `${A}/hyperdrive/configs`,
-    access: "admin",
+    access: "write",
     run: async (c) => {
       const body = await json<{ name?: unknown; origin?: Record<string, unknown>; connection_string?: unknown }>(c.req);
       if (typeof body.name !== "string") throw bad("give name");
@@ -294,7 +300,7 @@ export const routes: Route[] = [
     id: "hyperdrive.update",
     method: "PUT",
     path: `${A}/hyperdrive/configs/{hyperdrive_id}`,
-    access: "admin",
+    access: "write",
     run: async (c) => {
       if (!(await c.env.SYS.hyperdrive.get(c.p.hyperdrive_id))) throw missing(`Hyperdrive config ${c.p.hyperdrive_id}`);
       return hyperdrive(await c.env.SYS.hyperdrive.put(c.p.hyperdrive_id, hyperdriveSpec(await json(c.req))));
@@ -304,7 +310,7 @@ export const routes: Route[] = [
     id: "hyperdrive.delete",
     method: "DELETE",
     path: `${A}/hyperdrive/configs/{hyperdrive_id}`,
-    access: "admin",
+    access: "write",
     run: async (c) => {
       await c.env.SYS.hyperdrive.delete(c.p.hyperdrive_id);
       return null;
@@ -316,7 +322,7 @@ export const routes: Route[] = [
     id: "mtls.create",
     method: "POST",
     path: `${A}/mtls_certificates`,
-    access: "admin",
+    access: "write",
     run: async (c) => {
       const body = await json<{ name?: unknown; certificates?: unknown; private_key?: unknown }>(c.req);
       if (typeof body.name !== "string" || typeof body.certificates !== "string" || typeof body.private_key !== "string") throw bad("give name, certificates and private_key");
@@ -327,7 +333,7 @@ export const routes: Route[] = [
     id: "mtls.delete",
     method: "DELETE",
     path: `${A}/mtls_certificates/{mtls_certificate_id}`,
-    access: "admin",
+    access: "write",
     run: async (c) => {
       await c.env.SYS.mtls.delete(c.p.mtls_certificate_id);
       return null;
@@ -351,7 +357,7 @@ export const routes: Route[] = [
     id: "workers.vars.put",
     method: "PUT",
     path: `${C}/workers/{script_name}/vars/{var_name}`,
-    access: "admin",
+    access: "write",
     run: async (c) => {
       const body = await json<{ value?: unknown }>(c.req);
       if (body.value === undefined) throw bad("give value");
@@ -362,7 +368,7 @@ export const routes: Route[] = [
     id: "workers.vars.delete",
     method: "DELETE",
     path: `${C}/workers/{script_name}/vars/{var_name}`,
-    access: "admin",
+    access: "write",
     run: async (c) => script(await c.env.SYS.workers.vars.delete(c.p.script_name, c.p.var_name)),
   },
   { id: "analytics.datasets", method: "GET", path: `${C}/analytics/datasets`, access: "user", run: (c) => c.env.SYS.analytics.datasets() },
@@ -393,6 +399,16 @@ export const routes: Route[] = [
   { id: "settings.update", method: "PUT", path: `${C}/settings`, access: "admin", run: async (c) => c.env.SYS.settings.put(await json(c.req)) },
   { id: "inventory.get", method: "GET", path: `${C}/inventory`, access: "user", run: (c) => c.env.SYS.inventory() },
 ];
+
+/**
+ * Whether the Worker is one the cluster runs on: labelled `celeiro.system`
+ * (what celeiro installs), given SYS, or the browser Worker by name, even
+ * before it exists. Whoever changes its code acts as the cluster.
+ */
+async function clustersOwn(env: Env, name: string): Promise<boolean> {
+  const [m, settings] = await Promise.all([env.SYS.workers.get(name), env.SYS.settings.get() as Promise<{ browser?: { worker?: string } } | null>]);
+  return m?.labels?.[SYSTEM_LABEL] !== undefined || m?.sys != null || name === (settings?.browser?.worker ?? BROWSER_WORKER);
+}
 
 /** The route of a request and its path's parameters. */
 export function match(method: string, path: string): { route: Route; p: Record<string, string> } | "method" | null {
@@ -431,6 +447,9 @@ export async function api(env: Env, auth: Auth, req: Request, url: URL, caller: 
   }
   if (m.route.access === "admin" && !caller.admin) throw new ApiError(403, CODE.auth, "this needs an admin");
   if (m.p.account_id !== undefined && m.p.account_id !== (await accountId(env))) throw new ApiError(404, CODE.no_route, `no account ${m.p.account_id}`);
+  if (m.route.access === "write" && !caller.admin && m.p.script_name !== undefined && (await clustersOwn(env, m.p.script_name))) {
+    throw new ApiError(403, CODE.auth, `worker ${m.p.script_name} is the cluster's own: changing it needs an admin`);
+  }
   const out = await m.route.run({ env, req, url, auth, caller, p: m.p });
   return out instanceof Response ? out : ok(out);
 }

@@ -3,8 +3,9 @@
 // binding so that the app, its sign-in and the API share one origin:
 //
 //   /api/auth/*, /client/v4/*   handed to the API as they come
-//   /setup, /device             the API's two pages: the first admin, and
-//                               approving `celeiro login`
+//   POST /api/setup             the API's /setup: the first admin. The pages
+//                               (/setup, and /device for `celeiro login`)
+//                               are the app's
 //   /api/metrics, /api/top      the request history this Worker keeps (D1)
 //
 // The Worker changes nothing in the cluster itself: every write is the
@@ -42,9 +43,10 @@ export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     try {
-      if (url.pathname.startsWith("/api/auth/") || url.pathname.startsWith("/client/v4/") || url.pathname === "/setup" || url.pathname === "/device") {
+      const setup = url.pathname === "/api/setup";
+      if (url.pathname.startsWith("/api/auth/") || url.pathname.startsWith("/client/v4/") || setup) {
         if (!env.API) return json({ error: "the dashboard has no API binding: install the API Worker (docs/api.md)" }, 503);
-        return await env.API.fetch(req);
+        return await env.API.fetch(setup ? new Request(new URL("/setup", url), req) : req);
       }
       if (url.pathname.startsWith("/api/")) return await history(req, env, url);
       return json({ error: "not found" }, 404);

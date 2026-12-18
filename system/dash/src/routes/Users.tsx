@@ -156,9 +156,9 @@ export function Users() {
                   </Table.Cell>
                   <Table.Cell>{u.name}</Table.Cell>
                   <Table.Cell>
-                    <button type="button" className="cursor-pointer disabled:cursor-default" disabled={self || last} onClick={() => setRole(u)} title={self || last ? undefined : "Change role"}>
+                    <Button variant="ghost" size="sm" className="-ml-2 px-2" disabled={self || last} onClick={() => setRole(u)} title={self || last ? undefined : "Change role"}>
                       <Badge variant={roleOf(u) === "admin" ? "primary" : "secondary"}>{roleOf(u) === "admin" ? "Admin" : "User"}</Badge>
-                    </button>
+                    </Button>
                   </Table.Cell>
                   <Table.Cell className="text-right whitespace-nowrap text-kumo-subtle" title={new Date(u.createdAt).toLocaleString()}>
                     {ago(Date.parse(u.createdAt))}

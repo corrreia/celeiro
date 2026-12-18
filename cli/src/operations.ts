@@ -121,7 +121,7 @@ export const operations: Operation[] = [
     "method": "POST",
     "path": "/accounts/{account_id}/hyperdrive/configs",
     "summary": "Create a Hyperdrive config",
-    "description": "Its name is its id. Admins only.",
+    "description": "Its name is its id.",
     "params": [
       {
         "name": "account_id",
@@ -168,7 +168,7 @@ export const operations: Operation[] = [
     "method": "DELETE",
     "path": "/accounts/{account_id}/hyperdrive/configs/{hyperdrive_id}",
     "summary": "Delete a Hyperdrive config",
-    "description": "Refused while a Worker binds it. Admins only.",
+    "description": "Refused while a Worker binds it.",
     "confirm": "The config and its password are deleted.",
     "params": [
       {
@@ -254,7 +254,7 @@ export const operations: Operation[] = [
     "method": "PUT",
     "path": "/accounts/{account_id}/hyperdrive/configs/{hyperdrive_id}",
     "summary": "Change a Hyperdrive config",
-    "description": "Without `origin.password` the stored password is kept. Admins only.",
+    "description": "Without `origin.password` the stored password is kept.",
     "params": [
       {
         "name": "account_id",
@@ -324,7 +324,7 @@ export const operations: Operation[] = [
     "method": "POST",
     "path": "/accounts/{account_id}/mtls_certificates",
     "summary": "Upload an mTLS certificate",
-    "description": "Its name is its id. Admins only.",
+    "description": "Its name is its id.",
     "params": [
       {
         "name": "account_id",
@@ -372,7 +372,7 @@ export const operations: Operation[] = [
     "method": "DELETE",
     "path": "/accounts/{account_id}/mtls_certificates/{mtls_certificate_id}",
     "summary": "Delete an mTLS certificate",
-    "description": "Refused while a Worker binds it. Admins only.",
+    "description": "Refused while a Worker binds it.",
     "confirm": "The certificate and its key are deleted.",
     "params": [
       {
@@ -698,7 +698,7 @@ export const operations: Operation[] = [
     "method": "DELETE",
     "path": "/accounts/{account_id}/workers/scripts/{script_name}",
     "summary": "Delete a Worker",
-    "description": "Stops serving it everywhere and frees its hostnames. Its versions and data stay stored. Admins only.",
+    "description": "Stops serving it everywhere and frees its hostnames. Its versions and data stay stored. The cluster's own Workers: admins only.",
     "confirm": "The Worker stops serving on every node.",
     "params": [
       {
@@ -731,7 +731,7 @@ export const operations: Operation[] = [
     "method": "POST",
     "path": "/accounts/{account_id}/workers/scripts/{script_name}/deployments",
     "summary": "Make a stored version live",
-    "description": "A rollback, or a roll forward. Admins only.",
+    "description": "A rollback, or a roll forward. The cluster's own Workers: admins only.",
     "params": [
       {
         "name": "account_id",
@@ -868,7 +868,7 @@ export const operations: Operation[] = [
     "method": "DELETE",
     "path": "/accounts/{account_id}/workers/scripts/{script_name}/secrets/{secret_name}",
     "summary": "Delete a secret of a Worker",
-    "description": "Admins only.",
+    "description": "The cluster's own Workers: admins only.",
     "confirm": "The Worker loses the secret.",
     "params": [
       {
@@ -941,7 +941,7 @@ export const operations: Operation[] = [
     "method": "PUT",
     "path": "/accounts/{account_id}/workers/scripts/{script_name}/secrets",
     "summary": "Set a secret of a Worker",
-    "description": "Admins only.",
+    "description": "The cluster's own Workers: admins only.",
     "params": [
       {
         "name": "account_id",
@@ -1000,7 +1000,7 @@ export const operations: Operation[] = [
     "method": "PUT",
     "path": "/accounts/{account_id}/workers/scripts/{script_name}",
     "summary": "Deploy a Worker",
-    "description": "A new version, live at once. `metadata.config` is the project's wrangler.jsonc as an object. Every other part is a module, named by its path: the one `metadata.main_module` names is the Worker's main module, and the rest get their type from the config's `rules` and wrangler's defaults. Parts named `assets` are the files of the config's `assets` directory, each with its path as its filename. Admins only.",
+    "description": "A new version, live at once. `metadata.config` is the project's wrangler.jsonc as an object. Every other part is a module, named by its path: the one `metadata.main_module` names is the Worker's main module, and the rest get their type from the config's `rules` and wrangler's defaults. Parts named `assets` are the files of the config's `assets` directory, each with its path as its filename. The cluster's own Workers: admins only.",
     "params": [
       {
         "name": "account_id",
@@ -1032,7 +1032,7 @@ export const operations: Operation[] = [
     "method": "DELETE",
     "path": "/accounts/{account_id}/celeiro/workers/{script_name}/vars/{var_name}",
     "summary": "Delete a var of a Worker",
-    "description": "A new version, the live one without this var. Admins only.",
+    "description": "A new version, the live one without this var. The cluster's own Workers: admins only.",
     "confirm": "The Worker loses the var.",
     "params": [
       {
@@ -1073,7 +1073,7 @@ export const operations: Operation[] = [
     "method": "PUT",
     "path": "/accounts/{account_id}/celeiro/workers/{script_name}/vars/{var_name}",
     "summary": "Set a var of a Worker",
-    "description": "A new version, the live one with this var changed. Admins only.",
+    "description": "A new version, the live one with this var changed. The cluster's own Workers: admins only.",
     "params": [
       {
         "name": "account_id",

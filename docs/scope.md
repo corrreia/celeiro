@@ -145,5 +145,5 @@ the store), changing `CELEIRO_KMS` once secrets are sealed.
    resource names are per account; bindings to another account's Workers or
    resources are refused.
 2. Roles per account, and tokens scoped to one. Today: one account, admins
-   and read-only users ([api.md](api.md)).
+   and users, who manage every Worker but the cluster's own ([api.md](api.md)).
 3. Quotas and admission control per account.

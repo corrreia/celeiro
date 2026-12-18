@@ -26,6 +26,13 @@ test("operations that need an admin say so", () => {
   }
 });
 
+test("what a user may not change of the cluster's own Workers says so", () => {
+  for (const r of routes) {
+    const says = /The cluster's own Workers: admins only\./.test(described.find((d) => d.id === r.id)?.description ?? "");
+    assert.equal(says, r.access === "write" && r.path.includes("{script_name}"), `${r.id}: access is ${r.access}`);
+  }
+});
+
 test("a path finds its route and parameters", () => {
   const hit = match("DELETE", "/accounts/a1/workers/scripts/my%20worker/secrets/API_KEY");
   assert.ok(hit && hit !== "method");

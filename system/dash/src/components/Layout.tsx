@@ -39,6 +39,8 @@ import { useChangePassword, useClusterState, useSession, useSignOut } from "../a
 import { ago } from "../format";
 import { useSystem } from "../system";
 import { Login } from "../routes/Login";
+import { Device } from "../routes/Device";
+import { Setup } from "../routes/Setup";
 import { AppLink, FormDialog, SearchContext, Status, cn, docs, useToast } from "./ui";
 
 type Leaf = { to: string; label: string; icon: Icon };
@@ -298,7 +300,7 @@ function Account({ me }: { me: Me }) {
         <DropdownMenu.Content align="end">
           <div className="grid gap-0.5 px-2 py-1.5">
             <span className="font-medium text-kumo-default">{me.email}</span>
-            <span className="text-sm text-kumo-subtle">{me.role === "admin" ? "Admin" : "User: read only"}</span>
+            <span className="text-sm text-kumo-subtle">{me.role === "admin" ? "Admin" : "User"}</span>
           </div>
           <DropdownMenu.Separator />
           <DropdownMenu.Item icon={KeyIcon} onClick={() => setPassword(true)}>
@@ -317,6 +319,9 @@ function Account({ me }: { me: Me }) {
 /** The app for someone signed in; the sign-in screen otherwise. */
 export function Layout() {
   const session = useSession();
+  // Outside the dashboard: the setup link needs nobody signed in, and a terminal's code only an answer.
+  const path = location.pathname;
+  if (path === "/setup" && !session.data) return <Setup />;
   if (session.isLoading) return null;
   if (session.isError) {
     return (
@@ -325,7 +330,8 @@ export function Layout() {
       </div>
     );
   }
-  if (!session.data) return <Login />;
+  if (!session.data) return path === "/device" ? <Login why="To let a terminal act as you." /> : <Login />;
+  if (path === "/device") return <Device me={session.data} />;
   return <Shell me={session.data} />;
 }
 

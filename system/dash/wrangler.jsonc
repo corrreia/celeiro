@@ -4,7 +4,7 @@
 // D1 database. People sign in with the API's accounts.
 //
 //   npm ci --prefix system/dash
-//   celeiro deploy -c system/dash --host dash.celeiro.example.com --sys admin
+//   celeiro deploy -c system/dash --host dash.celeiro.example.com --sys read
 //
 // Or `celeiro system install dashboard`, which also keeps it up to date.
 {
@@ -15,7 +15,7 @@
   "assets": {
     "directory": "dist",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*", "/client/*", "/setup", "/device"]
+    "run_worker_first": ["/api/*", "/client/*"]
   },
   "services": [{ "binding": "API", "service": "api" }],
   "d1_databases": [{ "binding": "DB", "database_name": "celeiro-dash", "database_id": "celeiro-dash" }],

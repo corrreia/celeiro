@@ -35,7 +35,7 @@ async function request(method: string, url: string, body?: Body): Promise<Respon
   try {
     // The API's envelope, Better Auth's error, or this Worker's.
     const j = await res.json();
-    msg = j.errors?.[0]?.message ?? j.message ?? j.error ?? msg;
+    msg = j.errors?.[0]?.message ?? j.message ?? j.error_description ?? j.error ?? msg;
   } catch {
     /* not JSON */
   }
@@ -91,7 +91,7 @@ export const useSession = () =>
     retry: false,
   });
 
-/** Writes need an admin. */
+/** The cluster itself (settings, nodes, people, its own Workers) is an admin's; Workers are everyone's. */
 export const useAdmin = () => useSession().data?.role === "admin";
 
 export function useSignIn() {
@@ -117,6 +117,15 @@ export function useSignOut() {
     },
   });
 }
+
+/** Makes the first admin, with the setup link's token. */
+export const useSetup = () =>
+  useMutation({ mutationFn: async (b: { token: string; name: string; email: string; password: string }) => void (await request("POST", "/api/setup", { json: b })) });
+
+/** A terminal's `celeiro login`, by the code it shows: known, approved or denied. */
+export const useDeviceCode = (code: string) =>
+  useQuery({ queryKey: ["device", code], queryFn: () => auth("GET", `/device?user_code=${encodeURIComponent(code)}`), enabled: !!code, retry: false, staleTime: Infinity });
+export const useDeviceAnswer = (code: string) => useMutation({ mutationFn: (answer: "approve" | "deny") => auth("POST", `/device/${answer}`, { userCode: code }) });
 
 export const useChangePassword = () =>
   useMutation({ mutationFn: (p: { currentPassword: string; newPassword: string }) => auth("POST", "/change-password", { ...p, revokeOtherSessions: true }) });

@@ -6,7 +6,7 @@ import { useEffect, useMemo, useState } from "react";
 import { CertificateIcon, PlusIcon, TrashIcon } from "@phosphor-icons/react";
 import { Badge, Button, Empty, Input, InputArea, Table } from "@cloudflare/kumo";
 import type { MtlsCertificate } from "../../shared/types";
-import { useAdmin, useBoundBy, useDeleteMtls, useMtls, usePutMtls } from "../api";
+import { useBoundBy, useDeleteMtls, useMtls, usePutMtls } from "../api";
 import { AsideSection, Confirm, DataTable, FormDialog, Kv, ListPage, Loading, SearchToolbar, Snippet, WorkerLinks, docs, useToast } from "../components/ui";
 import { ago } from "../format";
 
@@ -85,7 +85,6 @@ function UploadDialog({ open, onClose }: { open: boolean; onClose: () => void })
 
 export function MtlsCertificates() {
   const list = useMtls();
-  const admin = useAdmin();
   const bound = useBoundBy((m) => (m.mtls_certificates ?? []).map((b) => ({ binding: b.binding, name: b.certificate })));
   const del = useDeleteMtls();
   const toast = useToast();
@@ -97,7 +96,7 @@ export function MtlsCertificates() {
     return (list.data ?? []).filter((c) => !needle || c.id.toLowerCase().includes(needle) || c.subject.toLowerCase().includes(needle) || c.issuer.toLowerCase().includes(needle)).sort((a, b) => a.id.localeCompare(b.id));
   }, [list.data, q]);
   const now = Date.now() / 1000;
-  const upload = admin && (
+  const upload = (
     <Button variant="primary" icon={PlusIcon} onClick={() => setUploading(true)}>
       Upload certificate
     </Button>
@@ -147,7 +146,7 @@ export function MtlsCertificates() {
               <Table.Head>Expires</Table.Head>
               <Table.Head>Bound by</Table.Head>
               <Table.Head className="text-right">Uploaded</Table.Head>
-              {admin && <Table.Head className="w-12" />}
+              <Table.Head className="w-12" />
             </>
           }
         >
@@ -169,11 +168,9 @@ export function MtlsCertificates() {
               <Table.Cell className="text-right whitespace-nowrap text-kumo-subtle" title={new Date(c.created_ms).toLocaleString()}>
                 {ago(c.created_ms)}
               </Table.Cell>
-              {admin && (
-                <Table.Cell className="text-right">
-                  <Button size="sm" variant="secondary-destructive" shape="square" icon={TrashIcon} aria-label={`Delete ${c.id}`} onClick={() => setRemoving(c.id)} />
-                </Table.Cell>
-              )}
+              <Table.Cell className="text-right">
+                <Button size="sm" variant="secondary-destructive" shape="square" icon={TrashIcon} aria-label={`Delete ${c.id}`} onClick={() => setRemoving(c.id)} />
+              </Table.Cell>
             </Table.Row>
           ))}
         </DataTable>

@@ -257,13 +257,13 @@ export function PanelGroup({ title, count, children }: { title: string; count: n
   const [open, setOpen] = useState(true);
   return (
     <section className="grid gap-3">
-      <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex w-fit cursor-pointer items-center gap-2 text-left">
+      <Button variant="ghost" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="-ml-2 h-auto w-fit gap-2 py-1 text-left">
         <CaretDownIcon className={cn("size-4 text-kumo-subtle transition-transform", !open && "-rotate-90")} />
         <span className="text-lg font-medium">{title}</span>
         <span className="text-sm text-kumo-subtle">
           {count} panel{count === 1 ? "" : "s"}
         </span>
-      </button>
+      </Button>
       {open && children}
     </section>
   );

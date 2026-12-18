@@ -7,7 +7,7 @@ import { useNavigate, useParams } from "@tanstack/react-router";
 import { CopyIcon, LightningIcon, PencilSimpleIcon, PlugsIcon, PlusIcon, TrashIcon } from "@phosphor-icons/react";
 import { Badge, Button, DeleteResource, Empty, Input, LinkButton, SensitiveInput, Select, Table, Tabs } from "@cloudflare/kumo";
 import type { HyperdriveConfig, HyperdriveOrigin, HyperdriveScheme } from "../../shared/types";
-import { useAdmin, useBoundBy, useDeleteHyperdrive, useHyperdrive, useHyperdrives, usePutHyperdrive } from "../api";
+import { useBoundBy, useDeleteHyperdrive, useHyperdrive, useHyperdrives, usePutHyperdrive } from "../api";
 import { Body } from "../components/Layout";
 import {
   AppLink,
@@ -137,7 +137,6 @@ function ConnectDialog({ open, onClose }: { open: boolean; onClose: () => void }
 
 export function HyperdriveList() {
   const list = useHyperdrives();
-  const admin = useAdmin();
   const bound = useBound();
   const [q, setQ] = useState("");
   const [connecting, setConnecting] = useState(false);
@@ -147,7 +146,7 @@ export function HyperdriveList() {
       .filter((c) => !needle || c.id.toLowerCase().includes(needle) || c.origin.host.toLowerCase().includes(needle) || c.origin.database.toLowerCase().includes(needle))
       .sort((a, b) => a.id.localeCompare(b.id));
   }, [list.data, q]);
-  const connect = admin && (
+  const connect = (
     <Button variant="primary" icon={PlusIcon} onClick={() => setConnecting(true)}>
       Connect database
     </Button>
@@ -271,7 +270,6 @@ const SECTIONS = [
 export function HyperdriveDetail() {
   const id = useParams({ strict: false }).id as string;
   const cfg = useHyperdrive(id);
-  const admin = useAdmin();
   const bound = useBound().get(id) ?? [];
   const del = useDeleteHyperdrive();
   const toast = useToast();
@@ -303,14 +301,14 @@ export function HyperdriveDetail() {
     );
   }
   const c = cfg.data;
-  const edit = (f: Field) => admin && <Button size="sm" variant="secondary" shape="square" icon={PencilSimpleIcon} aria-label={`Edit ${FIELDS[f].toLowerCase()}`} onClick={() => setField(f)} />;
+  const edit = (f: Field) => <Button size="sm" variant="secondary" shape="square" icon={PencilSimpleIcon} aria-label={`Edit ${FIELDS[f].toLowerCase()}`} onClick={() => setField(f)} />;
 
   return (
     <>
       <nav className="sticky top-(--header-height) z-10 flex h-(--header-height) shrink-0 items-center border-b border-kumo-line bg-kumo-canvas px-4">
         <Tabs variant="segmented" value="settings" tabs={[{ value: "settings", label: "Settings" }]} />
       </nav>
-      <SettingsLayout sections={admin ? SECTIONS : SECTIONS.filter((s) => s.id !== "danger-zone")}>
+      <SettingsLayout sections={SECTIONS}>
         <SettingsSection id="connection" title="Connection Details">
           <SettingRow label="Configuration ID">
             <span className="font-mono">{c.id}</span>
@@ -373,15 +371,13 @@ export function HyperdriveDetail() {
           </SettingRow>
         </SettingsSection>
 
-        {admin && (
-          <SettingsSection id="danger-zone" title="Danger zone">
-            <SettingRow label="Delete configuration" description="Deletes it and its sealed password. Only a configuration no deployed worker binds can be deleted.">
-              <Button variant="destructive" icon={TrashIcon} onClick={() => setDeleting(true)}>
-                Delete
-              </Button>
-            </SettingRow>
-          </SettingsSection>
-        )}
+        <SettingsSection id="danger-zone" title="Danger zone">
+          <SettingRow label="Delete configuration" description="Deletes it and its sealed password. Only a configuration no deployed worker binds can be deleted.">
+            <Button variant="destructive" icon={TrashIcon} onClick={() => setDeleting(true)}>
+              Delete
+            </Button>
+          </SettingRow>
+        </SettingsSection>
       </SettingsLayout>
       <EditDialog c={c} field={field} onClose={() => setField(null)} />
       <DeleteResource

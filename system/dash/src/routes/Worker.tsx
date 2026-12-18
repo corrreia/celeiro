@@ -7,13 +7,14 @@ import { Outlet, useLocation, useNavigate, useParams } from "@tanstack/react-rou
 import { ArrowCounterClockwiseIcon, ArrowSquareOutIcon, WarningIcon, CaretDownIcon, CodeIcon, CopyIcon, DotsThreeIcon, GlobeIcon, KeyIcon, PencilSimpleIcon, PlugsIcon, PlusIcon, TrashIcon } from "@phosphor-icons/react";
 import { Badge, Banner, Button, DeleteResource, Dialog, DropdownMenu, Empty, Flow, Input, InputArea, LayerCard, LinkButton, Meter, RefreshButton, Select, SensitiveInput, Table, TableOfContents, Tabs, useTableOfContentsActiveId } from "@cloudflare/kumo";
 import type { Manifest, Range } from "../../shared/types";
-import { useCode, useDeleteSecret, useDeleteVar, usePutSecret, usePutVar, useRefusals, useRollback, useSeries, useUndeploy, useVersions, useWorker } from "../api";
+import { useAdmin, useCode, useDeleteSecret, useDeleteVar, usePutSecret, usePutVar, useRefusals, useRollback, useSeries, useUndeploy, useVersions, useWorker } from "../api";
 import { bindings, triggers } from "../bindings";
 import { LatencyChart, Legend, RequestsChart, StatusChart, colors, latencySeries, statusSeries, useDark } from "../components/charts";
 import { Body } from "../components/Layout";
 import { ChartCard, KeyMetrics, Metric } from "../components/metrics";
 import { AppLink, Change, Confirm, DataTable, Dot, emptyIcon, Kv, Loading, PanelGroup, RANGES, RangeMenu, Section, SettingRow, SettingsSection, Status, WorkerLinks, cn, underline, useToast } from "../components/ui";
 import { ago, compact, latency, percent, short, uuidTime } from "../format";
+import { useSystem } from "../system";
 import { Labels, WorkerIcon, hostUrl } from "./Workers";
 
 const Source = lazy(() => import("../components/Source"));
@@ -32,6 +33,8 @@ export function WorkerLayout() {
   const name = useName();
   const { data: w, isLoading } = useWorker(name);
   const tab = useLocation({ select: (l) => l.pathname.split("/")[3] ?? "" });
+  const admin = useAdmin();
+  const own = useSystem().roles.has(name) || w?.sys != null;
   if (isLoading) {
     return (
       <Body>
@@ -71,6 +74,11 @@ export function WorkerLayout() {
           )}
         </div>
       </nav>
+      {own && !admin && (
+        <div className="px-4 pt-4">
+          <Banner variant="alert">This worker is the cluster's own: only an admin changes it.</Banner>
+        </div>
+      )}
       <Outlet />
     </>
   );

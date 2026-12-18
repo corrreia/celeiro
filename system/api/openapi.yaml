@@ -139,7 +139,7 @@ paths:
         module, and the rest get their type from the config's `rules` and
         wrangler's defaults. Parts named `assets` are the files of the
         config's `assets` directory, each with its path as its filename.
-        Admins only.
+        The cluster's own Workers: admins only.
       parameters:
         - { $ref: "#/components/parameters/account_id" }
         - { $ref: "#/components/parameters/script_name" }
@@ -170,7 +170,7 @@ paths:
       operationId: workers.delete
       tags: [workers]
       summary: Delete a Worker
-      description: Stops serving it everywhere and frees its hostnames. Its versions and data stay stored. Admins only.
+      description: "Stops serving it everywhere and frees its hostnames. Its versions and data stay stored. The cluster's own Workers: admins only."
       x-forge-require-confirmation: The Worker stops serving on every node.
       parameters:
         - { $ref: "#/components/parameters/account_id" }
@@ -224,7 +224,7 @@ paths:
       operationId: workers.deployments.create
       tags: [workers]
       summary: Make a stored version live
-      description: A rollback, or a roll forward. Admins only.
+      description: "A rollback, or a roll forward. The cluster's own Workers: admins only."
       parameters:
         - { $ref: "#/components/parameters/account_id" }
         - { $ref: "#/components/parameters/script_name" }
@@ -260,7 +260,7 @@ paths:
       operationId: workers.secrets.put
       tags: [workers]
       summary: Set a secret of a Worker
-      description: Admins only.
+      description: "The cluster's own Workers: admins only."
       parameters:
         - { $ref: "#/components/parameters/account_id" }
         - { $ref: "#/components/parameters/script_name" }
@@ -284,7 +284,7 @@ paths:
       operationId: workers.secrets.delete
       tags: [workers]
       summary: Delete a secret of a Worker
-      description: Admins only.
+      description: "The cluster's own Workers: admins only."
       x-forge-require-confirmation: The Worker loses the secret.
       parameters:
         - { $ref: "#/components/parameters/account_id" }
@@ -308,7 +308,7 @@ paths:
       operationId: hyperdrive.create
       tags: [hyperdrive]
       summary: Create a Hyperdrive config
-      description: Its name is its id. Admins only.
+      description: Its name is its id.
       parameters:
         - { $ref: "#/components/parameters/account_id" }
       requestBody:
@@ -338,7 +338,7 @@ paths:
       operationId: hyperdrive.update
       tags: [hyperdrive]
       summary: Change a Hyperdrive config
-      description: Without `origin.password` the stored password is kept. Admins only.
+      description: Without `origin.password` the stored password is kept.
       parameters:
         - { $ref: "#/components/parameters/account_id" }
         - { $ref: "#/components/parameters/hyperdrive_id" }
@@ -352,7 +352,7 @@ paths:
       operationId: hyperdrive.delete
       tags: [hyperdrive]
       summary: Delete a Hyperdrive config
-      description: Refused while a Worker binds it. Admins only.
+      description: Refused while a Worker binds it.
       x-forge-require-confirmation: The config and its password are deleted.
       parameters:
         - { $ref: "#/components/parameters/account_id" }
@@ -375,7 +375,7 @@ paths:
       operationId: mtls.create
       tags: [mtls]
       summary: Upload an mTLS certificate
-      description: Its name is its id. Admins only.
+      description: Its name is its id.
       parameters:
         - { $ref: "#/components/parameters/account_id" }
       requestBody:
@@ -398,7 +398,7 @@ paths:
       operationId: mtls.delete
       tags: [mtls]
       summary: Delete an mTLS certificate
-      description: Refused while a Worker binds it. Admins only.
+      description: Refused while a Worker binds it.
       x-forge-require-confirmation: The certificate and its key are deleted.
       parameters:
         - { $ref: "#/components/parameters/account_id" }
@@ -438,7 +438,7 @@ paths:
       operationId: workers.vars.put
       tags: [workers]
       summary: Set a var of a Worker
-      description: A new version, the live one with this var changed. Admins only.
+      description: "A new version, the live one with this var changed. The cluster's own Workers: admins only."
       parameters:
         - { $ref: "#/components/parameters/account_id" }
         - { $ref: "#/components/parameters/script_name" }
@@ -459,7 +459,7 @@ paths:
       operationId: workers.vars.delete
       tags: [workers]
       summary: Delete a var of a Worker
-      description: A new version, the live one without this var. Admins only.
+      description: "A new version, the live one without this var. The cluster's own Workers: admins only."
       x-forge-require-confirmation: The Worker loses the var.
       parameters:
         - { $ref: "#/components/parameters/account_id" }

@@ -44,9 +44,10 @@ told the hostnames: `CELEIRO_DASH_HOST`, `CELEIRO_API_HOST` and
 `CELEIRO_SETUP_TOKEN_SHA256` in their environment, which is what the
 Terraform modules write.
 
-The dashboard's hostname serves the API too (`/client/v4`, `/api/auth`,
-`/setup`, `/device`): its Worker hands those to the API over a service
-binding, so one hostname is enough, for the CLI as well. `--host
+The dashboard's hostname serves the API too (`/client/v4`, `/api/auth`):
+its Worker hands those to the API over a service binding, so one hostname is
+enough, for the CLI as well. `/setup` and `/device` there are the
+dashboard's own pages; the API has plain ones for a cluster without it. `--host
 api.celeiro.example.com` on the API gives it one of its own.
 
 From a checkout: `celeiro deploy -c system/api --sys admin --label
@@ -89,7 +90,13 @@ that changes something must come from the API's own origin or one of
 | Role | May |
 |---|---|
 | `admin` | everything |
-| `user` | read: Workers (their config and code too), versions, nodes, settings, inventory, Analytics Engine; and manage their own tokens |
+| `user` | every Worker of the cluster but the cluster's own: deploy, roll back, delete, secrets and vars; Hyperdrive configurations and mTLS certificates; read nodes, settings, inventory and Analytics Engine; their own tokens |
+
+The cluster itself is an admin's: its settings, its nodes, who signs in, and
+its own Workers: those labelled `celeiro.system` (the API, the dashboard),
+any with a `SYS` grant, and the browser Worker. Whoever changes their code
+acts as the cluster, so a `user` gets 403 there. Workers have no owners yet:
+every user manages every other Worker.
 
 A secret's value, a Hyperdrive password or a certificate's key is never
 sent back, to anyone.
