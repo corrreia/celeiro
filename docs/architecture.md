@@ -82,10 +82,18 @@ router switches to it and the old one gets SIGTERM: it finishes its requests
 and hands its Durable Objects to peers, the new generation included, then
 exits. Generations use the two cluster ports in turn.
 
+A node that already serves waits its turn before it starts the generation:
+its place by name among the live nodes (from their heartbeats), spread over
+`CELEIRO_SWAP_SPREAD` (10 s), counted from the first change it sees. Changes
+seen meanwhile go into the same generation. So nodes swap one after another,
+and Durable Objects move off one node at a time rather than off all at once.
+A node that serves nothing (it just started, or its workerd crashed) or takes
+a new workerd starts at once.
+
 All nodes render the same config from the same manifests, which satisfies
-workerd's rule that cluster instances share one configuration. For a few
-seconds after a deploy, nodes run different versions; workerd allows this as
-a rolling upgrade.
+workerd's rule that cluster instances share one configuration. For about
+`CELEIRO_SWAP_SPREAD` after a deploy, nodes run different versions; workerd
+allows this as a rolling upgrade.
 
 workerd refuses a whole config if one Worker fails to start: a module it
 cannot find, an exception at the top level. So when a generation fails, the

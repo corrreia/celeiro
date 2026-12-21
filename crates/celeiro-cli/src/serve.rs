@@ -64,6 +64,10 @@ pub struct ServeArgs {
     /// How often to check the bucket for deploys, in seconds.
     #[arg(long, env = "CELEIRO_POLL_INTERVAL", default_value_t = 2)]
     poll_interval: u64,
+    /// Seconds over which nodes, in turn by name, start the generation for
+    /// a deploy, so Durable Objects move off one node at a time. 0: at once.
+    #[arg(long, env = "CELEIRO_SWAP_SPREAD", default_value_t = 10)]
+    swap_spread: u64,
     /// Load balancers and proxies whose `x-forwarded-for` is believed for
     /// `cf-connecting-ip`, as addresses or CIDR ranges, comma-separated.
     #[arg(long, env = "CELEIRO_TRUSTED_PROXIES", default_value = "", value_parser = celeiro_node::router::TrustedProxies::parse)]
@@ -260,6 +264,7 @@ pub async fn serve(a: ServeArgs) -> Result<()> {
         update_interval,
         update_soak,
         poll_interval,
+        swap_spread,
         trusted_proxies,
         max_connections,
         node_name,
@@ -344,6 +349,8 @@ pub async fn serve(a: ServeArgs) -> Result<()> {
         workerd: Some(workerd.clone()),
         data_dir,
         poll_interval: Duration::from_secs(poll_interval.max(1)),
+        swap_spread: Duration::from_secs(swap_spread),
+        node: node_name.clone(),
         cluster,
         sys_read_socket: Some(sys_read_socket.clone()),
         sys_admin_socket: Some(sys_admin_socket.clone()),

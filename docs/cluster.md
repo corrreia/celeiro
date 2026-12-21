@@ -95,8 +95,10 @@ fast local storage (NVMe, a Kubernetes `emptyDir`), not network storage.
 
 Every node polls the bucket for deploys. On a change it starts a new workerd
 process beside the old one (on the other cluster port), switches the router to
-it, and the old one hands its Durable Objects over before it exits. Calls to an
-object that is moving (KV, D1 and queues included) fail at once; retry them.
+it, and the old one hands its Durable Objects over before it exits. Nodes do
+this in turn, by name, over `CELEIRO_SWAP_SPREAD` (10 s), so objects move off
+one node at a time. Calls to an object that is moving (KV, D1 and queues
+included) fail at once; retry them.
 In the [failover tests](results.md#failover) a handoff failed about 20 calls at
 ~200 req/s.
 

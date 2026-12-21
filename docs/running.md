@@ -61,6 +61,7 @@ changed with `celeiro settings`, `env.SYS.settings` or the dashboard
 | `CELEIRO_CLUSTER_PORT` | `7400` | first of the two cluster ports |
 | `CELEIRO_CLUSTER_KEY` | generated into the bucket at `cluster/key` | shared secret, ≥32 bytes |
 | `CELEIRO_CLUSTER_STOP_TIMEOUT` | `8` | seconds a stopping node gets to hand off its objects |
+| `CELEIRO_SWAP_SPREAD` | `10` | seconds over which nodes, in turn by name, start the generation for a deploy, so objects move off one node at a time; `0`: all at once |
 | `CELEIRO_OPS_LISTEN` | `0.0.0.0:8081` | `/livez` and `/readyz`; put it on the cluster address when Workers may reach private networks |
 | `CELEIRO_OUTBOUND_ALLOW` | `public` | what Workers' `fetch()` and `connect()` reach: CIDRs, `public`, `private`, `local`, `network` (workerd's `allow`) |
 | `CELEIRO_OUTBOUND_DENY` | none | CIDRs carved out of the allowed ones |

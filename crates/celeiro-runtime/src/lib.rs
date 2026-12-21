@@ -3,7 +3,8 @@
 //! Every node runs the same loop: poll S3, and when the set of workers
 //! changes, build a new "generation" (code + config on disk, fresh workerd
 //! process), wait until it is ready, swap the router over to it, then stop
-//! the previous one. No node coordinates with another directly.
+//! the previous one. No node coordinates with another directly. A node that
+//! serves waits its turn first (`turn`), so nodes swap one after another.
 //!
 //! Each workerd process is an instance of workerd's own cluster: it keeps
 //! Durable Objects (and so KV, D1, Queues and Cron, which workerd builds on
@@ -60,6 +61,11 @@ pub struct RuntimeConfig {
     pub workerd_bin: PathBuf,
     pub data_dir: PathBuf,
     pub poll_interval: Duration,
+    /// Nodes that serve start the generation for a change in turn, by name,
+    /// over this long, so Durable Objects move off one node at a time.
+    pub swap_spread: Duration,
+    /// This node's name, which gives it its turn.
+    pub node: String,
     pub cluster: ClusterConfig,
     /// celeiro's SYS API sockets (read-only and admin), used for `sys` grants.
     pub sys_read_socket: Option<PathBuf>,
@@ -175,6 +181,8 @@ pub async fn run(
 
     let mut current: Option<Generation> = None;
     let mut listed: Option<Listed> = None;
+    // When this node's turn comes, for a change it waits to serve.
+    let mut turn_at: Option<tokio::time::Instant> = None;
     let mut failed_fingerprint: Option<String> = None;
     let mut refused = RefusedVersions::new();
     let mut counter: u64 = 0;
@@ -186,6 +194,7 @@ pub async fn run(
     loop {
         tokio::select! {
             _ = tick.tick() => {}
+            _ = tokio::time::sleep_until(turn_at.unwrap_or_else(tokio::time::Instant::now)), if turn_at.is_some() => {}
             _ = &mut shutdown => {
                 tracing::info!("stopping workerd, handing off Durable Objects");
                 if let Some(old) = current.take() {
@@ -249,6 +258,11 @@ pub async fn run(
             || (current.is_none() && workers.is_empty());
         if (unchanged && !crashed) || failed_fingerprint.as_deref() == Some(fp.as_str()) && !crashed
         {
+            turn_at = None;
+            continue;
+        }
+        let at_once = current.is_none() || crashed || upgrading;
+        if !due(&mut turn_at, tokio::time::Instant::now(), at_once, read_turn(&store, &cfg)).await {
             continue;
         }
 
@@ -359,6 +373,55 @@ pub async fn run(
 
 fn fingerprint(workers: &[WorkerManifest]) -> String {
     serde_json::to_string(workers).unwrap_or_default()
+}
+
+/// Whether a node starts a generation `now` for a change it listed. One that
+/// serves nothing (it just started, its workerd crashed) or takes a new
+/// workerd (`at_once`) starts now. One that serves waits `turn` from the
+/// first change it sees, kept in `at`, and then serves every change seen
+/// meanwhile in one generation. `turn` is read only when a wait begins.
+async fn due(at: &mut Option<tokio::time::Instant>, now: tokio::time::Instant, at_once: bool, turn: impl Future<Output = Duration>) -> bool {
+    if !at_once {
+        let due = match *at {
+            Some(due) => due,
+            None => *at.insert(now + turn.await),
+        };
+        if now < due {
+            return false;
+        }
+    }
+    *at = None;
+    true
+}
+
+/// How long after it sees a change `node` starts its next generation: its
+/// place by name among the `live` nodes, itself included, spread evenly
+/// over `spread`. A hash of the name would spread a few nodes unevenly, two
+/// of four often within a second of each other.
+fn turn(spread: Duration, live: &[&str], node: &str) -> Duration {
+    let place = live.iter().filter(|n| **n < node).count() as u32;
+    let nodes = live.iter().filter(|n| **n != node).count() as u32 + 1;
+    spread * place / nodes
+}
+
+/// This node's turn among the nodes its heartbeats list as live; none if
+/// they cannot be read, or with no spread.
+async fn read_turn(store: &Store, cfg: &RuntimeConfig) -> Duration {
+    if cfg.swap_spread.is_zero() {
+        return Duration::ZERO;
+    }
+    match updates::peers(store).await {
+        Ok(peers) => {
+            let live: Vec<&str> = peers.iter().map(|p| p.node.as_str()).collect();
+            let wait = turn(cfg.swap_spread, &live, &cfg.node);
+            tracing::info!(wait_ms = wait.as_millis() as u64, nodes = live.len(), "the cluster changed; starting a generation in this node's turn");
+            wait
+        }
+        Err(e) => {
+            tracing::warn!(error = %format!("{e:#}"), "could not read the live nodes; starting a generation now");
+            Duration::ZERO
+        }
+    }
 }
 
 /// What a generation serves of the `deployed` workers, and what it leaves
@@ -974,6 +1037,63 @@ mod tests {
         assert_eq!(names(&serve), ["good@1"]);
         assert_eq!(out["bad"].serving, None);
         assert_eq!(out["uses"].error, "needs worker bad, which is not served");
+    }
+
+    #[test]
+    fn nodes_take_turns_by_name_within_the_spread() {
+        let spread = Duration::from_secs(10);
+        let live = ["sff-3", "sff-1", "sff-4", "sff-2"];
+        let turns: Vec<Duration> = ["sff-1", "sff-2", "sff-3", "sff-4"].iter().map(|n| turn(spread, &live, n)).collect();
+        assert_eq!(turns, [0, 2500, 5000, 7500].map(Duration::from_millis));
+
+        // The same name and nodes give the same turn, in any order.
+        let mut reversed = live;
+        reversed.reverse();
+        assert_eq!(turn(spread, &reversed, "sff-3"), turns[2]);
+        // A node before its first heartbeat counts itself.
+        assert_eq!(turn(spread, &["sff-1", "sff-2", "sff-3"], "sff-4"), turns[3]);
+        // Alone, or with no spread, a node does not wait.
+        assert_eq!(turn(spread, &[], "sff-1"), Duration::ZERO);
+        assert_eq!(turn(Duration::ZERO, &live, "sff-4"), Duration::ZERO);
+    }
+
+    #[tokio::test]
+    async fn changes_while_a_node_waits_its_turn_make_one_generation() {
+        let reads = std::cell::Cell::new(0);
+        let turn = || async {
+            reads.set(reads.get() + 1);
+            Duration::from_secs(5)
+        };
+        let t0 = tokio::time::Instant::now();
+        let mut at = None;
+        let mut starts = Vec::new();
+        // Changes seen at 0, 2 and 4 s, each pending until the node starts:
+        // the turn counts from the first.
+        for s in [0, 2, 4, 5] {
+            if due(&mut at, t0 + Duration::from_secs(s), false, turn()).await {
+                starts.push(s);
+            }
+        }
+        assert_eq!(starts, [5], "one generation, at the turn");
+        assert_eq!(reads.get(), 1, "the live nodes are read once per wait");
+
+        // A change after it started waits a turn of its own.
+        assert!(!due(&mut at, t0 + Duration::from_secs(7), false, turn()).await);
+        assert!(due(&mut at, t0 + Duration::from_secs(12), false, turn()).await);
+        assert_eq!(reads.get(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_node_that_serves_nothing_does_not_wait() {
+        let t0 = tokio::time::Instant::now();
+        let never = async { panic!("a node that serves nothing has no turn") };
+        let mut at = None;
+        assert!(due(&mut at, t0, true, never).await, "first start");
+
+        // A crash while it waits: the generation starts at once.
+        assert!(!due(&mut at, t0, false, async { Duration::from_secs(5) }).await);
+        assert!(due(&mut at, t0 + Duration::from_secs(1), true, async { Duration::from_secs(5) }).await);
+        assert_eq!(at, None, "the wait is over");
     }
 
     #[test]
