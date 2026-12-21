@@ -778,3 +778,14 @@ async fn control(data_dir: &std::path::Path, path: &str) -> Result<()> {
     print!("{body}");
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    #[test]
+    fn deploy_out_needs_no_bucket() {
+        // How the release packages the API and the dashboard: no bucket there.
+        assert!(super::Cli::try_parse_from(["celeirod", "deploy", "-c", "system/api", "--out", "api.tar.gz"]).is_ok());
+    }
+}

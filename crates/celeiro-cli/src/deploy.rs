@@ -12,8 +12,10 @@ use crate::{project, system};
 
 #[derive(clap::Args)]
 pub struct DeployArgs {
-    #[command(flatten)]
-    bucket: BucketArgs,
+    /// The bucket, as for every command (`--bucket` of the others); not
+    /// needed with `--out`, which writes none.
+    #[arg(long, env = "CELEIRO_BUCKET")]
+    bucket: Option<String>,
     /// The worker's entry module. Defaults to `main` in the config.
     script: Option<PathBuf>,
     /// The wrangler.jsonc or wrangler.json, or a project's directory: its
@@ -166,7 +168,7 @@ pub async fn deploy(a: DeployArgs) -> Result<()> {
         println!("wrote {}", out.display());
         return Ok(());
     }
-    let store = Store::connect(&bucket.resolve()?)?;
+    let store = Store::connect(&BucketArgs { bucket: bucket.context("--bucket or CELEIRO_BUCKET: the bucket to deploy to")? }.resolve()?)?;
     let mut all_labels = match new {
         true => Default::default(),
         false => store.get_worker(&manifest.name).await?.map(|m| m.labels).unwrap_or_default(),
