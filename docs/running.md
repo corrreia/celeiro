@@ -156,7 +156,7 @@ for one release the tarball carries the binary under both names, the image
 has `celeiro` as a symlink to `celeirod`, and every release directory ends
 up with both (an updater from before the rename writes `celeiro` only, and
 `celeiro-install` fills `celeirod` in). So a unit file of either age starts a
-node. The next release drops the old name, so before it, a node whose
+node. 0.7.0 drops the old name, so before it, a node whose
 `/etc/systemd/system/celeiro.service` predates the rename has to take the
 new one: re-run `deploy/install-node.sh`, `terraform apply`, or copy
 `deploy/celeiro.service` and `systemctl daemon-reload`.

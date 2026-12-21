@@ -1,6 +1,6 @@
 {
   "name": "celeiro",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "The CLI of a celeiro cluster: sign in, deploy Workers, run the cluster's API.",
   "license": "MIT",
   "type": "module",

@@ -194,7 +194,7 @@ dependencies = [
 
 [[package]]
 name = "celeiro-cli"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -218,7 +218,7 @@ dependencies = [
 
 [[package]]
 name = "celeiro-node"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -243,7 +243,7 @@ dependencies = [
 
 [[package]]
 name = "celeiro-runtime"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -263,7 +263,7 @@ dependencies = [
 
 [[package]]
 name = "celeiro-storage"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "async-trait",
