@@ -67,7 +67,7 @@ variable "ops_cidrs" {
 }
 
 variable "github_mirror" {
-  description = "Stands in for https://github.com (an Artifactory or Nexus proxy): nodes install celeiro's latest release from it, then follow the cluster's updates (`celeiro settings celeiro`)."
+  description = "Stands in for https://github.com (an Artifactory or Nexus proxy): nodes install celeiro's latest release from it, then follow the cluster's updates (`celeirod settings celeiro`)."
   type        = string
   default     = null
 }

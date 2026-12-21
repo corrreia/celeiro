@@ -115,8 +115,8 @@ function token(k: ApiKey) {
 /**
  * A deploy as Cloudflare uploads a script: multipart, a `metadata` part
  * (JSON) and the modules as parts named by their paths. `metadata.config` is
- * the project's wrangler.jsonc as an object, read by celeiro as `celeiro
- * deploy` reads it; `hosts`, `labels` and `create` are celeiro's too, and
+ * the project's wrangler.jsonc as an object, read as `celeirod deploy`
+ * reads it; `hosts`, `labels` and `create` are celeiro's too, and
  * so are parts named `assets`: the asset files, by filename. The body goes
  * to SYS as it comes, which reads it (crates/celeiro-node/src/sys/api.rs).
  */

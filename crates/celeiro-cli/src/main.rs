@@ -13,9 +13,9 @@ mod upgrade;
 
 #[derive(Parser)]
 #[command(
-    name = "celeiro",
+    name = "celeirod",
     version,
-    about = "Self-hosted Cloudflare Workers on workerd + a bucket"
+    about = "Self-hosted Cloudflare Workers on workerd + a bucket: a node, and the bucket it keeps"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -93,13 +93,13 @@ enum Cmd {
         cmd: SettingsCmd,
     },
     /// On a node: stop asking for traffic (/readyz answers 503) until
-    /// `celeiro undrain` or a restart. Requests in flight finish.
+    /// `celeirod undrain` or a restart. Requests in flight finish.
     Drain {
         /// The running node's data dir.
         #[arg(long, env = "CELEIRO_DATA_DIR", default_value = ".celeiro")]
         data_dir: PathBuf,
     },
-    /// On a node: ask for traffic again after `celeiro drain`.
+    /// On a node: ask for traffic again after `celeirod drain`.
     Undrain {
         #[arg(long, env = "CELEIRO_DATA_DIR", default_value = ".celeiro")]
         data_dir: PathBuf,
@@ -333,7 +333,7 @@ enum SystemCmd {
         /// browser worker. Defaults to this celeiro's, and Kitesurf's latest.
         #[arg(long)]
         version: Option<String>,
-        /// A package `celeiro deploy --out` wrote, instead of a release.
+        /// A package `celeirod deploy --out` wrote, instead of a release.
         #[arg(long, hide = true)]
         package: Option<PathBuf>,
         /// Seals the API's session key, a secret.
@@ -575,7 +575,7 @@ async fn main() -> Result<()> {
                 change_updates(bucket, |u| u.workerd = celeiro_storage::WorkerdSettings { mode, version }).await?;
                 if mode != celeiro_storage::WorkerdMode::Auto {
                     eprintln!(
-                        "warning: strongly discouraged. workerd is updated constantly, V8's security fixes with it, and the cluster should follow: `celeiro settings workerd auto`"
+                        "warning: strongly discouraged. workerd is updated constantly, V8's security fixes with it, and the cluster should follow: `celeirod settings workerd auto`"
                     );
                 }
                 Ok(())
@@ -763,7 +763,7 @@ async fn control(data_dir: &std::path::Path, path: &str) -> Result<()> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let socket = data_dir.join("ops.sock");
     let mut s = tokio::net::UnixStream::connect(&socket).await.with_context(|| {
-        format!("no node is running from {} (is CELEIRO_DATA_DIR set as for `celeiro serve`?)", data_dir.display())
+        format!("no node is running from {} (is CELEIRO_DATA_DIR set as for `celeirod serve`?)", data_dir.display())
     })?;
     s.write_all(format!("POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes())
         .await?;

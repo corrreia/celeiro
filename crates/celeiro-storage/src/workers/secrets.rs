@@ -26,7 +26,7 @@ impl Store {
         match crate::kms::Sealed::parse(&raw) {
             Some(s) => Ok(serde_json::from_slice(&self.open(&key, &s).await?)?),
             None => {
-                tracing::warn!(worker = %manifest.name, "secrets in clear text: `celeiro secret put` seals them");
+                tracing::warn!(worker = %manifest.name, "secrets in clear text: `celeirod secret put` seals them");
                 Ok(serde_json::from_slice(&raw)?)
             }
         }

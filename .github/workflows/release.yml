@@ -47,7 +47,11 @@ jobs:
           f=celeiro-linux-${{ matrix.arch }}.tar.gz
           id=$(docker create "$image")
           mkdir dist
-          docker cp "$id:/usr/local/bin/celeiro" dist/
+          docker cp "$id:/usr/local/bin/celeirod" dist/
+          # The node binary was `celeiro` before the rename. Updaters of that
+          # age extract regular files named `celeiro`, `workerd` or a license
+          # and nothing else, so one release carries it under both names.
+          cp dist/celeirod dist/celeiro
           docker cp "$id:/usr/local/bin/workerd" dist/
           docker cp "$id:/usr/share/doc/workerd/LICENSE" dist/workerd.LICENSE
           cp LICENSE dist/
@@ -59,7 +63,7 @@ jobs:
           path: celeiro-linux-${{ matrix.arch }}.tar.gz*
 
   # The API and the dashboard, built: nodes deploy them from the release
-  # once they all run it (`celeiro system install`), with no npm or esbuild.
+  # once they all run it (`celeirod system install`), with no npm or esbuild.
   dash:
     needs: build
     runs-on: ubuntu-24.04
@@ -73,10 +77,10 @@ jobs:
           name: celeiro-linux-amd64
       - name: Package
         run: |
-          tar xzf celeiro-linux-amd64.tar.gz ./celeiro
+          tar xzf celeiro-linux-amd64.tar.gz ./celeirod
           for w in api dash; do
             npm ci --prefix system/$w
-            WORKERD_ESBUILD=$PWD/system/dash/node_modules/.bin/esbuild ./celeiro deploy -c system/$w --out celeiro-$w.tar.gz
+            WORKERD_ESBUILD=$PWD/system/dash/node_modules/.bin/esbuild ./celeirod deploy -c system/$w --out celeiro-$w.tar.gz
             sha256sum celeiro-$w.tar.gz > celeiro-$w.tar.gz.sha256
           done
       - uses: actions/upload-artifact@v4

@@ -77,7 +77,7 @@ export function GeneralSettings() {
     >
       <SettingsSection id="cluster" title="Cluster">
         <p className="text-base text-kumo-subtle">
-          Settings are kept in the bucket (<span className="font-mono">cluster/settings.json</span>) and read by every node, so they don&apos;t depend on this dashboard: <span className="font-mono">celeiro settings</span> and{" "}
+          Settings are kept in the bucket (<span className="font-mono">cluster/settings.json</span>) and read by every node, so they don&apos;t depend on this dashboard: <span className="font-mono">celeirod settings</span> and{" "}
           <span className="font-mono">env.SYS</span> change the same ones.
         </p>
         <SettingRow label="Nodes" description="Live nodes, by their heartbeats in the bucket.">

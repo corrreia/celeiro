@@ -217,12 +217,12 @@ impl Store {
         }
         for b in &manifest.hyperdrive {
             if self.get_hyperdrive(&b.id).await?.is_none() {
-                bail!("hyperdrive binding {}: no Hyperdrive config {} (celeiro hyperdrive create)", b.binding, b.id);
+                bail!("hyperdrive binding {}: no Hyperdrive config {} (celeirod hyperdrive create)", b.binding, b.id);
             }
         }
         for b in &manifest.mtls_certificates {
             if self.get_mtls(&b.certificate).await?.is_none() {
-                bail!("mtls binding {}: no mTLS certificate {} (celeiro mtls-certificate upload)", b.binding, b.certificate);
+                bail!("mtls binding {}: no mTLS certificate {} (celeirod mtls-certificate upload)", b.binding, b.certificate);
             }
         }
         Ok(())

@@ -27,7 +27,7 @@
 //!   binding names. Every class gets SQLite storage, which also serves the
 //!   key-value API.
 //! - `build.command`, bundling with esbuild and `assets` are the CLI's
-//!   (`celeiro deploy`), which reads the project's files: a config sent
+//!   (`celeirod deploy`), which reads the project's files: a config sent
 //!   through SYS can have none of them.
 //! - A field it does not read is an error unless it is empty (`[]`, `{}`):
 //!   wrangler's normalized config, which the Vite plugin writes and a deploy

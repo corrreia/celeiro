@@ -12,7 +12,7 @@ output "cluster_addresses" {
 }
 
 output "kms_key" {
-  description = "CELEIRO_KMS_KEY: celeiro secret put needs it. Losing it loses every secret."
+  description = "CELEIRO_KMS_KEY: celeirod secret put needs it. Losing it loses every secret."
   value       = random_bytes.kms.base64
   sensitive   = true
 }

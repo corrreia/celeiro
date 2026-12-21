@@ -1,7 +1,7 @@
 // End-to-end smoke test of KV on a celeiro cluster. The binding is workerd's
 // own (`/workerd/kv.js`): this checks that celeiro wires it, and that the
 // cluster's store serves it, not KV itself. Deploy with
-//   celeiro deploy -c examples/kv-test --host kv-test.localhost
+//   celeirod deploy -c examples/kv-test --host kv-test.localhost
 // GET /             runs the suite (200 only if every check passed)
 // GET /expiry/set   writes a key with a 60s TTL
 // GET /expiry/check after >60s: verifies the key is gone from get and list

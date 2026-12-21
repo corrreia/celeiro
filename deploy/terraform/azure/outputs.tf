@@ -4,7 +4,7 @@ output "address" {
 }
 
 output "bucket" {
-  description = "CELEIRO_BUCKET for celeiro deploy, with AZURE_STORAGE_ACCOUNT and its key."
+  description = "CELEIRO_BUCKET for celeirod deploy, with AZURE_STORAGE_ACCOUNT and its key."
   value       = module.celeiro.bucket
 }
 
@@ -13,7 +13,7 @@ output "storage_account" {
 }
 
 output "kms" {
-  description = "CELEIRO_KMS for celeiro secret put."
+  description = "CELEIRO_KMS for celeirod secret put."
   value       = module.celeiro.kms
 }
 

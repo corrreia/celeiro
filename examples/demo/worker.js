@@ -1,7 +1,7 @@
 // celeiro demo: one page using every binding. A Durable Object counts visits,
 // D1 holds the guestbook, R2 the uploads, a queue checksums each upload into
 // D1, and a cron job leaves a note in KV. Bindings are in wrangler.jsonc:
-//   celeiro deploy -c examples/demo --host demo.celeiro.example.com --host <node-ip> ...
+//   celeirod deploy -c examples/demo --host demo.celeiro.example.com --host <node-ip> ...
 
 import { DurableObject } from "cloudflare:workers";
 

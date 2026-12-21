@@ -68,7 +68,7 @@ The modules take the same settings under the same names:
 | Bucket and key (clouds) | made, or yours: `create_bucket = false`, `kms_key_arn` (AWS), `kms_key_id` (Google), `key_vault_id` (Azure) |
 | Dashboard and API | `dashboard_host` (and `api_host`): the cluster installs both, and the `setup_url` output makes the first admin |
 | Labels | `tags` (`labels` on Google) on everything |
-| Outputs | `bucket` and `kms` for `celeiro deploy` and `celeiro secret put`, the address, and ids to build on: the nodes' identity (role, service account, managed identity), their security group or network tag, the group of VMs, the load balancer |
+| Outputs | `bucket` and `kms` for `celeirod deploy` and `celeirod secret put`, the address, and ids to build on: the nodes' identity (role, service account, managed identity), their security group or network tag, the group of VMs, the load balancer |
 
 What stays yours: the network, and the nodes' egress to the bucket, the key,
 the release and whatever Workers fetch. On Azure a `public` load balancer
@@ -122,7 +122,7 @@ the clouds' balancers, long enough for their checks to see the 503.
 
 ## Changing a running cluster
 
-Versions change through the cluster itself (`celeiro settings celeiro`, the
+Versions change through the cluster itself (`celeirod settings celeiro`, the
 dashboard), not here. A changed setup (`env`, sizes) makes a new template;
 the group replaces VMs one at a time (AWS: instance refresh; Google: one per
 zone; Azure: rolling upgrade). On Proxmox the user data is ignored after
@@ -138,7 +138,7 @@ terraform apply -var bucket_name=my-celeiro
 ```
 
 Then deploy with the outputs: `CELEIRO_BUCKET`, and `CELEIRO_KMS` for
-`celeiro secret put`, from a machine with credentials for the bucket. State
+`celeirod secret put`, from a machine with credentials for the bucket. State
 holds secrets (the Proxmox KMS key, the Azure account key): keep it in a
 private, encrypted backend.
 

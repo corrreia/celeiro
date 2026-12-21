@@ -4,7 +4,7 @@
 A minimal OTLP/HTTP (JSON) receiver for celeiro's metrics, on PORT (4318 by
 default). Point the cluster at it, metrics only:
 
-    celeiro settings otlp http://<this host>:4318 --no-traces --no-logs --metrics-interval 10
+    celeirod settings otlp http://<this host>:4318 --no-traces --no-logs --metrics-interval 10
 
 Every node pushes its own series; one node also pushes the cluster's,
 including celeiro_node_up for every node. A line per node, per push.

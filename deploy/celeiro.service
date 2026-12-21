@@ -11,12 +11,15 @@ User=celeiro
 Group=celeiro
 EnvironmentFile=/etc/celeiro/env
 Environment=CELEIRO_DATA_DIR=/var/lib/celeiro
-# Releases under /opt/celeiro: the node updates itself (`celeiro settings
+# Releases under /opt/celeiro: the node updates itself (`celeirod settings
 # celeiro`), and the release before undoes a new one that does not start.
 Environment=CELEIRO_INSTALL_DIR=/opt/celeiro
 Environment=CELEIRO_WORKERD_BIN=/opt/celeiro/current/workerd
-ExecStartPre=-/opt/celeiro/previous/celeiro update-guard
-ExecStart=/opt/celeiro/current/celeiro serve
+# The node binary was `celeiro` before the rename; a release dir an updater
+# of that age wrote carries that name only, and celeiro-install fills
+# `celeirod` in.
+ExecStartPre=-/opt/celeiro/previous/celeirod update-guard
+ExecStart=/opt/celeiro/current/celeirod serve
 Restart=always
 RestartSec=2s
 StateDirectory=celeiro

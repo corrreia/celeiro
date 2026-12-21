@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Deploy, or remove, the apps of plan.json with the celeiro CLI.
+"""Deploy, or remove, the apps of plan.json with celeirod, the node binary.
 
   deploy.py up [START END]   deploy apps [START, END) (all by default)
   deploy.py down             delete every worker labelled test=stress
 
 Needs CELEIRO_BUCKET and the bucket's credentials (AWS_*, GOOGLE_* or AZURE_*), as the
-CLI does. CELEIRO_BIN names the CLI (default: celeiro on the PATH).
+node does. CELEIRO_BIN names the binary (default: celeirod on the PATH).
 """
 import json
 import os
@@ -14,7 +14,7 @@ import sys
 import tempfile
 import time
 
-cli = os.environ.get("CELEIRO_BIN", "celeiro")
+cli = os.environ.get("CELEIRO_BIN", "celeirod")
 here = os.path.dirname(os.path.abspath(__file__))
 
 

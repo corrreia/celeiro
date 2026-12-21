@@ -43,7 +43,7 @@ python3 deploy.py up 0 100                 # in stages, watching memory
 echo 100 > active                          # how many apps load.py drives
 python3 load.py --nodes 192.0.2.1:8080,192.0.2.2:8080 --duration 7200 > load.log &
 python3 watch.py 4318 > nodes.log &          # then, once:
-celeiro settings otlp http://<this host>:4318 --no-traces --no-logs --metrics-interval 60
+celeirod settings otlp http://<this host>:4318 --no-traces --no-logs --metrics-interval 60
 python3 deploy.py up 100 300 && echo 300 > active
 ...
 python3 deploy.py down

@@ -4,12 +4,12 @@ output "url" {
 }
 
 output "bucket" {
-  description = "CELEIRO_BUCKET for celeiro deploy (with AWS_REGION and your own credentials)."
+  description = "CELEIRO_BUCKET for celeirod deploy (with AWS_REGION and your own credentials)."
   value       = "s3://${local.bucket}"
 }
 
 output "kms" {
-  description = "CELEIRO_KMS for celeiro secret put."
+  description = "CELEIRO_KMS for celeirod secret put."
   value       = local.kms
 }
 

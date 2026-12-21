@@ -1,9 +1,9 @@
 //! celeiro's own updates, from its GitHub releases (or a mirror of
 //! github.com), on nodes installed so they can take them: systemd's unit
-//! (deploy/celeiro.service) runs `<dir>/current/celeiro`, and
+//! (deploy/celeiro.service) runs `<dir>/current/celeirod`, and
 //! CELEIRO_INSTALL_DIR names `<dir>`:
 //!
-//!   <dir>/<version>/      a release: celeiro, workerd, their licenses
+//!   <dir>/<version>/      a release: celeirod, workerd, their licenses
 //!   <dir>/current         → the version this node runs
 //!   <dir>/previous        → the version before, whose `update-guard` runs
 //!                           before each start (ExecStartPre)
@@ -21,6 +21,13 @@
 //! Only forwards: a release can change what is in the bucket, so going back
 //! a version is not safe. A node installed anew (no `previous` yet) is the
 //! exception: it goes to the version the cluster runs before it serves.
+//!
+//! The node binary was `celeiro` before the rename and is [`BIN`] now, so
+//! that `celeiro` names only the CLI that speaks the API. An updater from
+//! before it extracts regular files named `celeiro`, `workerd` or a license
+//! and nothing else, and its unit file runs `current/celeiro`, so for one
+//! release the tarball carries the binary under both names and [`unpack`]
+//! fills in whichever name a release is missing.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -33,6 +40,10 @@ use serde::{Deserialize, Serialize};
 
 pub const REPO: &str = "corrreia/celeiro";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The node binary in a release, and what the unit file runs.
+const BIN: &str = "celeirod";
+/// Its name before the rename, kept while unit files still run it.
+const OLD_BIN: &str = "celeiro";
 /// Starts a new version gets to become ready before the guard undoes it.
 const MAX_STARTS: u32 = 3;
 /// How long a new version gets to become ready, each start.
@@ -90,7 +101,7 @@ fn linked(dir: &Path, name: &str) -> Option<String> {
     Some(std::fs::read_link(dir.join(name)).ok()?.file_name()?.to_str()?.to_string())
 }
 
-/// `celeiro update-guard`, before each start: counts the starts of a version
+/// `celeirod update-guard`, before each start: counts the starts of a version
 /// on probation, and after [`MAX_STARTS`] points `current` back.
 pub fn guard(dir: &Path) -> Result<()> {
     let p = dir.join("pending.json");
@@ -269,9 +280,9 @@ impl Updater {
         let tmp = dir.join(format!(".{version}.tmp"));
         let _ = std::fs::remove_dir_all(&tmp);
         unpack(&tgz, &tmp).map_err(|e| Install::Bad(format!("{asset}: {e:#}")))?;
-        let out = runs(&tmp.join("celeiro")).await.map_err(|e| Install::Bad(format!("celeiro {e}")))?;
+        let out = runs(&tmp.join(BIN)).await.map_err(|e| Install::Bad(format!("{BIN} {e}")))?;
         if out.split_whitespace().nth(1) != Some(version) {
-            return Err(Install::Bad(format!("the release's celeiro says {out:?}, not {version}")));
+            return Err(Install::Bad(format!("the release's {BIN} says {out:?}, not {version}")));
         }
         runs(&tmp.join("workerd")).await.map_err(|e| Install::Bad(format!("its workerd {e}")))?;
         let _ = std::fs::remove_dir_all(&into);
@@ -285,7 +296,9 @@ impl Updater {
     }
 }
 
-/// The release's files, into `to`.
+/// The release's files, into `to`. A release carries the node binary as
+/// [`BIN`], as [`OLD_BIN`], or both; whichever name it leaves out becomes a
+/// symlink to the other, so a unit file running either one works.
 fn unpack(tgz: &[u8], to: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(to)?;
@@ -294,7 +307,7 @@ fn unpack(tgz: &[u8], to: &Path) -> Result<()> {
         let mut entry = entry?;
         let path = entry.path()?.into_owned();
         let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_string) else { continue };
-        if !entry.header().entry_type().is_file() || !matches!(name.as_str(), "celeiro" | "workerd" | "LICENSE" | "workerd.LICENSE") {
+        if !entry.header().entry_type().is_file() || !matches!(name.as_str(), BIN | OLD_BIN | "workerd" | "LICENSE" | "workerd.LICENSE") {
             continue;
         }
         let dest = to.join(&name);
@@ -302,7 +315,12 @@ fn unpack(tgz: &[u8], to: &Path) -> Result<()> {
         let mode = if name.ends_with("LICENSE") { 0o644 } else { 0o755 };
         std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(mode))?;
     }
-    for f in ["celeiro", "workerd"] {
+    for (name, other) in [(BIN, OLD_BIN), (OLD_BIN, BIN)] {
+        if !to.join(name).is_file() && to.join(other).is_file() {
+            std::os::unix::fs::symlink(other, to.join(name))?;
+        }
+    }
+    for f in [BIN, OLD_BIN, "workerd"] {
         if !to.join(f).is_file() {
             bail!("the release has no {f}");
         }
@@ -346,25 +364,68 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A release tarball holding `names`, each file a regular file.
+    fn tarball(names: &[&str]) -> Vec<u8> {
+        let mut tgz = Vec::new();
+        let gz = flate2::write::GzEncoder::new(&mut tgz, flate2::Compression::fast());
+        let mut b = tar::Builder::new(gz);
+        for name in names {
+            let body = b"#!/bin/true\n";
+            let mut h = tar::Header::new_gnu();
+            h.set_size(body.len() as u64);
+            h.set_mode(0o755);
+            h.set_cksum();
+            b.append_data(&mut h, name, &body[..]).unwrap();
+        }
+        b.into_inner().unwrap().finish().unwrap();
+        tgz
+    }
+
+    fn scratch(what: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("celeiro-{what}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
     #[test]
     fn unpacks_only_the_release_files() {
-        let mut tgz = Vec::new();
-        {
-            let gz = flate2::write::GzEncoder::new(&mut tgz, flate2::Compression::fast());
-            let mut b = tar::Builder::new(gz);
-            for (name, body) in [("./celeiro", &b"c"[..]), ("./workerd", &b"w"[..]), ("./LICENSE", &b"l"[..]), ("./other", &b"x"[..])] {
-                let mut h = tar::Header::new_gnu();
-                h.set_size(body.len() as u64);
-                h.set_mode(0o755);
-                h.set_cksum();
-                b.append_data(&mut h, name, body).unwrap();
-            }
-            b.into_inner().unwrap().finish().unwrap();
-        }
-        let dir = std::env::temp_dir().join(format!("celeiro-unpack-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let tgz = tarball(&["./celeirod", "./workerd", "./LICENSE", "./other"]);
+        let dir = scratch("unpack");
         unpack(&tgz, &dir).unwrap();
-        assert!(dir.join("celeiro").is_file() && dir.join("workerd").is_file() && !dir.join("other").exists());
+        assert!(dir.join("celeirod").is_file() && dir.join("workerd").is_file() && dir.join("LICENSE").is_file());
+        assert!(!dir.join("other").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Up to 0.6 the node binary was `celeiro`, and unit files of that age
+    /// still run `current/celeiro`; from 0.7 it is `celeirod`. A release
+    /// under either name must leave both, runnable.
+    #[test]
+    fn a_release_under_either_name_leaves_both_runnable() {
+        use std::os::unix::fs::PermissionsExt;
+        for (what, names) in [
+            ("old", &["./celeiro", "./workerd"][..]),
+            ("new", &["./celeirod", "./workerd"][..]),
+            ("both", &["./celeiro", "./celeirod", "./workerd"][..]),
+        ] {
+            let dir = scratch(&format!("release-{what}"));
+            unpack(&tarball(names), &dir).unwrap();
+            for bin in [BIN, OLD_BIN] {
+                let p = dir.join(bin);
+                assert!(p.is_file(), "{what}: {bin} is not a file");
+                assert_eq!(std::fs::read(&p).unwrap(), b"#!/bin/true\n", "{what}: {bin} is not the binary");
+                let mode = std::fs::metadata(&p).unwrap().permissions().mode();
+                assert!(mode & 0o111 != 0, "{what}: {bin} is not executable ({mode:o})");
+            }
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_release_without_the_node_binary_is_refused() {
+        let dir = scratch("release-none");
+        let e = unpack(&tarball(&["./workerd", "./LICENSE"]), &dir).unwrap_err();
+        assert!(e.to_string().contains("celeirod"), "{e}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

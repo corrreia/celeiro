@@ -7,12 +7,12 @@ output "address" {
 }
 
 output "bucket" {
-  description = "CELEIRO_BUCKET for celeiro deploy, with AZURE_STORAGE_ACCOUNT and its key."
+  description = "CELEIRO_BUCKET for celeirod deploy, with AZURE_STORAGE_ACCOUNT and its key."
   value       = "az://${azurerm_storage_container.this.name}"
 }
 
 output "kms" {
-  description = "CELEIRO_KMS for celeiro secret put."
+  description = "CELEIRO_KMS for celeirod secret put."
   value       = "azure-keyvault-key://${local.vault}/${azurerm_key_vault_key.secrets.name}"
 }
 

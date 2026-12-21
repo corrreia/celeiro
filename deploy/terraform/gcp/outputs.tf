@@ -4,12 +4,12 @@ output "address" {
 }
 
 output "bucket" {
-  description = "CELEIRO_BUCKET for celeiro deploy (with your own gcloud credentials)."
+  description = "CELEIRO_BUCKET for celeirod deploy (with your own gcloud credentials)."
   value       = module.celeiro.bucket
 }
 
 output "kms" {
-  description = "CELEIRO_KMS for celeiro secret put."
+  description = "CELEIRO_KMS for celeirod secret put."
   value       = module.celeiro.kms
 }
 

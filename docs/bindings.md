@@ -34,9 +34,9 @@ read. The same project runs on all three:
 ```
 
 ```sh
-celeiro deploy                          # reads ./wrangler.jsonc
-celeiro deploy -c path/to/project --host app.internal --label owner=42
-printf %s "$TOKEN" | celeiro secret put API_TOKEN --name app
+celeirod deploy                          # reads ./wrangler.jsonc
+celeirod deploy -c path/to/project --host app.internal --label owner=42
+printf %s "$TOKEN" | celeirod secret put API_TOKEN --name app
 ```
 
 Each field means what it means to workerd
@@ -60,7 +60,7 @@ service bindings. Not supported yet: `wrangler.toml`. Not supported: the
 Secrets Store (below), which may only be empty.
 
 A project with a `cloudflare.config.ts`, which the `cf` CLI builds, is
-deployed as `cf deploy` deploys it: `celeiro deploy` runs `cf build` (not
+deployed as `cf deploy` deploys it: `celeirod deploy` runs `cf build` (not
 with `--prebuilt`), then reads the Build Output it writes
 (`.cloudflare/output/v1/workers/default/`): `worker.config.json`, the code
 in `bundle/`, uploaded as it is, and the files in `assets/`. Its bindings
@@ -74,7 +74,7 @@ its `.wrangler/deploy/config.json` names, as wrangler deploys it: the Vite
 plugin's build writes the Worker it built there, with a config of its own. A
 config file passed to `-c` is read as it is.
 
-`celeiro deploy` builds like wrangler: it runs `build.command`, then bundles
+`celeirod deploy` builds like wrangler: it runs `build.command`, then bundles
 `main` with esbuild and the flags workerd's own reader uses, and the settings
 wrangler passes it: `minify`, `define`, `alias`, `keep_names` (on unless
 false) and `jsx_factory` / `jsx_fragment`. esbuild is `$WORKERD_ESBUILD`,
@@ -107,7 +107,7 @@ deploys refuse them.
   `streamingTails` give them. A deploy fails if one is missing; one deleted
   later is dropped with a warning.
 - **Hyperdrive** (`hyperdrive: [{ binding, id }]`) binds a config of the
-  cluster's, made with `celeiro hyperdrive create <id> --connection-string
+  cluster's, made with `celeirod hyperdrive create <id> --connection-string
   postgres://user:password@host:5432/db` (or `mysql://`), SYS or the
   dashboard. It is workerd's Hyperdrive binding: `connectionString`, `host`,
   `connect()` and the rest, with the Worker's driver reaching the database
@@ -115,7 +115,7 @@ deploys refuse them.
   query cache in front of it. The database is reached from every node, not
   through `CELEIRO_OUTBOUND_ALLOW`, since the operator named it.
 - **mTLS certificates** (`mtls_certificates: [{ binding, certificate_id }]`)
-  bind a client certificate uploaded with `celeiro mtls-certificate upload
+  bind a client certificate uploaded with `celeirod mtls-certificate upload
   --name <id> --cert chain.pem --key key.pem`: the binding's `fetch()`
   presents it, through a network service with workerd's `tlsOptions.keypair`
   and the same outbound rules as `fetch()`.
@@ -141,8 +141,8 @@ deploys refuse them.
   which speaks the binding's protocol to `@cloudflare/puppeteer` and
   `@cloudflare/playwright` (`puppeteer.launch(env.BROWSER)`) and hands each
   session to the cluster's browser Worker, [Kitesurf](https://github.com/cloudflare/kitesurf)
-  deployed as `kitesurf` (`celeiro settings browser <worker>` names another).
-  Kitesurf is a Worker: `celeiro system install browser` deploys it from
+  deployed as `kitesurf` (`celeirod settings browser <worker>` names another).
+  Kitesurf is a Worker: `celeirod system install browser` deploys it from
   its image and keeps it up to date ([running.md](running.md#system-workers)).
   Without it the binding answers 503. Kitesurf is experimental and runs page
   JavaScript in workerd, beside every other worker: open trusted sites only.
@@ -158,14 +158,14 @@ deploys refuse them.
 
 Vars are part of a version, as on Cloudflare: strings become text bindings,
 anything else JSON. Secrets belong to the worker, not a version:
-deploys and rollbacks keep them, `celeiro secret put` (or SYS) changes them
+deploys and rollbacks keep them, `celeirod secret put` (or SYS) changes them
 without a deploy, and every node restarts the worker's generation with the new
 value. Their values are kept in the bucket at `secrets/<worker>/`, never in a
 manifest, and reach workerd through its environment, never its config file.
 Two workers can each have a `TOKEN` of their own.
 
 Vars can also change without a deploy, as from Cloudflare's dashboard:
-`celeiro var put LIMIT 5 --json --name demo`, `env.SYS.workers.vars.put` or
+`celeirod var put LIMIT 5 --json --name demo`, `env.SYS.workers.vars.put` or
 the dashboard's "Add variable" store a new version, the live one with that var
 changed, and make it live. Its code is copied, so rollbacks work as for any
 version. The next deploy sets the vars its config has and drops the others,
@@ -178,9 +178,9 @@ by a master key that never leaves the KMS `CELEIRO_KMS` names
 ([running](running.md#secrets)). Reading a secret takes the bucket and the KMS:
 a copy of the bucket alone holds none. Each value is sealed with the worker it
 belongs to, so one moved to another worker does not open. A node unseals the
-data key once and keeps it in memory; whoever runs `celeiro secret put` needs
+data key once and keeps it in memory; whoever runs `celeirod secret put` needs
 the same KMS access as a node. A worker whose secrets do not open runs with
-them `null` and the node logs an error; `celeiro secret put` starts them over.
+them `null` and the node logs an error; `celeirod secret put` starts them over.
 Secrets written before sealing are read as they are, with a warning, and
 sealed by their next change (the clear copy goes at the change after that).
 

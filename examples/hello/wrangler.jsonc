@@ -1,4 +1,4 @@
-// celeiro deploy -c examples/hello --host hello.localhost
+// celeirod deploy -c examples/hello --host hello.localhost
 {
   "name": "hello",
   "main": "worker.js",

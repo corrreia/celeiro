@@ -26,8 +26,8 @@ is the link below. By hand, with the bucket's credentials:
 ```sh
 # A setup token, to create the first admin; the cluster keeps only its hash:
 TOKEN=$(openssl rand -hex 24)
-celeiro system install api --setup-token-sha256 "$(echo -n "$TOKEN" | sha256sum | cut -d' ' -f1)"
-celeiro system install dashboard --host dash.celeiro.example.com
+celeirod system install api --setup-token-sha256 "$(echo -n "$TOKEN" | sha256sum | cut -d' ' -f1)"
+celeirod system install dashboard --host dash.celeiro.example.com
 echo "https://dash.celeiro.example.com/setup#token=$TOKEN"
 ```
 
@@ -50,13 +50,13 @@ enough, for the CLI as well. `/setup` and `/device` there are the
 dashboard's own pages; the API has plain ones for a cluster without it. `--host
 api.celeiro.example.com` on the API gives it one of its own.
 
-From a checkout: `celeiro deploy -c system/api --sys admin --label
+From a checkout: `celeirod deploy -c system/api --sys admin --label
 celeiro.system=api`, the secrets `BETTER_AUTH_SECRET` (any long random text)
-and `SETUP_TOKEN_SHA256` with `celeiro secret put --name api`, then `celeiro
-deploy -c system/dash --sys read`.
+and `SETUP_TOKEN_SHA256` with `celeirod secret put --name api`, then
+`celeirod deploy -c system/dash --sys read`.
 
 A cluster that had the dashboard before the API: it stays as it was, with no
-login, until `celeiro system install api`; then the first node moves it to
+login, until `celeirod system install api`; then the first node moves it to
 the one that signs people in.
 
 | Variable or secret of `api` | |
@@ -143,15 +143,18 @@ written for Cloudflare works only as far as these paths go.
 An upload is Cloudflare's script upload, `multipart/form-data`: a `metadata`
 part (JSON) and a part per module, named by its path. celeiro adds to
 `metadata`: `config`, the project's `wrangler.jsonc` as an object, read as
-`celeiro deploy` reads it ([bindings](bindings.md)); `hosts`; `labels`;
+`celeirod deploy` reads it ([bindings](bindings.md)); `hosts`; `labels`;
 `create`. Parts named `assets` are the files of the config's `assets`
 directory, each with its path as its filename. The Worker hands the body to
 SYS as it comes (`PUT /workers/<name>`, [SYS](sys.md)).
 
 A deploy through the API keeps the Worker's SYS grant and cannot give one:
-`--sys` stays with the node-side binary.
+`--sys` stays with `celeirod`, the node-side binary.
 
 ## The CLI
+
+`celeiro` speaks this API; `celeirod` is the node, and the only binary
+that reads and writes the bucket itself.
 
 ```sh
 cd cli && npm ci && npm run build      # bin/celeiro.js runs it

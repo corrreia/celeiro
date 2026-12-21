@@ -2,7 +2,7 @@
 //! the bundled Workers' source is embedded in it as text, so each name
 //! celeiro relies on is a literal the binary must contain. Every node checks
 //! a workerd before it runs it (`updates.rs`), and so does
-//! `celeiro check-workerd` (after a bump, in CI). The full list, with what
+//! `celeirod check-workerd` (after a bump, in CI). The full list, with what
 //! this cannot see, is in docs/scope.md.
 
 /// `(where celeiro depends on it, the literal text)`.

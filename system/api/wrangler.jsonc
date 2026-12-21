@@ -3,7 +3,7 @@
 // its own D1 database) and answers Cloudflare's API paths (/client/v4/...).
 //
 //   npm ci --prefix system/api
-//   celeiro deploy -c system/api --host api.celeiro.example.com --sys admin
+//   celeirod deploy -c system/api --host api.celeiro.example.com --sys admin
 {
   "name": "api",
   "main": "src/index.ts",

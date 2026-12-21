@@ -12,7 +12,7 @@
 //! It answers while workerd is down, which is when it matters most. Metrics
 //! are pushed, not served: see [`crate::otlp`].
 //!
-//! `celeiro drain` and `celeiro undrain` reach the node through a unix
+//! `celeirod drain` and `celeirod undrain` reach the node through a unix
 //! socket in the data dir ([`serve_control`]), not this port: only who can
 //! open that file (the node's user, root) can take a node out of service.
 
@@ -42,7 +42,7 @@ const CHECK_EVERY: Duration = Duration::from_secs(1);
 pub struct Draining {
     /// The node is stopping: for good, `undrain` can't take it back.
     stopping: AtomicBool,
-    /// `celeiro drain`, until `celeiro undrain` or a restart.
+    /// `celeirod drain`, until `celeirod undrain` or a restart.
     held: AtomicBool,
 }
 

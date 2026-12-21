@@ -219,7 +219,7 @@ impl QueueConsumer {
 }
 
 /// `env.<binding>` connects to the Postgres or MySQL database of the
-/// Hyperdrive config `id` (`celeiro hyperdrive create`), through workerd's
+/// Hyperdrive config `id` (`celeirod hyperdrive create`), through workerd's
 /// Hyperdrive binding.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HyperdriveBinding {
@@ -235,7 +235,7 @@ impl HyperdriveBinding {
 }
 
 /// `env.<binding>.fetch()` presents the client certificate `certificate`
-/// (`celeiro mtls-certificate upload`) to the servers it calls.
+/// (`celeirod mtls-certificate upload`) to the servers it calls.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MtlsBinding {
     pub binding: String,

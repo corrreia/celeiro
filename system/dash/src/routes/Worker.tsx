@@ -756,7 +756,7 @@ export function WorkerSettings() {
           <SettingRow label="Name">
             <span className="font-mono">{w.name}</span>
           </SettingRow>
-          <SettingRow label="SYS access" description="Granted by celeiro deploy --sys, with the bucket's credentials.">
+          <SettingRow label="SYS access" description="Granted by celeirod deploy --sys, with the bucket's credentials.">
             {w.sys ? <Badge variant="beta">{w.sys}</Badge> : <span className="text-kumo-subtle">None</span>}
           </SettingRow>
           <SettingRow label="Labels">

@@ -101,14 +101,20 @@ supported yet: `wrangler.toml`; probably never: `secrets_store_secrets`. See
 
 ## Commands
 
+Two binaries: `celeirod`, the node, which also reads and writes the bucket
+itself and is what a cluster runs; and `celeiro`, the CLI in [`cli/`](cli),
+which deploys through the API from anywhere and needs no bucket credentials
+([the API and its CLI](docs/api.md)). The table is `celeirod`; `celeiro
+deploy` does the same as `celeirod deploy` for a Worker's owner.
+
 | | |
 |---|---|
-| `celeiro serve` | run a node: router on `:8080`, ops on `:8081`, workerd; polls the bucket for deploys |
-| `celeiro deploy [script] [-c wrangler.jsonc] [--name N] [--host H...]` | upload a worker, its bindings and vars from its wrangler config |
-| `celeiro secret put\|delete\|list --name N` | a worker's secrets (value of `put` on stdin), sealed under `CELEIRO_KMS` ([running](docs/running.md#secrets)) |
-| `celeiro list [--label k=v]` / `celeiro delete <name>` | manage workers |
-| `celeiro drain` / `celeiro undrain` | on a node: stop or resume asking for traffic (`/readyz`) |
-| `celeiro bucket-check` | conformance check of the bucket |
+| `celeirod serve` | run a node: router on `:8080`, ops on `:8081`, workerd; polls the bucket for deploys |
+| `celeirod deploy [script] [-c wrangler.jsonc] [--name N] [--host H...]` | upload a worker, its bindings and vars from its wrangler config |
+| `celeirod secret put\|delete\|list --name N` | a worker's secrets (value of `put` on stdin), sealed under `CELEIRO_KMS` ([running](docs/running.md#secrets)) |
+| `celeirod list [--label k=v]` / `celeirod delete <name>` | manage workers |
+| `celeirod drain` / `celeirod undrain` | on a node: stop or resume asking for traffic (`/readyz`) |
+| `celeirod bucket-check` | conformance check of the bucket |
 
 ## Docs
 

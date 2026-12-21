@@ -2,7 +2,7 @@
 // own (`/workerd/r2.js`): this checks that celeiro wires it, and that the
 // cluster's store serves it (ranges, conditional writes, multipart), not R2
 // itself. Deploy with
-//   celeiro deploy -c examples/r2-test --host r2-test.localhost
+//   celeirod deploy -c examples/r2-test --host r2-test.localhost
 // and GET / — it returns a JSON report and status 200 only if every check passed.
 
 const results = [];

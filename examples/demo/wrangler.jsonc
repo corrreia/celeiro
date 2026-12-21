@@ -1,6 +1,6 @@
 // The same file runs on workerd (`workerd serve --experimental wrangler.jsonc`)
 // and on celeiro:
-//   celeiro deploy -c examples/demo --host demo.celeiro.example.com --host <node-ip> ...
+//   celeirod deploy -c examples/demo --host demo.celeiro.example.com --host <node-ip> ...
 {
   "name": "demo",
   "main": "worker.js",

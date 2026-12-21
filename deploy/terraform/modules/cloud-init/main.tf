@@ -70,10 +70,23 @@ locals {
   # /opt/celeiro/<version>, made `current` when there is none yet. From then
   # on the node updates itself (CELEIRO_INSTALL_DIR in celeiro.service), and
   # goes to the version the cluster runs before it serves.
+  # The node binary was `celeiro` before the rename and is `celeirod` now,
+  # which the unit file runs: a release dir an updater of that age wrote
+  # carries `celeiro` only, so both names are filled in, here and in a release.
   install = <<-SH
     #!/bin/sh
     set -eu
-    [ -e /opt/celeiro/current ] && exit 0
+    both() {
+      [ -e "$1/celeirod" ] || ln -s celeiro "$1/celeirod"
+      [ -e "$1/celeiro" ] || ln -s celeirod "$1/celeiro"
+      chown -h celeiro:celeiro "$1/celeirod" "$1/celeiro"
+    }
+    if [ -e /opt/celeiro/current ]; then
+      for l in current previous; do
+        if [ -e "/opt/celeiro/$l" ]; then both "$(readlink -f "/opt/celeiro/$l")"; fi
+      done
+      exit 0
+    fi
     f="celeiro-linux-$(dpkg --print-architecture).tar.gz"
     url="${local.github}/corrreia/celeiro/releases/latest/download"
     tmp=$(mktemp -d)
@@ -83,9 +96,11 @@ locals {
     curl -fsSLo "$f.sha256" "$url/$f.sha256"
     sha256sum -c "$f.sha256"
     tar xzf "$f"
-    v=$(./celeiro --version | cut -d' ' -f2)
+    [ -f celeirod ] || cp celeiro celeirod
+    v=$(./celeirod --version | cut -d' ' -f2)
     install -d -o celeiro -g celeiro -m 0755 /opt/celeiro "/opt/celeiro/$v"
-    install -o celeiro -g celeiro -m 0755 celeiro workerd "/opt/celeiro/$v/"
+    install -o celeiro -g celeiro -m 0755 celeirod workerd "/opt/celeiro/$v/"
+    both "/opt/celeiro/$v"
     ln -sfn "$v" /opt/celeiro/current
     chown -h celeiro:celeiro /opt/celeiro/current
   SH

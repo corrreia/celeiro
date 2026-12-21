@@ -33,7 +33,7 @@ pub struct UpdateSettings {
     pub workerd: WorkerdSettings,
     #[serde(default)]
     pub celeiro: CeleiroSettings,
-    /// Whether the system workers celeiro installed (`celeiro system
+    /// Whether the system workers celeiro installed (`celeirod system
     /// install`) follow their releases: the dashboard each celeiro, the
     /// browser worker each Kitesurf.
     #[serde(default, skip_serializing_if = "is_default")]

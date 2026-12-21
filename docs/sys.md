@@ -6,9 +6,9 @@ with a `read` one. A Worker gets it through a `sys` grant, which only the
 node-side CLI, with the bucket's credentials, can give:
 
 ```sh
-celeiro system install api          # built, from the release; kept up to date
+celeirod system install api          # built, from the release; kept up to date
 # or a Worker of yours:
-celeiro deploy -c ops --sys admin   # or --sys read
+celeirod deploy -c ops --sys admin   # or --sys read
 ```
 
 A granted Worker gets `env.SYS`, a workerd `wrapped` binding:
@@ -60,7 +60,7 @@ a script upload: a project's files, not one module. A `metadata` part
 module named by its path, and parts named `assets` with each file's path as
 the filename. Modules get their kind from the config's `rules` and
 wrangler's defaults, as under `"no_bundle": true`; `_headers`, `_redirects`
-and `.assetsignore` are read as `celeiro deploy` reads them. It is what
+and `.assetsignore` are read as `celeirod deploy` reads them. It is what
 [the API](api.md) hands its uploads to, through `env.SYS.fetch`.
 
 - Workers without a grant have no `env.SYS`. A `read` grant is wired to a

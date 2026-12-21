@@ -1,4 +1,4 @@
-//! `celeiro deploy`: build, bundle and upload a project.
+//! `celeirod deploy`: build, bundle and upload a project.
 
 use std::path::PathBuf;
 
@@ -49,7 +49,7 @@ pub struct DeployArgs {
     #[arg(long)]
     new: bool,
     /// Write what would be uploaded to this file (a .tar.gz) instead: how a
-    /// release carries the API and the dashboard, built (`celeiro system install`).
+    /// release carries the API and the dashboard, built (`celeirod system install`).
     #[arg(long, hide = true)]
     out: Option<PathBuf>,
 }
@@ -187,14 +187,14 @@ pub async fn deploy(a: DeployArgs) -> Result<()> {
     let required = cfg.as_ref().and_then(|(c, _)| c.secrets.as_ref()).map(|s| s.required.as_slice()).unwrap_or_default();
     let set: Vec<&String> = manifest.secrets.iter().flat_map(|s| &s.names).collect();
     for missing in required.iter().filter(|r| !set.contains(r)) {
-        eprintln!("warning: secret {missing} is required but not set: `celeiro secret put {missing} --name {}`", manifest.name);
+        eprintln!("warning: secret {missing} is required but not set: `celeirod secret put {missing} --name {}`", manifest.name);
     }
     let to = match manifest.hosts.is_empty() {
         true => "no hostname: reached only through service bindings".to_string(),
         false => manifest.hosts.join(", "),
     };
     println!("deployed {} version {} → {to}", manifest.name, manifest.version);
-    eprintln!("nodes start it within seconds; `celeiro list` says if workerd refuses it");
+    eprintln!("nodes start it within seconds; `celeirod list` says if workerd refuses it");
     Ok(())
 }
 

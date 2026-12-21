@@ -108,7 +108,7 @@ impl Wrangler {
         Ok(out)
     }
 
-    /// Fields only `celeiro deploy` can act on, as they name the project's
+    /// Fields only `celeirod deploy` can act on, as they name the project's
     /// files: a config sent through SYS must have none.
     pub fn project_fields(&self) -> Vec<&'static str> {
         [("build", self.build.is_some()), ("assets", self.assets.is_some())]
@@ -252,7 +252,7 @@ impl Wrangler {
         // workerd gives a Secrets Store name one value in every store: in a
         // cluster of many owners, any worker could read any other's.
         if !self.secrets_store_secrets.is_empty() {
-            bail!("secrets_store_secrets is probably never going to be supported by celeiro; use `celeiro secret put`");
+            bail!("secrets_store_secrets is probably never going to be supported by celeiro; use `celeirod secret put`");
         }
         m.classes = self
             .do_classes()?

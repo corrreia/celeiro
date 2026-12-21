@@ -1,4 +1,4 @@
-// celeiro deploy -c examples/kv-test --host kv-test.localhost
+// celeirod deploy -c examples/kv-test --host kv-test.localhost
 {
   "name": "kv-test",
   "main": "worker.js",

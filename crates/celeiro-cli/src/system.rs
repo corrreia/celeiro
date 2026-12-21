@@ -3,8 +3,8 @@
 //! `celeiro-dash.tar.gz`), and the browser worker, Kitesurf, from its image
 //! on ghcr.io.
 //!
-//! `celeiro system install` deploys one and writes its record,
-//! `cluster/system/<role>.json`: celeiro updates only what has one. Then the
+//! `celeirod system install` deploys one and writes its record,
+//! `cluster/system/<role>.json`: celeirod updates only what has one. Then the
 //! first node (by name) moves it on: the API and the dashboard once every
 //! node runs a new celeiro, as they may need the new nodes; Kitesurf when it
 //! tags a release. A version workerd refuses on any node is rolled back and
@@ -278,7 +278,7 @@ fn env_default(env: &str, name: &str) -> Option<String> {
 
 /* ---------- installing ---------- */
 
-/// What `celeiro system install` names.
+/// What `celeirod system install` names.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, clap::ValueEnum)]
 pub enum Role {
     Api,
@@ -370,7 +370,7 @@ async fn deploy(store: &Store, role: Role, name: &str, pkg: Package, hosts: &[St
         Role::Browser => manifest.sys,
     };
     if role == Role::Dashboard {
-        let api = api_worker(store).await?.context("the dashboard needs the API: `celeiro system install api` first")?;
+        let api = api_worker(store).await?.context("the dashboard needs the API: `celeirod system install api` first")?;
         for s in manifest.services.iter_mut().filter(|s| s.binding == API_BINDING) {
             s.service = api.clone();
         }
@@ -385,7 +385,7 @@ async fn deploy(store: &Store, role: Role, name: &str, pkg: Package, hosts: &[St
     Ok(m.version)
 }
 
-/// `celeiro system install`: deploys `role` and has celeiro keep it up to date.
+/// `celeirod system install`: deploys `role` and has celeiro keep it up to date.
 /// `setup_token_sha256` (the API's) is the hash of the token that makes the first admin.
 pub async fn install(store: &Store, role: Role, name: Option<String>, hosts: &[String], version: Option<String>, package: Option<std::path::PathBuf>, setup_token_sha256: Option<String>) -> Result<()> {
     let key = system_key(role.as_str());
@@ -429,7 +429,7 @@ pub async fn install(store: &Store, role: Role, name: Option<String>, hosts: &[S
         }
     };
     if role == Role::Browser && name != store_browser(store).await? {
-        eprintln!("warning: browser bindings use {}; `celeiro settings browser {name}` points them here", store_browser(store).await?);
+        eprintln!("warning: browser bindings use {}; `celeirod settings browser {name}` points them here", store_browser(store).await?);
     }
     let deployed = deploy(store, role, &name, pkg, hosts).await?;
     if role == Role::Api {
@@ -480,10 +480,10 @@ async fn store_browser(store: &Store) -> Result<String> {
     Ok(store.cluster_settings().await?.browser.map(|b| b.worker).unwrap_or_else(store_browser_default))
 }
 
-/// `celeiro system`: what celeiro keeps up to date.
+/// `celeirod system`: what celeiro keeps up to date.
 pub async fn status(store: &Store) -> Result<()> {
     let mode = store.cluster_settings().await?.updates.map(|u| u.system).unwrap_or_default();
-    println!("system workers: {}", if mode == SystemMode::Auto { "kept up to date" } else { "not updated (celeiro settings system auto)" });
+    println!("system workers: {}", if mode == SystemMode::Auto { "kept up to date" } else { "not updated (celeirod settings system auto)" });
     for role in ROLES {
         match store.update_target(&system_key(role.as_str())).await? {
             Some(t) => {
@@ -495,7 +495,7 @@ pub async fn status(store: &Store) -> Result<()> {
                     println!("  failed: {} on {}: {}", f.version, f.node, f.error);
                 }
             }
-            None => println!("\n{}: not installed by celeiro (`celeiro system install {}`)", role.as_str(), role.as_str()),
+            None => println!("\n{}: not installed by celeiro (`celeirod system install {}`)", role.as_str(), role.as_str()),
         }
     }
     Ok(())
@@ -503,7 +503,7 @@ pub async fn status(store: &Store) -> Result<()> {
 
 /* ---------- on a node ---------- */
 
-/// What a node is told to install by itself (`celeiro serve`): the hosts of
+/// What a node is told to install by itself (`celeirod serve`): the hosts of
 /// the API and the dashboard, and the hash of the first admin's setup token.
 #[derive(Clone, Default)]
 pub struct Bootstrap {
@@ -593,7 +593,7 @@ async fn step(store: &Store, node: &str) -> Result<()> {
             // A dashboard from before the API: it stays as it is until the API is installed.
             Role::Dashboard if api_worker(store).await?.is_none() => {
                 if t.version != VERSION {
-                    tracing::warn!(worker = %name, "the dashboard is not updated: this version needs the API (`celeiro system install api`)");
+                    tracing::warn!(worker = %name, "the dashboard is not updated: this version needs the API (`celeirod system install api`)");
                 }
                 continue;
             }

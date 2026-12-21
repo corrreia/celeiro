@@ -4,9 +4,9 @@
 // D1 database. People sign in with the API's accounts.
 //
 //   npm ci --prefix system/dash
-//   celeiro deploy -c system/dash --host dash.celeiro.example.com --sys read
+//   celeirod deploy -c system/dash --host dash.celeiro.example.com --sys read
 //
-// Or `celeiro system install dashboard`, which also keeps it up to date.
+// Or `celeirod system install dashboard`, which also keeps it up to date.
 {
   "name": "dash",
   "main": "worker/index.ts",

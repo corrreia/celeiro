@@ -7,7 +7,7 @@ systemd:
 ```sh
 # binaries built for Debian trixie glibc, taken from the Docker image
 docker build -t celeiro:dev . && cid=$(docker create celeiro:dev)
-mkdir -p dist && docker cp $cid:/usr/local/bin/celeiro dist/ && docker cp $cid:/usr/local/bin/workerd dist/ && docker rm $cid
+mkdir -p dist && docker cp $cid:/usr/local/bin/celeirod dist/ && docker cp $cid:/usr/local/bin/workerd dist/ && docker rm $cid
 
 deploy/install-node.sh debian@node1 my.env   # repeat per node; all identical
 ```
@@ -34,10 +34,10 @@ Each node also has an ops port, `:8081`, for load balancers and uptime monitors:
 Metrics aren't served: every node pushes them, with workerd's traces and
 logs, to the collector in the cluster's settings ([metrics.md](metrics.md)).
 
-`celeiro drain` on a node takes it out of service without stopping it;
-`celeiro undrain` or a restart brings it back. Requests in flight finish. Both
+`celeirod drain` on a node takes it out of service without stopping it;
+`celeirod undrain` or a restart brings it back. Requests in flight finish. Both
 use a unix socket in the data dir, so only the node's user and root can run
-them (`docker exec <node> celeiro drain` in a container).
+them (`docker exec <node> celeirod drain` in a container).
 
 Network and disk:
 
@@ -51,7 +51,7 @@ Network and disk:
 What a node needs before it can read the bucket is set in its environment,
 below. Settings that can change while the cluster runs, such as the
 OpenTelemetry collector, are kept in the bucket (`cluster/settings.json`) and
-changed with `celeiro settings`, `env.SYS.settings` or the dashboard
+changed with `celeirod settings`, `env.SYS.settings` or the dashboard
 ([metrics](metrics.md#pushing-to-an-opentelemetry-collector)).
 
 | variable | default | |
@@ -82,11 +82,11 @@ GitHub releases, and the nodes update themselves, one at a time, with no
 downtime; a version that fails is undone and never taken again.
 
 ```sh
-celeiro updates                          # what the cluster runs and moves to, failures, each node
-celeiro settings workerd auto            # the default: each workerd release
-celeiro settings celeiro manual 0.6.0    # the default is manual: move when you say
-celeiro settings celeiro auto            # or each celeiro release
-celeiro settings mirror https://artifacts.example.com/github   # instead of github.com
+celeirod updates                          # what the cluster runs and moves to, failures, each node
+celeirod settings workerd auto            # the default: each workerd release
+celeirod settings celeiro manual 0.6.0    # the default is manual: move when you say
+celeirod settings celeiro auto            # or each celeiro release
+celeirod settings mirror https://artifacts.example.com/github   # instead of github.com
 ```
 
 The dashboard's Settings page does the same, with an "Update to" button for
@@ -126,7 +126,7 @@ are kept in `CELEIRO_INSTALL_DIR` (`/opt/celeiro`, set by
 `deploy/celeiro.service`):
 
 ```
-/opt/celeiro/0.6.0/       celeiro, workerd
+/opt/celeiro/0.6.0/       celeirod, celeiro (the same binary), workerd
 /opt/celeiro/current  →   what systemd runs
 /opt/celeiro/previous →   the release before
 ```
@@ -134,7 +134,7 @@ are kept in `CELEIRO_INSTALL_DIR` (`/opt/celeiro`, set by
 On its turn a node downloads the release, checks it against its `.sha256`
 and that it runs, points `current` at it and restarts: it drains and hands
 its Durable Objects over, as on any stop. Before each start systemd runs the
-previous release's `celeiro update-guard`: when the new one has not become
+previous release's `celeirod update-guard`: when the new one has not become
 ready in 3 starts (5 minutes each), the guard points `current` back, and the
 node marks the version failed. A node installed anew goes to the version
 the cluster runs before it serves, so new VMs need no version (Terraform
@@ -145,17 +145,30 @@ update itself: it logs that a new version is out, and the dashboard lists
 it. Change its image or binary yourself. Updating from 0.5 needs one
 install by hand (or new VMs): 0.5 has no updater.
 
+### The node binary is `celeirod`
+
+It was `celeiro` until this release; `celeiro` is now only
+[the CLI that speaks the API](api.md). Taking this release needs nothing:
+for one release the tarball carries the binary under both names, the image
+has `celeiro` as a symlink to `celeirod`, and every release directory ends
+up with both (an updater from before the rename writes `celeiro` only, and
+`celeiro-install` fills `celeirod` in). So a unit file of either age starts a
+node. The next release drops the old name, so before it, a node whose
+`/etc/systemd/system/celeiro.service` predates the rename has to take the
+new one: re-run `deploy/install-node.sh`, `terraform apply`, or copy
+`deploy/celeiro.service` and `systemctl daemon-reload`.
+
 ### System workers
 
 The API, the dashboard and the browser worker are workers like any other,
 but celeiro can install them and keep them up to date:
 
 ```sh
-celeiro system install api                                 # from this celeiro's release
-celeiro system install dashboard --host dash.example.com   # the same; it calls the API, so that comes first
-celeiro system install browser                             # Kitesurf, from its image
-celeiro system status                                      # what celeiro keeps up to date
-celeiro settings system off                                # stop updating them
+celeirod system install api                                 # from this celeiro's release
+celeirod system install dashboard --host dash.example.com   # the same; it calls the API, so that comes first
+celeirod system install browser                             # Kitesurf, from its image
+celeirod system status                                      # what celeiro keeps up to date
+celeirod settings system off                                # stop updating them
 ```
 
 A node told `CELEIRO_DASH_HOST` (and `CELEIRO_API_HOST`, for a hostname of
@@ -185,8 +198,8 @@ Each keeps its last three versions: Kitesurf's weigh 130 MB.
 Workers' secrets sit in the bucket sealed by the cluster's data key
 (`secrets/key.json`), which the KMS's master key seals in turn
 ([bindings](bindings.md)). Hyperdrive passwords and mTLS private keys are
-sealed the same way. The first `celeiro secret put` creates the data
-key. Nodes and whoever runs `celeiro secret put` set the same `CELEIRO_KMS`:
+sealed the same way. The first `celeirod secret put` creates the data
+key. Nodes and whoever runs `celeirod secret put` set the same `CELEIRO_KMS`:
 
 | `CELEIRO_KMS` | Master key | Access needed |
 |---|---|---|

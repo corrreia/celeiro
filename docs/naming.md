@@ -20,8 +20,8 @@ guarantees, and a fourth for its own workers:
   exactly one wins.
 - **Labels** (`--label owner=42`; `--label owner=` removes one; SYS:
   `"labels": {"owner": "42", "tier": null}`) are kept across deploys and
-  rollbacks, shown by `celeiro list` and the dashboard, and filter
-  `celeiro list --label k=v` and `GET /workers?label=k=v`.
+  rollbacks, shown by `celeirod list` and the dashboard, and filter
+  `celeirod list --label k=v` and `GET /workers?label=k=v`.
 - **Only a worker with admin access to SYS reaches one.** Such a worker
   deploys and deletes every other, so a worker without that
   access may not call it, bind its Durable Objects or Workflows, or share a

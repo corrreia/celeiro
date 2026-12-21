@@ -1,4 +1,4 @@
-//! `celeiro serve`: the node's composition root.
+//! `celeirod serve`: the node's composition root.
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
@@ -39,7 +39,7 @@ pub struct ServeArgs {
     #[arg(long, env = "CELEIRO_WORKERD_VERSION", default_value = celeiro_runtime::PINNED_WORKERD)]
     workerd_version: String,
     /// Where releases of celeiro go, for the node to update itself:
-    /// `<dir>/current/celeiro` is what systemd runs (deploy/celeiro.service).
+    /// `<dir>/current/celeirod` is what systemd runs (deploy/celeiro.service).
     /// Unset (Docker, hand-installed), the node does not update itself.
     #[arg(long, env = "CELEIRO_INSTALL_DIR")]
     install_dir: Option<PathBuf>,
@@ -51,7 +51,7 @@ pub struct ServeArgs {
     #[arg(long, env = "CELEIRO_UPDATE_SOAK", default_value_t = 900)]
     update_soak: u64,
     /// Have the cluster install the API itself, served at this hostname
-    /// (`celeiro system install api`, done once by the first node).
+    /// (`celeirod system install api`, done once by the first node).
     #[arg(long, env = "CELEIRO_API_HOST")]
     api_host: Option<String>,
     /// The same for the dashboard, and the API it needs.

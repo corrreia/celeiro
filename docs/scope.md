@@ -60,7 +60,7 @@ each row against workerd's source at the pinned tag; its website lags.
 `crates/celeiro-runtime/src/couplings.rs` lists each name celeiro relies on;
 a workerd binary embeds the bundled Workers' source, so each must appear in it.
 Every node checks a new workerd so before it runs it, and so do
-`celeiro check-workerd` (`scripts/check-workerd.sh`) and a daily workflow
+`celeirod check-workerd` (`scripts/check-workerd.sh`) and a daily workflow
 against workerd's latest release. The tests of `ids.rs` and `inventory.rs`
 cover the bucket layout, which the binary does not show.
 
@@ -128,7 +128,7 @@ Works:
 - a Worker that workerd refuses to start (a missing module, a top-level
   throw) is left out of the generation, or kept at the version the node
   served before, instead of keeping every node on its old generation, or a
-  fresh node down: `celeiro list`, the dashboard and the heartbeat name it.
+  fresh node down: `celeirod list`, the dashboard and the heartbeat name it.
 
 Refused: `secrets_store_secrets` (one value per name across every owner),
 unless empty; bindings workerd has no implementation of (`ai`,

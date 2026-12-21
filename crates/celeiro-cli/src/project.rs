@@ -1,4 +1,4 @@
-//! What `celeiro deploy` does with a project's files before uploading:
+//! What `celeirod deploy` does with a project's files before uploading:
 //! runs `build.command`, bundles `main` with esbuild as wrangler and
 //! workerd do, and collects the `assets` directory.
 //!

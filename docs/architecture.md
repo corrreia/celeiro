@@ -105,7 +105,7 @@ generation serves, so a broken deploy leaves the previous version up; a node
 that served none, such as a fresh one, leaves the worker out, and with it
 any worker whose Durable Object bindings need it. The refused version stays
 out until another is deployed. Each node reports what it refuses in its
-heartbeat: `celeiro list`, the dashboard and
+heartbeat: `celeirod list`, the dashboard and
 `celeiro_node_workers_refused` show it. A failure workerd names no Worker
 for keeps the live generation, as before.
 
