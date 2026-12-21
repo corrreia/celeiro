@@ -71,7 +71,9 @@ binding, as the dashboard does: it asks each request who sends it
 ([naming](naming.md)).
 
 TLS ends at the load balancer, so the API takes the scheme people use from
-`X-Forwarded-Proto`: session cookies are `Secure` behind HTTPS.
+`X-Forwarded-Proto`: session cookies are `Secure` behind HTTPS. The host is
+the request's, the API's own or the dashboard's, and the API keeps nothing
+per host: one Better Auth serves every host on HTTPS, and one on HTTP.
 
 ## Signing in
 
@@ -81,6 +83,24 @@ for the CLI. Signing up is closed: an admin adds people in the dashboard
 (Settings → Users, which is Better Auth's admin endpoints,
 `/api/auth/admin/*`), with a password to give them; they change it once
 signed in.
+
+A sign-in (`POST /api/auth/sign-in/email`) is JSON or a form
+(`application/x-www-form-urlencoded`), as Better Auth reads it; any other
+body gets 415. Sign-ins are limited in the API's D1 database, so that every
+node counts the same. In fifteen minutes an email takes ten attempts from
+one client and fifty from all of them; past either, the API answers 429
+with `Retry-After`. One client alone cannot lock the email's owner out. A
+sign-in that succeeds forgives its client's attempts. Better Auth's own
+limit runs too: three sign-ins in ten seconds per client.
+
+A client is the address in `cf-connecting-ip`, which the router sets
+([`CELEIRO_TRUSTED_PROXIES`](running.md)); an IPv6 address counts by its
+/64. A call without one came
+by a service binding, and all such calls count as one client, `binding`.
+A Worker calling the API by a service binding can still name any address,
+and nothing the API receives tells that call from the router's: such a
+Worker gets fifty attempts at an email in fifteen minutes, and can lock its
+owner out for that long.
 
 A request is who its `Authorization: Bearer` says: an API token, or a
 session's token. A browser's session cookie counts too, and then a request

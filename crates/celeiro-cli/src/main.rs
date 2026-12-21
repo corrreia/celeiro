@@ -522,6 +522,9 @@ enum SystemCmd {
         /// A package `celeiro deploy --out` wrote, instead of a release.
         #[arg(long, hide = true)]
         package: Option<PathBuf>,
+        /// Seals the API's session key, a secret.
+        #[command(flatten)]
+        kms: KmsArgs,
         /// For the API: the SHA-256, in hex, of a token of your making.
         /// Whoever opens `/setup#token=<token>` on the API's or the
         /// dashboard's host makes the first admin; it works once.
@@ -786,8 +789,9 @@ async fn main() -> Result<()> {
         Cmd::UpdateGuard { install_dir } => upgrade::guard(&install_dir),
         Cmd::System { cmd } => match cmd {
             SystemCmd::Status { bucket } => system::status(&Store::connect(&bucket.resolve()?)?).await,
-            SystemCmd::Install { bucket, role, name, hosts, version, package, setup_token_sha256 } => {
-                system::install(&Store::connect(&bucket.resolve()?)?, role, name, &hosts, version, package, setup_token_sha256).await
+            SystemCmd::Install { bucket, kms, role, name, hosts, version, package, setup_token_sha256 } => {
+                let store = Store::connect(&bucket.resolve()?)?.with_kms(kms.resolve()?);
+                system::install(&store, role, name, &hosts, version, package, setup_token_sha256).await
             }
         },
         Cmd::Updates { bucket } => {

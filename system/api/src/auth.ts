@@ -16,24 +16,35 @@ export const CLI_CLIENT = "celeiro-cli";
 /** What API tokens start with, which tells them from session tokens. */
 export const TOKEN_PREFIX = "cel_";
 
+/** Where the router puts the client's address (crates/celeiro-router). */
+export const CLIENT_IP_HEADER = "cf-connecting-ip";
+
 /**
- * The origin people reach this request at. TLS ends at the load balancer, so
+ * The URL people reach this request at. TLS ends at the load balancer, so
  * the scheme is the one it says it saw. The host is the request's: the API's
  * own, or the dashboard's, which hands its /api/auth and /client/v4 here.
  */
-export function origin(req: Request, url: URL): string {
+export function seenAt(req: Request): URL {
+  const url = new URL(req.url);
   const proto = req.headers.get("x-forwarded-proto")?.split(",")[0].trim();
-  return `${proto === "https" || proto === "http" ? proto : url.protocol.slice(0, -1)}://${url.host}`;
+  if (proto === "https" || proto === "http") url.protocol = proto;
+  return url;
 }
 
-function options(env: Env, base: string) {
+function options(env: Env, secure: boolean) {
   return {
     database: env.DB,
     secret: env.BETTER_AUTH_SECRET,
-    baseURL: base,
+    // No baseURL: Better Auth takes it from each request's URL, the one
+    // people reached (seenAt), so one instance serves every host.
     basePath: "/api/auth",
     trustedOrigins: (env.TRUSTED_ORIGINS ?? "").split(",").map((o) => o.trim()).filter(Boolean),
     emailAndPassword: { enabled: true, disableSignUp: true, minPasswordLength: 12 },
+    // Better Auth limits only when NODE_ENV is "production", which workerd
+    // does not set; and in memory, which is each node's own. In D1 the
+    // nodes share it.
+    rateLimit: { enabled: true, storage: "database" as const },
+    advanced: { useSecureCookies: secure, ipAddress: { ipAddressHeaders: [CLIENT_IP_HEADER] } },
     plugins: [
       admin(),
       bearer(),
@@ -43,19 +54,23 @@ function options(env: Env, base: string) {
   };
 }
 
-function build(env: Env, base: string) {
-  return betterAuth(options(env, base));
+function build(env: Env, secure: boolean) {
+  return betterAuth(options(env, secure));
 }
 export type Auth = ReturnType<typeof build>;
 
-const instances = new Map<string, Auth>();
+/** Better Auth for people on https, whose cookies are Secure, and for those on http. */
+const instances: { https?: Auth; http?: Auth } = {};
 let migrated: Promise<void> | undefined;
 
-/** Better Auth for this origin, its tables made or brought up to date first. */
-export async function authFor(env: Env, base: string): Promise<Auth> {
+/** Better Auth for a request people reached at `seen`, its tables made or brought up to date first. */
+export async function authFor(env: Env, seen: URL): Promise<Auth> {
   migrated ??= (async () => {
     await env.DB.exec("CREATE TABLE IF NOT EXISTS celeiro_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
-    const m = await getMigrations(options(env, base));
+    await env.DB.exec(
+      "CREATE TABLE IF NOT EXISTS celeiro_sign_ins (email TEXT NOT NULL, client TEXT NOT NULL, count INTEGER NOT NULL, since INTEGER NOT NULL, PRIMARY KEY (email, client))",
+    );
+    const m = await getMigrations(options(env, false));
     if (m.toBeCreated.length || m.toBeAdded.length) await m.runMigrations();
   })();
   try {
@@ -64,9 +79,7 @@ export async function authFor(env: Env, base: string): Promise<Auth> {
     migrated = undefined;
     throw e;
   }
-  let auth = instances.get(base);
-  if (!auth) instances.set(base, (auth = build(env, base)));
-  return auth;
+  return seen.protocol === "https:" ? (instances.https ??= build(env, true)) : (instances.http ??= build(env, false));
 }
 
 export interface Caller {
