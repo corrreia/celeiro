@@ -13,6 +13,7 @@ use celeiro_storage::{
     parse_label, validate_worker_name,
 };
 use clap::{Parser, Subcommand};
+use futures::{FutureExt, StreamExt, future::LocalBoxFuture, stream::FuturesUnordered};
 
 mod project;
 mod system;
@@ -179,6 +180,10 @@ struct ServeArgs {
     /// `cf-connecting-ip`, as addresses or CIDR ranges, comma-separated.
     #[arg(long, env = "CELEIRO_TRUSTED_PROXIES", default_value = "", value_parser = celeiro_router::TrustedProxies::parse)]
     trusted_proxies: celeiro_router::TrustedProxies,
+    /// Client connections the router keeps open, WebSockets included. Past
+    /// it, a new connection is answered 503.
+    #[arg(long, env = "CELEIRO_MAX_CONNECTIONS", default_value_t = 10_000)]
+    max_connections: usize,
     /// Name of this node, passed to workers as `cf-celeiro-node`. Defaults to the hostname.
     #[arg(long, env = "CELEIRO_NODE_NAME")]
     node_name: Option<String>,
@@ -942,7 +947,8 @@ async fn change_updates(bucket: BucketArgs, f: impl FnOnce(&mut celeiro_storage:
     Ok(())
 }
 
-/// Runs a node until a stop signal, then stops workerd gracefully.
+/// Runs a node until a stop signal or one of its tasks ends, then stops
+/// workerd gracefully.
 async fn serve(a: ServeArgs) -> Result<()> {
     let ServeArgs {
         bucket,
@@ -960,6 +966,7 @@ async fn serve(a: ServeArgs) -> Result<()> {
         update_soak,
         poll_interval,
         trusted_proxies,
+        max_connections,
         node_name,
         heartbeat_interval,
         telemetry,
@@ -1054,14 +1061,17 @@ async fn serve(a: ServeArgs) -> Result<()> {
         }),
     };
     // The runtime outlives the signal: it stops workerd gracefully,
-    // handing Durable Objects to peers, and only then returns.
+    // handing Durable Objects to peers, and only then returns. A background
+    // task that ends stops the node the same way.
     let draining = Arc::new(celeiro_ops::Draining::default());
+    let task_ended = Arc::new(tokio::sync::Notify::new());
     let shutdown = {
-        let (draining, stats) = (draining.clone(), stats.clone());
+        let (draining, stats, task_ended) = (draining.clone(), stats.clone(), task_ended.clone());
         async move {
             tokio::select! {
                 _ = shutdown_signal() => {}
                 _ = restart.notified() => tracing::info!("restarting on a new celeiro"),
+                _ = task_ended.notified() => {}
             }
             draining.start();
             stats.set_health(celeiro_router::Health::Draining);
@@ -1084,39 +1094,59 @@ async fn serve(a: ServeArgs) -> Result<()> {
         collector.clone(),
         exporter.clone(),
     ));
-    let r = tokio::select! {
-        r = celeiro_runtime::run(cfg, store.clone(), routes.clone(), stats.clone(), ready_tx, shutdown) => r,
-        r = celeiro_router::serve(listen, routes, node_name.clone(), stats.clone(), Arc::new(trusted_proxies), ready_rx.clone()) => r,
-        r = celeiro_ops::watch_health(stats.clone(), draining.clone(), ready_rx.clone(), probe_ip) => r,
-        r = celeiro_ops::serve_control(&control_socket, stats.clone(), draining, ready_rx.clone(), node_name.clone(), probe_ip) => r,
-        r = async {
+    let runtime = celeiro_runtime::run(cfg, store.clone(), routes.clone(), stats.clone(), ready_tx, shutdown);
+    fn task<'a>(name: &'static str, f: impl Future<Output = Result<()>> + 'a) -> LocalBoxFuture<'a, (&'static str, Result<()>)> {
+        f.map(move |r| (name, r)).boxed_local()
+    }
+    let mut tasks: FuturesUnordered<_> = [
+        task("router", celeiro_router::serve(listen, routes, node_name.clone(), stats.clone(), Arc::new(trusted_proxies), ready_rx.clone(), max_connections)),
+        task("health", celeiro_ops::watch_health(stats.clone(), draining.clone(), ready_rx.clone(), probe_ip)),
+        task("control socket", celeiro_ops::serve_control(&control_socket, stats.clone(), draining, ready_rx.clone(), node_name.clone(), probe_ip)),
+        task("celeiro updates", async {
             upgrader.run(store.clone(), ready_rx).await;
-            std::future::pending::<Result<()>>().await
-        } => r,
-        r = async {
+            std::future::pending().await
+        }),
+        task("system workers", async {
             system::run(store.clone(), node_name.clone(), system_interval, system_boot).await;
             Ok(())
-        } => r,
-        r = celeiro_ops::serve(ops_listen, stats.clone(), node_name.clone()) => r,
-        r = celeiro_sys::serve(&sys_read_socket, store.clone(), false) => r,
-        r = celeiro_sys::serve(&sys_admin_socket, store.clone(), true) => r,
-        r = celeiro_sys::otlp::watch(store.clone(), exporter.clone()) => r,
-        r = celeiro_ops::otlp::push(store.clone(), exporter.clone(), reports.clone()) => r,
-        r = celeiro_sys::heartbeat(store.clone(), reports.clone()) => r,
-        r = async {
+        }),
+        task("ops", celeiro_ops::serve(ops_listen, stats.clone(), node_name.clone())),
+        task("sys read socket", celeiro_sys::serve(&sys_read_socket, store.clone(), false)),
+        task("sys admin socket", celeiro_sys::serve(&sys_admin_socket, store.clone(), true)),
+        task("otlp settings", celeiro_sys::otlp::watch(store.clone(), exporter.clone())),
+        task("otlp push", celeiro_ops::otlp::push(store.clone(), exporter.clone(), reports.clone())),
+        task("heartbeat", celeiro_sys::heartbeat(store.clone(), reports.clone())),
+        task("workerd updates", async {
             celeiro_runtime::updates::run(updates, store.clone(), workerd, std::future::pending::<()>()).await;
-            std::future::pending::<Result<()>>().await
-        } => r,
-        r = async {
+            std::future::pending().await
+        }),
+        task("telemetry", async {
             match &telemetry_socket {
                 Some(sock) => celeiro_sys::telemetry::serve(sock, collector.clone(), exporter.clone()).await,
                 None => std::future::pending().await,
             }
-        } => r,
+        }),
+    ]
+    .into_iter()
+    .collect();
+    // The other tasks keep serving while the runtime drains and hands the
+    // Durable Objects over, as on a stop signal.
+    tokio::pin!(runtime);
+    let mut failed = None;
+    let r = loop {
+        tokio::select! {
+            r = &mut runtime => break r,
+            Some((task, r)) = tasks.next() => {
+                let e = r.err().unwrap_or_else(|| anyhow::anyhow!("returned"));
+                tracing::error!(task, error = %format!("{e:#}"), "a background task ended; stopping the node");
+                failed.get_or_insert(e.context(format!("{task} ended")));
+                task_ended.notify_one();
+            }
+        }
     };
     // What the node counted since its last push, before it goes.
     celeiro_ops::otlp::push_last(&store, &exporter, &reports).await;
-    r
+    r.and(failed.map_or(Ok(()), Err))
 }
 
 /// Builds and bundles the project, then uploads it and makes it live.

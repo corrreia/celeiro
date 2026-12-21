@@ -107,7 +107,7 @@ pub async fn serve(addr: SocketAddr, stats: Arc<Stats>, node: String) -> Result<
     tracing::info!(%addr, "ops listening (/livez, /readyz)");
     let node: Arc<str> = node.into();
     loop {
-        let (stream, peer) = listener.accept().await?;
+        let (stream, peer) = celeiro_router::accept(|| listener.accept()).await?;
         let (stats, node) = (stats.clone(), node.clone());
         tokio::spawn(async move {
             let svc = service_fn(move |req| handle(req, stats.clone(), node.clone()));

@@ -23,8 +23,10 @@ Each node also has an ops port, `:8081`, for load balancers and uptime monitors:
 - `GET /readyz`: 200 while this node should get requests, 503 while it
   starts, while no workerd answers (crashed, lost its lease) and while it
   stops. On a stop signal it answers 503 for `CELEIRO_DRAIN_SECONDS` (5)
-  before stopping, so the load balancer moves away first. For load
-  balancers and Kubernetes readiness probes.
+  before stopping, so the load balancer moves away first. A part of the
+  node that fails (the router, SYS, the heartbeat...) stops it the same
+  way, handing its Durable Objects over. For load balancers and Kubernetes
+  readiness probes.
 - `GET /livez`: 200 while the process answers. For liveness probes, never
   `/readyz`: a node that drains, or whose workerd restarts for a second,
   would be killed for it.
@@ -70,6 +72,7 @@ changed with `celeiro settings`, `env.SYS.settings` or the dashboard
 | `CELEIRO_KMS` | none | the KMS whose key seals workers' secrets ([below](#secrets)); without it they are `null` |
 | `CELEIRO_DRAIN_SECONDS` | `5` | seconds `/readyz` answers 503 before a stop |
 | `CELEIRO_TRUSTED_PROXIES` | none | load balancers whose `x-forwarded-for` gives `cf-connecting-ip` (addresses or CIDRs, comma-separated); otherwise it is the TCP peer's address |
+| `CELEIRO_MAX_CONNECTIONS` | `10000` | client connections the router keeps open, WebSockets included; past it a new one gets 503. A client has 30 s to send a request's headers, and a kept-alive connection 30 s to start its next request |
 
 ## Updates
 
