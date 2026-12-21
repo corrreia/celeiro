@@ -30,7 +30,7 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
       - name: Analytics Engine SQL
-        run: node --test crates/celeiro-runtime/src/config/
+        run: node --test 'crates/celeiro-runtime/src/config/*.test.mjs'
       - name: Open or update an issue
         if: failure()
         env:

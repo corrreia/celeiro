@@ -47,7 +47,7 @@ The full rule, goals and non-goals: [docs/scope.md](docs/scope.md).
 ```sh
 ./scripts/fetch-workerd.sh               # pinned workerd into ./bin
 cargo test && cargo clippy --all-targets # both must be clean
-node --test crates/celeiro-runtime/src/config/  # Analytics Engine SQL → SQLite
+node --test 'crates/celeiro-runtime/src/config/*.test.mjs'  # Analytics Engine SQL → SQLite
 scripts/check-terraform.sh               # after touching deploy/terraform
 (cd system/api && npx tsc --noEmit && npm test)  # after touching system/api or its openapi.yaml
 (cd cli && npm run generate && npx tsc --noEmit && npm test)  # and after touching cli

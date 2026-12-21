@@ -1,0 +1,49 @@
+# Every push and pull request: the checks AGENTS.md lists, against the pinned
+# workerd. release.yml runs this first, so no tag publishes untested code to
+# nodes that update themselves.
+name: ci
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./scripts/fetch-workerd.sh
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: clippy }
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test
+      - run: cargo clippy --all-targets -- -D warnings
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - name: Analytics Engine SQL
+        run: node --test 'crates/celeiro-runtime/src/config/*.test.mjs'
+
+  node:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - name: system/api
+        working-directory: system/api
+        run: npm ci && npx tsc --noEmit && npm test
+      - name: cli
+        working-directory: cli
+        run: |
+          npm ci
+          npm run generate
+          git diff --exit-code -- .
+          npx tsc --noEmit
+          npm test
+      - name: system/dash
+        working-directory: system/dash
+        run: npm ci && npm run check
