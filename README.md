@@ -88,8 +88,9 @@ cargo run -- deploy -c examples/hello --host hello.localhost
 curl -H 'Host: hello.localhost' localhost:8080
 ```
 
-Or with Docker: `docker compose up --build` (reads `.env`). On servers:
-[Running nodes](docs/running.md).
+Or with Docker: `docker compose up --build` (reads `.env`). The image is for
+trying celeiro and for development; on servers, run nodes with systemd, where
+they update themselves: [Running nodes](docs/running.md).
 
 A Worker is deployed from its own `wrangler.jsonc`, built and bundled as
 wrangler does, or from the Build Output of a `cloudflare.config.ts` project,

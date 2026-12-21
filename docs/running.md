@@ -142,7 +142,10 @@ installs the latest release).
 
 A node without `CELEIRO_INSTALL_DIR` (Docker, installed by hand) does not
 update itself: it logs that a new version is out, and the dashboard lists
-it. Change its image or binary yourself. Updating from 0.5 needs one
+it. Change its image or binary yourself. Its workerd still updates, into the
+data dir, so a container does not stay what its image says: the image
+(`ghcr.io/corrreia/celeiro`) is for trying celeiro and for development, and
+servers run the release under systemd. Updating from 0.5 needs one
 install by hand (or new VMs): 0.5 has no updater.
 
 ### The node binary is `celeirod`

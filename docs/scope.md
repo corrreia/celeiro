@@ -33,7 +33,7 @@ clustering are workerd's ([architecture](architecture.md)).
 | Secrets at rest | Workers' secrets sealed in the bucket under a KMS key (`kms.rs`) | workerd keeps no secret: it reads them from its environment, which `workerd deploy` deployments may not read at all (`server/cluster/compose.rs`) |
 | Control plane | SYS API with grants, dashboard, auth | Cloudflare-side concept, not in workerd |
 | Operations | Per-Worker and per-resource metrics, storage inventory, drain | workerd exports spans, keeps no counters |
-| Packaging | Docker image, systemd, install scripts | Node supervision is left to the operator |
+| Packaging | systemd unit and install scripts, Terraform; a Docker image for trying it and for development | Node supervision is left to the operator |
 
 ## Non-goals
 
