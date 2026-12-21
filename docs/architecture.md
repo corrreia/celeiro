@@ -48,9 +48,9 @@ KV, D1, Queues, Cron and Workflows on them. celeiro has no storage code.
 | Deploys, versions, rollback, from a worker's `wrangler.jsonc` | `celeiro-storage`, `celeiro-cli` | `workerd deploy` is read only at startup and refuses most bindings |
 | Secrets per worker, sealed in the bucket | `celeiro-storage`, `celeiro-runtime` | workerd reads secrets from its environment; something must put them there on every node |
 | One workerd config from all manifests, identical on every node; reloads; crash restarts | `celeiro-runtime` | workerd reads its config once |
-| Public HTTP: Host → Worker, `cf-connecting-ip`, `cf-celeiro-node` | `celeiro-router` | workerd binds fixed sockets per config |
-| SYS: the API, the `env.SYS` wrapper, read and admin grants | `celeiro-sys`, `celeiro-runtime/src/config/sys.js` | no Cloudflare equivalent |
-| Heartbeats, request stats, counters from workerd's traces, storage inventory | `celeiro-router`, `celeiro-sys`, `celeiro-ops` | workerd exports spans (`tracing.otlp`), keeps no counters |
+| Public HTTP: Host → Worker, `cf-connecting-ip`, `cf-celeiro-node` | `celeiro-node` (`router`) | workerd binds fixed sockets per config |
+| SYS: the API, the `env.SYS` wrapper, read and admin grants | `celeiro-node` (`sys/`), `celeiro-runtime/src/config/sys.js` | no Cloudflare equivalent |
+| Heartbeats, request stats, counters from workerd's traces, storage inventory | `celeiro-node` | workerd exports spans (`tracing.otlp`), keeps no counters |
 | Cluster settings: address, ports, key (generated into the bucket) | `celeiro-cli` | |
 | Packaging: Docker image, systemd unit | `Dockerfile`, `deploy/` | |
 
@@ -154,8 +154,6 @@ code is missing.
 | Crate | Role |
 |---|---|
 | `celeiro-cli` | the `celeiro` binary |
-| `celeiro-router` | ingress: Host → workerd unix socket; request stats |
 | `celeiro-runtime` | renders workerd's config; runs and swaps generations |
 | `celeiro-storage` | bucket access, manifests, `wrangler.jsonc`, secrets, conformance checks |
-| `celeiro-sys` | SYS API, heartbeats, trace collector, bucket inventory |
-| `celeiro-ops` | the ops port (`/livez`, `/readyz`) and the metrics pushed over OTLP |
+| `celeiro-node` | what each node serves: ingress, Host → workerd unix socket (`router`); SYS API, heartbeats, trace collector, bucket inventory (`sys`); the ops port, `/livez` and `/readyz` (`ops`); node counters (`stats`); the metrics and OTLP export (`metrics`, `otlp`) |

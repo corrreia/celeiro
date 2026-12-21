@@ -52,7 +52,7 @@ const res = await env.SYS.fetch("/workers/demo/versions")
 `env.SYS` wraps a `service` binding to celeiro's unix socket; each method is
 one HTTP/JSON request
 (`GET /workers`, `PUT /workers/<name>`, `POST /workers/<name>/rollback`,
-`GET /nodes`, … — see `crates/celeiro-sys/src/api.rs`).
+`GET /nodes`, … — see `crates/celeiro-node/src/sys/api.rs`).
 
 `PUT /workers/<name>` also takes `multipart/form-data`, as Cloudflare takes
 a script upload: a project's files, not one module. A `metadata` part

@@ -49,7 +49,7 @@ For figures per worker, database or bucket, write a metrics Worker with
 each node's heartbeat with its trace counts by worker, binding and Durable
 Object, `env.SYS.inventory()` the bucket's usage by database, bucket and
 class, and `env.SYS.workers.list()` the manifests. The built-in series,
-`crates/celeiro-ops/src/metrics/`, show what each field means.
+`crates/celeiro-node/src/metrics/`, show what each field means.
 
 The trace counts use workerd's own OpenTelemetry export: celeiro sets
 `tracing.otlp` to a unix socket it serves and counts the spans (one per

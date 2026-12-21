@@ -6,7 +6,7 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-celeiro-router.workspace = true
+celeiro-node.workspace = true
 celeiro-storage.workspace = true
 tokio.workspace = true
 tracing.workspace = true

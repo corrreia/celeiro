@@ -1,6 +1,6 @@
 //! What the cluster stores, from one listing of the bucket: bytes and
 //! objects per area, per D1 database, KV namespace, queue, R2 bucket and
-//! Durable Object class. Objects are attributed with [`crate::ids`], the
+//! Durable Object class. Objects are attributed with [`crate::sys::ids`], the
 //! same derivation workerd uses, so nothing is asked of workerd.
 //!
 //! Listing is proportional to the number of objects in the bucket (tens of
@@ -26,8 +26,8 @@ use celeiro_storage::{CondPut, Store, WorkerManifest, durable_object_classes, qu
 use serde::Serialize;
 use tokio::sync::Mutex;
 
-use crate::heartbeat::now_ms;
-use crate::ids::{namespace_hash, object_id};
+use crate::sys::heartbeat::now_ms;
+use crate::sys::ids::{namespace_hash, object_id};
 
 /// How often the cluster lists the bucket, given how long the last listing
 /// took: ten times that, between one minute and fifteen.

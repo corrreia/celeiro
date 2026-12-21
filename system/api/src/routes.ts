@@ -118,7 +118,7 @@ function token(k: ApiKey) {
  * the project's wrangler.jsonc as an object, read by celeiro as `celeiro
  * deploy` reads it; `hosts`, `labels` and `create` are celeiro's too, and
  * so are parts named `assets`: the asset files, by filename. The body goes
- * to SYS as it comes, which reads it (crates/celeiro-sys/src/api.rs).
+ * to SYS as it comes, which reads it (crates/celeiro-node/src/sys/api.rs).
  */
 async function upload(c: Ctx) {
   const type = c.req.headers.get("content-type") ?? "";

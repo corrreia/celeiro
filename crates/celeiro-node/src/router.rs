@@ -7,9 +7,6 @@
 //! trusted proxies ([`TrustedProxies`]): then it is the last address in
 //! `x-forwarded-for` that no trusted proxy added.
 
-pub mod stats;
-pub use stats::{Health, LATENCY_BUCKETS_MS, Refused, Stats, WorkerStats, add_buckets, observe_latency};
-
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
@@ -27,6 +24,8 @@ use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::net::{TcpListener, UnixStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+use crate::stats::Stats;
 
 type Body = BoxBody<Bytes, hyper::Error>;
 

@@ -10,14 +10,11 @@
 //!                  be killed for it
 //!
 //! It answers while workerd is down, which is when it matters most. Metrics
-//! are pushed, not served: see [`otlp`].
+//! are pushed, not served: see [`crate::otlp`].
 //!
 //! `celeiro drain` and `celeiro undrain` reach the node through a unix
 //! socket in the data dir ([`serve_control`]), not this port: only who can
 //! open that file (the node's user, root) can take a node out of service.
-
-pub mod metrics;
-pub mod otlp;
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
@@ -27,13 +24,15 @@ use std::time::Duration;
 
 use anyhow::Result;
 use bytes::Bytes;
-use celeiro_router::{Health, Stats};
 use http_body_util::Full;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
-use celeiro_sys::unix_http::{self, reply};
-use tokio::net::TcpListener;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+use crate::stats::{Health, Stats};
+use crate::unix_http::{self, reply};
 
 /// How often the node checks its own workerd.
 const CHECK_EVERY: Duration = Duration::from_secs(1);
@@ -68,12 +67,28 @@ async fn check(stats: &Stats, draining: &Draining, ready: bool, cluster_ip: IpAd
     } else if Stats::get(&stats.workers_deployed) == 0 {
         Health::Empty
     } else if port != 0
-        && celeiro_runtime::cluster_ready(SocketAddr::new(cluster_ip, port)).await
+        && cluster_ready(SocketAddr::new(cluster_ip, port)).await
     {
         Health::Ready
     } else {
         Health::Unavailable
     }
+}
+
+/// `GET /ready` on the cluster port: 200 once the instance holds its lease.
+pub async fn cluster_ready(addr: SocketAddr) -> bool {
+    let probe = async {
+        let mut s = TcpStream::connect(addr).await?;
+        s.write_all(b"GET /ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await?;
+        let mut buf = [0u8; 12];
+        s.read_exact(&mut buf).await?;
+        Ok::<_, std::io::Error>(buf.ends_with(b" 200"))
+    };
+    matches!(
+        tokio::time::timeout(Duration::from_secs(2), probe).await,
+        Ok(Ok(true))
+    )
 }
 
 fn update(stats: &Stats, health: Health) {
@@ -107,7 +122,7 @@ pub async fn serve(addr: SocketAddr, stats: Arc<Stats>, node: String) -> Result<
     tracing::info!(%addr, "ops listening (/livez, /readyz)");
     let node: Arc<str> = node.into();
     loop {
-        let (stream, peer) = celeiro_router::accept(|| listener.accept()).await?;
+        let (stream, peer) = crate::router::accept(|| listener.accept()).await?;
         let (stats, node) = (stats.clone(), node.clone());
         tokio::spawn(async move {
             let svc = service_fn(move |req| handle(req, stats.clone(), node.clone()));

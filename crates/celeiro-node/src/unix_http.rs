@@ -37,7 +37,7 @@ where
     Fut: Future<Output = Reply> + Send + 'static,
 {
     loop {
-        let (stream, _) = celeiro_router::accept(|| listener.accept()).await?;
+        let (stream, _) = crate::router::accept(|| listener.accept()).await?;
         let handle = handle.clone();
         tokio::spawn(async move {
             let svc = service_fn(move |req| {

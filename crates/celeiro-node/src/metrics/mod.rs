@@ -24,11 +24,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use anyhow::Result;
-use celeiro_router::{Health, LATENCY_BUCKETS_MS, add_buckets};
 use celeiro_storage::{Store, WorkerManifest, queue_names};
-use celeiro_sys::telemetry::Series;
-use celeiro_sys::{NodeReport, now_ms};
 use serde_json::Value;
+
+use crate::stats::{Health, LATENCY_BUCKETS_MS, add_buckets};
+use crate::sys::telemetry::Series;
+use crate::sys::{NodeReport, now_ms};
 
 mod exposition;
 mod node;
@@ -67,7 +68,7 @@ pub async fn cluster(store: &Store) -> Result<Metrics> {
     let (keys, workers, inv) = tokio::join!(
         store.list("nodes/"),
         store.list_workers(),
-        celeiro_sys::inventory::get(store)
+        crate::sys::inventory::get(store)
     );
     let (keys, workers) = (keys?, workers?);
     if let Err(e) = &inv {

@@ -40,7 +40,7 @@ use hyper::{Method, Request, Response, StatusCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::heartbeat::{NodeReport, node_key, now_ms};
+use crate::sys::heartbeat::{NodeReport, node_key, now_ms};
 use crate::unix_http;
 
 /// Deploy bodies carry the code; same cap as a Cloudflare worker upload.
@@ -389,7 +389,7 @@ async fn handle(req: Request<Incoming>, store: &Store, admin: bool) -> ApiResult
             ok(json!({ "deleted": id }))
         }
         (&Method::GET, ["nodes"]) => nodes(store).await,
-        (&Method::GET, ["inventory"]) => ok(crate::inventory::get(store).await?),
+        (&Method::GET, ["inventory"]) => ok(crate::sys::inventory::get(store).await?),
         (&Method::DELETE, ["nodes", node]) => {
             if node.is_empty()
                 || !node

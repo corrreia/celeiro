@@ -90,10 +90,6 @@ impl Metrics {
         ));
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.order.is_empty()
-    }
-
     /// The families as OTLP/JSON metrics. Counters become cumulative
     /// monotonic sums named without `_total` (Prometheus' OTLP ingestion
     /// adds it back), counted since `start_ns`.

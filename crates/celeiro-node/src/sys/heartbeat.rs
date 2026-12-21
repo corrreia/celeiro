@@ -2,10 +2,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use celeiro_router::{Health, Refused, Stats, WorkerStats};
 
-use crate::process::{ProcessReport, ProcessSampler};
-use crate::telemetry::{Telemetry, TelemetryReport};
+use crate::stats::{Health, Refused, Stats, WorkerStats};
+use crate::sys::process::{ProcessReport, ProcessSampler};
+use crate::sys::telemetry::{Telemetry, TelemetryReport};
 use celeiro_storage::Store;
 use serde::{Deserialize, Serialize};
 

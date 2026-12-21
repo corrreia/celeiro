@@ -1,8 +1,8 @@
 // Shapes shared by the Worker (worker/) and the app (src/). SYS's own shapes
-// are in crates/celeiro-sys and crates/celeiro-storage; these list only what
+// are in crates/celeiro-node and crates/celeiro-storage; these list only what
 // the dashboard reads.
 
-/** The router's latency buckets (crates/celeiro-router/src/stats.rs); the last count is +Inf. */
+/** The router's latency buckets (crates/celeiro-node/src/stats.rs); the last count is +Inf. */
 export const LATENCY_BUCKETS_MS = [5, 10, 25, 50, 100, 250, 500, 1000, 2500, 10000];
 
 export interface WorkerStats {

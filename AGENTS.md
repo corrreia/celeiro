@@ -33,9 +33,7 @@ The full rule, goals and non-goals: [docs/scope.md](docs/scope.md).
 | `crates/celeiro-cli` | the `celeiro` binary; `deploy` builds, bundles and uploads a project |
 | `crates/celeiro-runtime` | renders workerd's config (`config/`), runs and swaps generations |
 | `crates/celeiro-storage` | bucket access, Worker manifests (`workers/`), `wrangler.jsonc` and Build Output (`cf build`) reader (`wrangler/`), names shared with workerd (`workerd.rs`) |
-| `crates/celeiro-router` | Host → Worker ingress, WebSockets included |
-| `crates/celeiro-sys` | SYS API, node heartbeats, traces, bucket inventory |
-| `crates/celeiro-ops` | `/livez`, `/readyz`, metrics pushed over OTLP |
+| `crates/celeiro-node` | what each node serves around workerd: Host → Worker ingress (`router`), the SYS API, heartbeats, traces and bucket inventory (`sys/`), `/livez` and `/readyz` (`ops`), node counters (`stats`), OTLP export (`otlp`) |
 | `system/dash` | the dashboard: a React app on the API, and a Worker that hands its calls over |
 | `system/api` | the API Worker: logins (Better Auth) and Cloudflare's API paths over SYS; `openapi.yaml` describes it |
 | `cli` | the CLI that speaks that API, in TypeScript; its commands are generated from `openapi.yaml` |

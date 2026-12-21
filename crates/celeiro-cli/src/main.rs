@@ -4,7 +4,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use celeiro_router::{RouteTable, SharedRoutes, Stats};
+use celeiro_node::router::{RouteTable, SharedRoutes};
+use celeiro_node::stats::Stats;
 use celeiro_runtime::{ClusterConfig, Outbound, RuntimeConfig};
 use celeiro_storage::kms::KmsArgs;
 use celeiro_storage::wrangler::Wrangler;
@@ -178,8 +179,8 @@ struct ServeArgs {
     poll_interval: u64,
     /// Load balancers and proxies whose `x-forwarded-for` is believed for
     /// `cf-connecting-ip`, as addresses or CIDR ranges, comma-separated.
-    #[arg(long, env = "CELEIRO_TRUSTED_PROXIES", default_value = "", value_parser = celeiro_router::TrustedProxies::parse)]
-    trusted_proxies: celeiro_router::TrustedProxies,
+    #[arg(long, env = "CELEIRO_TRUSTED_PROXIES", default_value = "", value_parser = celeiro_node::router::TrustedProxies::parse)]
+    trusted_proxies: celeiro_node::router::TrustedProxies,
     /// Client connections the router keeps open, WebSockets included. Past
     /// it, a new connection is answered 503.
     #[arg(long, env = "CELEIRO_MAX_CONNECTIONS", default_value_t = 10_000)]
@@ -830,7 +831,7 @@ async fn main() -> Result<()> {
                 }
             }
             println!();
-            for r in celeiro_sys::fresh_reports(&store).await? {
+            for r in celeiro_node::sys::fresh_reports(&store).await? {
                 let w = if r.workerd_version.is_empty() { "?" } else { &r.workerd_version };
                 println!("node {}: celeiro {} · workerd {w}{}", r.node, r.celeiro_version, if r.self_update { "" } else { " · does not update itself" });
             }
@@ -1011,8 +1012,8 @@ async fn serve(a: ServeArgs) -> Result<()> {
     let sys_admin_socket = data_dir.join("sys-admin.sock");
     let telemetry_socket = telemetry.then(|| data_dir.join("telemetry.sock"));
     let control_socket = data_dir.join("ops.sock");
-    let collector = Arc::new(celeiro_sys::Telemetry::default());
-    let exporter = Arc::new(celeiro_sys::otlp::Exporter::new(node_name.clone()));
+    let collector = Arc::new(celeiro_node::sys::Telemetry::default());
+    let exporter = Arc::new(celeiro_node::otlp::Exporter::new(node_name.clone()));
     // workerd runs inside each generation's dir: a relative path must be
     // made absolute; a bare name still goes through $PATH.
     // Resolved now: `/opt/celeiro/current/workerd` moves when celeiro updates.
@@ -1063,7 +1064,7 @@ async fn serve(a: ServeArgs) -> Result<()> {
     // The runtime outlives the signal: it stops workerd gracefully,
     // handing Durable Objects to peers, and only then returns. A background
     // task that ends stops the node the same way.
-    let draining = Arc::new(celeiro_ops::Draining::default());
+    let draining = Arc::new(celeiro_node::ops::Draining::default());
     let task_ended = Arc::new(tokio::sync::Notify::new());
     let shutdown = {
         let (draining, stats, task_ended) = (draining.clone(), stats.clone(), task_ended.clone());
@@ -1074,7 +1075,7 @@ async fn serve(a: ServeArgs) -> Result<()> {
                 _ = task_ended.notified() => {}
             }
             draining.start();
-            stats.set_health(celeiro_router::Health::Draining);
+            stats.set_health(celeiro_node::stats::Health::Draining);
             if drain_seconds > 0 {
                 tracing::info!(seconds = drain_seconds, "draining: /readyz answers 503");
                 tokio::select! {
@@ -1087,7 +1088,7 @@ async fn serve(a: ServeArgs) -> Result<()> {
     };
     let probe_ip = cfg.cluster.probe_ip();
     let (ready_tx, ready_rx) = tokio::sync::watch::channel(false);
-    let reports = Arc::new(celeiro_sys::Reports::new(
+    let reports = Arc::new(celeiro_node::sys::Reports::new(
         node_name.clone(),
         Duration::from_secs(heartbeat_interval.max(1)),
         stats.clone(),
@@ -1099,9 +1100,9 @@ async fn serve(a: ServeArgs) -> Result<()> {
         f.map(move |r| (name, r)).boxed_local()
     }
     let mut tasks: FuturesUnordered<_> = [
-        task("router", celeiro_router::serve(listen, routes, node_name.clone(), stats.clone(), Arc::new(trusted_proxies), ready_rx.clone(), max_connections)),
-        task("health", celeiro_ops::watch_health(stats.clone(), draining.clone(), ready_rx.clone(), probe_ip)),
-        task("control socket", celeiro_ops::serve_control(&control_socket, stats.clone(), draining, ready_rx.clone(), node_name.clone(), probe_ip)),
+        task("router", celeiro_node::router::serve(listen, routes, node_name.clone(), stats.clone(), Arc::new(trusted_proxies), ready_rx.clone(), max_connections)),
+        task("health", celeiro_node::ops::watch_health(stats.clone(), draining.clone(), ready_rx.clone(), probe_ip)),
+        task("control socket", celeiro_node::ops::serve_control(&control_socket, stats.clone(), draining, ready_rx.clone(), node_name.clone(), probe_ip)),
         task("celeiro updates", async {
             upgrader.run(store.clone(), ready_rx).await;
             std::future::pending().await
@@ -1110,19 +1111,19 @@ async fn serve(a: ServeArgs) -> Result<()> {
             system::run(store.clone(), node_name.clone(), system_interval, system_boot).await;
             Ok(())
         }),
-        task("ops", celeiro_ops::serve(ops_listen, stats.clone(), node_name.clone())),
-        task("sys read socket", celeiro_sys::serve(&sys_read_socket, store.clone(), false)),
-        task("sys admin socket", celeiro_sys::serve(&sys_admin_socket, store.clone(), true)),
-        task("otlp settings", celeiro_sys::otlp::watch(store.clone(), exporter.clone())),
-        task("otlp push", celeiro_ops::otlp::push(store.clone(), exporter.clone(), reports.clone())),
-        task("heartbeat", celeiro_sys::heartbeat(store.clone(), reports.clone())),
+        task("ops", celeiro_node::ops::serve(ops_listen, stats.clone(), node_name.clone())),
+        task("sys read socket", celeiro_node::sys::serve(&sys_read_socket, store.clone(), false)),
+        task("sys admin socket", celeiro_node::sys::serve(&sys_admin_socket, store.clone(), true)),
+        task("otlp settings", celeiro_node::otlp::watch(store.clone(), exporter.clone())),
+        task("otlp push", celeiro_node::otlp::push(store.clone(), exporter.clone(), reports.clone())),
+        task("heartbeat", celeiro_node::sys::heartbeat(store.clone(), reports.clone())),
         task("workerd updates", async {
             celeiro_runtime::updates::run(updates, store.clone(), workerd, std::future::pending::<()>()).await;
             std::future::pending().await
         }),
         task("telemetry", async {
             match &telemetry_socket {
-                Some(sock) => celeiro_sys::telemetry::serve(sock, collector.clone(), exporter.clone()).await,
+                Some(sock) => celeiro_node::sys::telemetry::serve(sock, collector.clone(), exporter.clone()).await,
                 None => std::future::pending().await,
             }
         }),
@@ -1145,7 +1146,7 @@ async fn serve(a: ServeArgs) -> Result<()> {
         }
     };
     // What the node counted since its last push, before it goes.
-    celeiro_ops::otlp::push_last(&store, &exporter, &reports).await;
+    celeiro_node::otlp::push_last(&store, &exporter, &reports).await;
     r.and(failed.map_or(Ok(()), Err))
 }
 
@@ -1335,7 +1336,7 @@ async fn list(a: ListArgs) -> Result<()> {
     if workers.is_empty() {
         println!("no workers deployed");
     }
-    let nodes = celeiro_sys::fresh_reports(&store).await?;
+    let nodes = celeiro_node::sys::fresh_reports(&store).await?;
     for w in workers {
         println!(
             "{:<24} {}  {}  {}",

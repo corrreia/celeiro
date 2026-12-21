@@ -37,10 +37,11 @@ use std::sync::atomic::Ordering;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use celeiro_router::{Refused, RouteTable, SharedRoutes, Stats};
+use celeiro_node::ops::cluster_ready;
+use celeiro_node::router::{RouteTable, SharedRoutes};
+use celeiro_node::stats::{Refused, Stats};
 use celeiro_storage::{Store, WorkerManifest};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpStream, UnixStream};
+use tokio::net::UnixStream;
 use tokio::process::{Child, Command};
 
 pub use outbound::Outbound;
@@ -922,22 +923,6 @@ async fn prune_assets(data_dir: &Path, keep: &[(String, String)]) {
             }
         }
     }
-}
-
-/// `GET /ready` on the cluster port: 200 once the instance holds its lease.
-pub async fn cluster_ready(addr: SocketAddr) -> bool {
-    let probe = async {
-        let mut s = TcpStream::connect(addr).await?;
-        s.write_all(b"GET /ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-            .await?;
-        let mut buf = [0u8; 12];
-        s.read_exact(&mut buf).await?;
-        Ok::<_, std::io::Error>(buf.ends_with(b" 200"))
-    };
-    matches!(
-        tokio::time::timeout(Duration::from_secs(2), probe).await,
-        Ok(Ok(true))
-    )
 }
 
 /// SIGTERM: workerd finishes its requests and hands its Durable Objects to

@@ -6,7 +6,7 @@
 # PINNED_WORKERD:
 #   ./scripts/fetch-workerd.sh && ./scripts/check-workerd.sh
 # What it cannot see (the bucket layout in workerd's Rust code) is covered by
-# the tests of crates/celeiro-sys/src/ids.rs and inventory.rs.
+# the tests of crates/celeiro-node/src/sys/ids.rs and inventory.rs.
 set -euo pipefail
 BIN="${1:-$(dirname "$0")/../bin/workerd}"
 [ -x "$BIN" ] || { echo "no workerd at $BIN (run scripts/fetch-workerd.sh)" >&2; exit 1; }

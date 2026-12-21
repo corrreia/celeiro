@@ -1,6 +1,6 @@
 // A week of request history, one row per minute per worker and per node, in
 // the dashboard's own D1 database. Nodes publish cumulative counters in
-// their heartbeats (crates/celeiro-router/src/stats.rs); each run of the
+// their heartbeats (crates/celeiro-node/src/stats.rs); each run of the
 // cron takes the difference from the counters it saw last time.
 
 import { LATENCY_BUCKETS_MS, quantile } from "../shared/types";

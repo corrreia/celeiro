@@ -10,9 +10,7 @@ license = "MIT"
 [workspace.dependencies]
 celeiro-storage = { path = "crates/celeiro-storage" }
 celeiro-runtime = { path = "crates/celeiro-runtime" }
-celeiro-router = { path = "crates/celeiro-router" }
-celeiro-sys = { path = "crates/celeiro-sys" }
-celeiro-ops = { path = "crates/celeiro-ops" }
+celeiro-node = { path = "crates/celeiro-node" }
 
 anyhow = "1"
 async-trait = "0.1"

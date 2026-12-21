@@ -22,13 +22,13 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use bytes::Bytes;
-use celeiro_router::{LATENCY_BUCKETS_MS, observe_latency};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
 use hyper::{Request, Response, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::stats::{LATENCY_BUCKETS_MS, observe_latency};
 use crate::unix_http;
 
 /// workerd batches up to 1 MiB per POST; leave room.

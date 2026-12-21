@@ -9,10 +9,8 @@ mod api;
 mod heartbeat;
 pub mod ids;
 pub mod inventory;
-pub mod otlp;
 mod process;
 pub mod telemetry;
-pub mod unix_http;
 
 pub use api::serve;
 pub use heartbeat::{NodeReport, OtlpReport, Reports, fresh_reports, heartbeat, node_key, now_ms};
