@@ -69,13 +69,18 @@ Ordinary Workers; `system/api` has a `--sys admin` grant, `system/dash` a `read`
 
 ## Generations and the cluster
 
-Every node polls `workers/` every 2 s (`CELEIRO_POLL_INTERVAL`). When the set
-of workers changes, it renders a new config and starts a new workerd process,
-a generation, beside the running one. Once the new one holds its cluster lease
-(`GET /ready`) and has opened every Worker socket, the router switches to it
-and the old one gets SIGTERM: it finishes its requests and hands its Durable
-Objects to peers, the new generation included, then exits. Generations use
-the two cluster ports in turn.
+Every node reads `cluster/generation` every 2 s (`CELEIRO_POLL_INTERVAL`),
+with `If-None-Match`, so a tick without a change costs one request. Every
+write that changes what nodes serve (a deploy, a rollback, a delete, a
+secret, a var, a Hyperdrive config, an mTLS certificate, the cluster's
+settings) gives that object a new value once it is done. Then, and every
+60 s regardless, the node lists `workers/` one level deep and reads each
+manifest. When the set of workers changes, it renders a new config and starts
+a new workerd process, a generation, beside the running one. Once the new one
+holds its cluster lease (`GET /ready`) and has opened every Worker socket, the
+router switches to it and the old one gets SIGTERM: it finishes its requests
+and hands its Durable Objects to peers, the new generation included, then
+exits. Generations use the two cluster ports in turn.
 
 All nodes render the same config from the same manifests, which satisfies
 workerd's rule that cluster instances share one configuration. For a few
@@ -131,11 +136,13 @@ storage speed.
 | Key | What |
 |---|---|
 | `workers/<name>/manifest.json` | the live version (a pointer) |
-| `workers/<name>/versions/<version>/` | code, modules, assets and manifest of each version |
+| `workers/<name>/versions/<version>/` | code, modules, assets and manifest of each version; a delete takes them all |
+| `deleted/<name>` | a deleted worker's name, which a create-only deploy refuses: its Durable Objects stay |
 | `hosts/<host>` | the worker owning a hostname |
 | `secrets/key.json`, `secrets/<worker>/` | the sealed data key; each worker's sealed secrets |
 | `nodes/<node>.json` | heartbeats |
 | `cluster/key` | the cluster key |
+| `cluster/generation` | a new value on every write that changes what nodes serve |
 | `cluster/inventory.json` | the last storage listing |
 | `workerd/` | workerd's own: leases, Durable Objects, R2 objects, KV blobs, alarms |
 

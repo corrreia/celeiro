@@ -6,6 +6,7 @@
 //!   workers/<name>/versions/<version>/modules/<module>  its other modules
 //!   workers/<name>/versions/<version>/assets/<path>     its static assets
 //!   workers/<name>/versions/<version>/manifest.json  manifest as deployed (for rollback)
+//!   deleted/<name>                             a deleted worker's name, kept from create-only deploys
 //!   hosts/<host>                               which worker owns a hostname
 //!   secrets/<name>/<id>.json                   a worker's secret values
 //!   nodes/<node>.json                          node heartbeat + stats
@@ -112,5 +113,84 @@ mod tests {
             Some(0x01a250ec7ce0)
         );
         assert_eq!(uuid_v7_ms("not-a-uuid"), None);
+    }
+
+    /// Deploys a new version of `name` with a module and two asset files.
+    async fn deploy(store: &Store, name: &str, mode: DeployMode) -> Result<WorkerManifest> {
+        let m = WorkerManifest {
+            name: name.into(),
+            version: uuid::Uuid::now_v7().to_string(),
+            main_module: "worker.js".into(),
+            compatibility_date: "2026-12-01".into(),
+            modules: vec![Module { name: "lib.js".into(), kind: ModuleKind::EsModule }],
+            assets: Some(Assets { binding: None, config: serde_json::json!({}), files: 2 }),
+            ..Default::default()
+        };
+        let b = |s: &'static str| Bytes::from_static(s.as_bytes());
+        let upload = Upload {
+            code: b("export default {}"),
+            modules: vec![("lib.js".into(), b("export {}"))],
+            assets: vec![("index.html".into(), b("<p>")), ("app.css".into(), b("p{}"))],
+        };
+        store.deploy_upload(&m, upload, mode).await
+    }
+
+    fn is_conflict(r: Result<WorkerManifest>) -> bool {
+        r.is_err_and(|e| e.downcast_ref::<Conflict>().is_some())
+    }
+
+    #[tokio::test]
+    async fn listing_workers_reads_each_manifest_once_however_many_versions() {
+        let (store, calls) = crate::testing::store();
+        let mut live = Vec::new();
+        for name in ["a", "b"] {
+            for _ in 0..4 {
+                deploy(&store, name, DeployMode::Upsert).await.unwrap();
+            }
+            live.push((name.to_string(), deploy(&store, name, DeployMode::Upsert).await.unwrap().version));
+        }
+        // What a delete left before deletes took the versions too.
+        deploy(&store, "gone", DeployMode::Upsert).await.unwrap();
+        store.delete("workers/gone/manifest.json").await.unwrap();
+
+        calls.take();
+        let listed: Vec<(String, String)> = store.list_workers().await.unwrap().into_iter().map(|w| (w.name, w.version)).collect();
+        assert_eq!(listed, live);
+        assert_eq!(calls.take(), BTreeMap::from([("get", 3), ("list_dirs", 1)]));
+    }
+
+    #[tokio::test]
+    async fn a_deleted_worker_leaves_no_files_and_keeps_its_name() {
+        let (store, _) = crate::testing::store();
+        for _ in 0..3 {
+            deploy(&store, "demo", DeployMode::Upsert).await.unwrap();
+        }
+        store.set_secret("demo", "API_KEY", Some("x")).await.unwrap();
+        deploy(&store, "demo-2", DeployMode::Upsert).await.unwrap();
+
+        store.delete_worker("demo").await.unwrap();
+        assert_eq!(store.list("workers/demo/").await.unwrap(), Vec::<String>::new());
+        assert_eq!(store.list("secrets/demo/").await.unwrap(), Vec::<String>::new());
+        assert!(store.get_worker("demo-2").await.unwrap().is_some(), "a name that starts the same is another worker");
+        assert_eq!(store.list_versions("demo-2").await.unwrap().len(), 1);
+
+        // Its Durable Objects stay, so a new worker may not take the name.
+        assert!(is_conflict(deploy(&store, "demo", DeployMode::Create).await));
+        store.delete_worker("demo").await.unwrap();
+        assert!(is_conflict(deploy(&store, "demo", DeployMode::Create).await), "deleted twice");
+        // A name never used stays free.
+        store.delete_worker("fresh").await.unwrap();
+        deploy(&store, "fresh", DeployMode::Create).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_delete_finishes_what_an_older_delete_left() {
+        let (store, _) = crate::testing::store();
+        deploy(&store, "old", DeployMode::Upsert).await.unwrap();
+        // Before deletes took the versions, a delete took the manifest only.
+        store.delete("workers/old/manifest.json").await.unwrap();
+        store.delete_worker("old").await.unwrap();
+        assert_eq!(store.list("workers/old/").await.unwrap(), Vec::<String>::new());
+        assert!(is_conflict(deploy(&store, "old", DeployMode::Create).await));
     }
 }

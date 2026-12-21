@@ -110,7 +110,7 @@ pub enum DeployMode {
     #[default]
     Upsert,
     /// Only create: fail if the name is live or was ever used, since a
-    /// name keeps its Durable Objects and versions after a delete.
+    /// name keeps its Durable Objects after a delete.
     Create,
 }
 

@@ -9,6 +9,8 @@ mod cloud;
 pub mod kms;
 mod resources;
 mod settings;
+#[cfg(test)]
+mod testing;
 mod updates;
 pub mod workerd;
 mod workers;
@@ -32,9 +34,9 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use bytes::Bytes;
-use futures::TryStreamExt;
+use futures::{StreamExt, TryStreamExt};
 use object_store::path::Path;
-use object_store::{ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutPayload, UpdateVersion};
+use object_store::{GetOptions, ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutPayload, UpdateVersion};
 
 /// Outcome of a conditional write.
 #[derive(Debug, PartialEq, Eq)]
@@ -42,6 +44,17 @@ pub enum CondPut {
     Written { version: Option<String> },
     PreconditionFailed,
 }
+
+/// Every write that changes what nodes serve (a deploy, a rollback, a
+/// delete, a secret, a var, a Hyperdrive config, an mTLS certificate, the
+/// cluster's settings) gives this object a new value once it is done, so a
+/// node learns of it from one conditional GET instead of listing the workers.
+pub const GENERATION_KEY: &str = "cluster/generation";
+
+/// `cluster/generation` as a node read it: its ETag, or none while nothing
+/// has written it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClusterGeneration(Option<String>);
 
 #[derive(Clone)]
 pub struct Store {
@@ -108,11 +121,69 @@ impl Store {
         }
     }
 
+    /// Gives `cluster/generation` a new value, so every node lists the
+    /// workers again. Writers call it after a write that changes what nodes
+    /// serve. Best effort: a node lists again within a minute regardless.
+    pub async fn bump_generation(&self) {
+        if let Err(e) = self.put(GENERATION_KEY, uuid::Uuid::now_v7().to_string().into()).await {
+            tracing::warn!(error = %format!("{e:#}"), "could not move cluster/generation on; nodes see the change within a minute");
+        }
+    }
+
+    /// `cluster/generation`, unless it is still `seen`: one conditional GET
+    /// (`If-None-Match`). With `seen` None it is read whatever it is.
+    pub async fn generation_since(&self, seen: Option<&ClusterGeneration>) -> Result<Option<ClusterGeneration>> {
+        let opts = GetOptions { if_none_match: seen.and_then(|g| g.0.clone()), ..Default::default() };
+        let now = match self.inner.get_opts(&self.key(GENERATION_KEY), opts).await {
+            Ok(r) => {
+                let e_tag = r.meta.e_tag.clone();
+                // Read to the end, so the connection is kept for the next tick.
+                r.bytes().await.with_context(|| format!("read {GENERATION_KEY}"))?;
+                ClusterGeneration(e_tag)
+            }
+            Err(object_store::Error::NotModified { .. }) => return Ok(None),
+            Err(object_store::Error::NotFound { .. }) => ClusterGeneration(None),
+            Err(e) => return Err(e).with_context(|| format!("get {GENERATION_KEY}")),
+        };
+        // A store that ignores If-None-Match answers with the same ETag.
+        Ok((seen != Some(&now)).then_some(now))
+    }
+
     pub async fn delete(&self, key: &str) -> Result<()> {
         match self.inner.delete(&self.key(key)).await {
             Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
             Err(e) => Err(e).with_context(|| format!("delete {key}")),
         }
+    }
+
+    /// Deletes every key under `prefix`: a thousand to a request on S3,
+    /// 256 on Azure, one each elsewhere.
+    pub(crate) async fn delete_all(&self, prefix: &str) -> Result<()> {
+        let keys = self.inner.list(Some(&self.key(prefix))).map_ok(|m| m.location).boxed();
+        let mut deleted = self.inner.delete_stream(keys);
+        while let Some(r) = deleted.next().await {
+            match r {
+                Ok(_) | Err(object_store::Error::NotFound { .. }) => {}
+                Err(e) => return Err(e).with_context(|| format!("delete {prefix}")),
+            }
+        }
+        Ok(())
+    }
+
+    /// The names one level under `prefix` that hold keys: one request per
+    /// thousand names, however much lies below them.
+    pub(crate) async fn list_dirs(&self, prefix: &str) -> Result<Vec<String>> {
+        let listed = self
+            .inner
+            .list_with_delimiter(Some(&self.key(prefix)))
+            .await
+            .with_context(|| format!("list {prefix}"))?;
+        Ok(listed
+            .common_prefixes
+            .iter()
+            .filter_map(|p| p.filename())
+            .map(|n| percent_encoding::percent_decode_str(n).decode_utf8_lossy().into_owned())
+            .collect())
     }
 
     /// Keys under `prefix`, relative to the store prefix.
@@ -191,16 +262,13 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
 
     #[tokio::test]
     async fn listed_keys_read_back() {
-        let store = Store {
-            inner: Arc::new(object_store::memory::InMemory::new()),
-            prefix: Path::from("p"),
-            generations: false,
-            keyring: None,
-        };
+        let (store, _) = testing::store();
         for key in ["a/[trpc]/route.js", "a/100%.txt", "a/plain.js"] {
             store.put(key, Bytes::from_static(b"x")).await.unwrap();
         }
@@ -210,5 +278,80 @@ mod tests {
         for k in &keys {
             assert!(store.get(k).await.unwrap().is_some(), "{k}");
         }
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_generation_costs_one_request() {
+        let (store, calls) = testing::store();
+        let never_written = store.generation_since(None).await.unwrap().expect("read whatever it is");
+        calls.take();
+        assert_eq!(store.generation_since(Some(&never_written)).await.unwrap(), None);
+        assert_eq!(calls.take(), BTreeMap::from([("get", 1)]));
+
+        store.bump_generation().await;
+        let first = store.generation_since(Some(&never_written)).await.unwrap().expect("written");
+        store.bump_generation().await;
+        let second = store.generation_since(Some(&first)).await.unwrap().expect("moved on");
+        assert_ne!(first, second);
+        calls.take();
+        assert_eq!(store.generation_since(Some(&second)).await.unwrap(), None);
+        assert_eq!(calls.take(), BTreeMap::from([("get", 1)]));
+    }
+
+    /// Whether the generation moved on since `seen`, which then follows it.
+    async fn moved(store: &Store, seen: &mut ClusterGeneration) -> bool {
+        match store.generation_since(Some(seen)).await.unwrap() {
+            Some(now) => {
+                *seen = now;
+                true
+            }
+            None => false,
+        }
+    }
+
+    #[tokio::test]
+    async fn every_write_that_changes_what_nodes_serve_moves_the_generation() {
+        let (store, _) = testing::store();
+        let mut seen = store.generation_since(None).await.unwrap().unwrap();
+        let first = WorkerManifest {
+            name: "demo".into(),
+            version: uuid::Uuid::now_v7().to_string(),
+            main_module: "worker.js".into(),
+            compatibility_date: "2026-12-01".into(),
+            ..Default::default()
+        };
+        let code = || Bytes::from_static(b"export default {}");
+
+        store.deploy_worker(&first, code(), DeployMode::Upsert).await.unwrap();
+        assert!(moved(&store, &mut seen).await, "deploy");
+        store.list_workers().await.unwrap();
+        store.get_worker("demo").await.unwrap();
+        assert!(!moved(&store, &mut seen).await, "reads");
+
+        store.set_var("demo", "LIMIT", Some(serde_json::json!(5))).await.unwrap();
+        assert!(moved(&store, &mut seen).await, "var");
+        store.set_secret("demo", "API_KEY", Some("s3cret")).await.unwrap();
+        assert!(moved(&store, &mut seen).await, "secret");
+        store.activate(&first).await.unwrap();
+        assert!(moved(&store, &mut seen).await, "rollback");
+
+        let (origin, password) = HyperdriveOrigin::parse("postgres://app:pw@db.internal:5432/shop").unwrap();
+        store.put_hyperdrive("shop", origin, Some(&password)).await.unwrap();
+        assert!(moved(&store, &mut seen).await, "hyperdrive put");
+        store.delete_hyperdrive("shop").await.unwrap();
+        assert!(moved(&store, &mut seen).await, "hyperdrive delete");
+
+        let pem = |label: &str| format!("-----BEGIN {label}-----\nAAAA\n-----END {label}-----\n");
+        store.put_mtls("partner", &pem("CERTIFICATE"), &pem("PRIVATE KEY")).await.unwrap();
+        assert!(moved(&store, &mut seen).await, "mtls put");
+        store.delete_mtls("partner").await.unwrap();
+        assert!(moved(&store, &mut seen).await, "mtls delete");
+
+        let settings = ClusterSettings { browser: Some(BrowserSettings { worker: "browsers".into() }), ..Default::default() };
+        store.put_cluster_settings(settings, None).await.unwrap();
+        assert!(moved(&store, &mut seen).await, "settings");
+
+        store.delete_worker("demo").await.unwrap();
+        assert!(moved(&store, &mut seen).await, "delete");
     }
 }

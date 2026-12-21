@@ -84,6 +84,7 @@ impl Store {
             let json = serde_json::to_vec_pretty(&manifest)?;
             match self.put_if_match(&key, json.into(), &etag).await? {
                 crate::CondPut::Written { .. } => {
+                    self.bump_generation().await;
                     // Keep the values just replaced: a deploy that read the
                     // manifest before this change still points at them.
                     let keep: Vec<String> = [old, manifest.secrets.map(|r| r.id)]

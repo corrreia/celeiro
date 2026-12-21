@@ -370,7 +370,7 @@ fn tally(keys: &[(String, u64)], namespaces: &HashMap<String, Namespace>) -> Tal
             "kv_blobs"
         } else if key.starts_with("workerd/") {
             "cluster"
-        } else if ["nodes/", "hosts/", "cluster/"]
+        } else if ["nodes/", "hosts/", "cluster/", "deleted/"]
             .iter()
             .any(|p| key.starts_with(p))
         {

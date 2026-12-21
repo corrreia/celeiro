@@ -58,14 +58,7 @@ pub fn node(n: &NodeReport, user: &HashSet<String>) -> Metrics {
 
 /// The deployed workers' names.
 pub async fn user_workers(store: &Store) -> Result<HashSet<String>> {
-    Ok(store
-        .list("workers/")
-        .await?
-        .iter()
-        .filter_map(|k| k.strip_prefix("workers/")?.strip_suffix("/manifest.json"))
-        .filter(|n| !n.contains('/'))
-        .map(String::from)
-        .collect())
+    Ok(store.worker_names().await?.into_iter().collect())
 }
 
 /// The cluster's series: what is deployed, the bucket, and every node's

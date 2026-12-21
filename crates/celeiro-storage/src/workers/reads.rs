@@ -115,34 +115,41 @@ impl Store {
         self.get(&m.module_key()).await
     }
 
+    /// The names under `workers/`: every deployed worker's, and any whose
+    /// files outlived its manifest. One request per thousand names, however
+    /// many versions each has.
+    pub async fn worker_names(&self) -> Result<Vec<String>> {
+        let mut names = self.list_dirs("workers/").await?;
+        names.retain(|n| validate_worker_name(n).is_ok());
+        Ok(names)
+    }
+
+    /// The live manifests, by name: [`Store::worker_names`], then a GET of
+    /// each manifest, 16 at a time.
     pub async fn list_workers(&self) -> Result<Vec<WorkerManifest>> {
-        let mut out = Vec::new();
-        for key in self.list("workers/").await? {
-            let Some(rest) = key.strip_prefix("workers/") else {
-                continue;
-            };
-            let Some(name) = rest.strip_suffix("/manifest.json") else {
-                continue;
-            };
-            if name.contains('/') {
-                continue;
-            }
-            let Some(raw) = self.get(&key).await? else {
-                continue;
-            };
-            match serde_json::from_slice::<WorkerManifest>(&raw) {
-                Ok(m)
-                    if m.name == name
-                        && validate_worker_name(name).is_ok()
-                        && super::validate::validate_main(&m).is_ok()
-                        && validate_bindings(&m).is_ok() =>
-                {
-                    out.push(m)
-                }
-                Ok(_) => tracing::warn!(%key, "skipping manifest with mismatched or invalid name"),
-                Err(e) => tracing::warn!(%key, error = %e, "skipping unreadable manifest"),
-            }
-        }
+        use futures::{StreamExt, TryStreamExt};
+        let read: Vec<Option<WorkerManifest>> = futures::stream::iter(self.worker_names().await?)
+            .map(|name| async move {
+                let key = format!("workers/{name}/manifest.json");
+                let Some(raw) = self.get(&key).await? else {
+                    return Ok(None);
+                };
+                Ok::<_, anyhow::Error>(match serde_json::from_slice::<WorkerManifest>(&raw) {
+                    Ok(m) if m.name == name && super::validate::validate_main(&m).is_ok() && validate_bindings(&m).is_ok() => Some(m),
+                    Ok(_) => {
+                        tracing::warn!(%key, "skipping manifest with mismatched or invalid name");
+                        None
+                    }
+                    Err(e) => {
+                        tracing::warn!(%key, error = %e, "skipping unreadable manifest");
+                        None
+                    }
+                })
+            })
+            .buffer_unordered(16)
+            .try_collect()
+            .await?;
+        let mut out: Vec<WorkerManifest> = read.into_iter().flatten().collect();
         out.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(out)
     }

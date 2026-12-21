@@ -139,6 +139,7 @@ impl Store {
             (Some(_), None) => {}
         }
         self.put(SETTINGS_KEY, serde_json::to_vec_pretty(&s)?.into()).await?;
+        self.bump_generation().await;
         Ok(s)
     }
 

@@ -111,6 +111,30 @@ pub fn probe_ip(bind: IpAddr) -> IpAddr {
 /// each time, before it keeps the live one.
 const MAX_ATTEMPTS: usize = 4;
 
+/// How often a node lists the workers whatever `cluster/generation` says:
+/// a write that did not move it on (its writer stopped in between, or ran
+/// an older celeiro) still shows within this long.
+const RELIST: Duration = Duration::from_secs(60);
+
+/// What the cluster serves, as a node last listed it.
+struct Listed {
+    /// `cluster/generation` when it was listed.
+    generation: celeiro_storage::ClusterGeneration,
+    at: tokio::time::Instant,
+    workers: Vec<WorkerManifest>,
+    res: Resources,
+    /// Of the workers and the resources they bind.
+    fingerprint: String,
+}
+
+impl Listed {
+    async fn read(store: &Store, cfg: &RuntimeConfig, generation: celeiro_storage::ClusterGeneration) -> Result<Self> {
+        let workers = store.list_workers().await.context("listing workers")?;
+        let (res, stamp) = load_resources(store, &workers, cfg).await.context("reading the cluster's resources")?;
+        Ok(Self { generation, at: tokio::time::Instant::now(), fingerprint: fingerprint(&workers) + &stamp, workers, res })
+    }
+}
+
 /// Versions workerd refused to start, by `(worker, version)`, with its error.
 type RefusedVersions = BTreeMap<(String, String), String>;
 
@@ -149,6 +173,7 @@ pub async fn run(
     tokio::fs::create_dir_all(&gen_root).await?;
 
     let mut current: Option<Generation> = None;
+    let mut listed: Option<Listed> = None;
     let mut failed_fingerprint: Option<String> = None;
     let mut refused = RefusedVersions::new();
     let mut counter: u64 = 0;
@@ -185,27 +210,26 @@ pub async fn run(
             _ => false,
         };
 
-        let workers = match store.list_workers().await {
-            Ok(w) => w,
-            Err(e) => {
-                tracing::warn!(error = %format!("{e:#}"), "listing workers failed; keeping current generation");
-                continue;
-            }
+        // One conditional GET while nothing changes; a listing when the
+        // generation moves on, and every RELIST regardless.
+        let seen = listed.as_ref().filter(|l| l.at.elapsed() < RELIST).map(|l| &l.generation);
+        match store.generation_since(seen).await {
+            Ok(None) => {}
+            Ok(Some(generation)) => match Listed::read(&store, &cfg, generation).await {
+                Ok(l) => listed = Some(l),
+                Err(e) => tracing::warn!(error = %format!("{e:#}"), "keeping what was listed before"),
+            },
+            Err(e) => tracing::warn!(error = %format!("{e:#}"), "keeping what was listed before"),
+        }
+        let Some(Listed { workers, res, fingerprint: listed_fp, .. }) = &listed else {
+            continue;
         };
         stats
             .workers_deployed
             .store(workers.len() as u64, Ordering::Relaxed);
-        let res = match load_resources(&store, &workers, &cfg).await {
-            Ok(r) => r,
-            Err(e) => {
-                tracing::warn!(error = %format!("{e:#}"), "reading the cluster's resources failed; keeping current generation");
-                continue;
-            }
-        };
         // The workerd to run: a new one starts a generation, as a deploy does.
         let bin = cfg.workerd.as_ref().map(|s| s.want()).unwrap_or_else(|| WorkerdBinary { path: cfg.workerd_bin.clone(), version: String::new() });
-        let fp = fingerprint(&workers) + &res.1 + "\nworkerd=" + &bin.version;
-        let res = res.0;
+        let fp = format!("{listed_fp}\nworkerd={}", bin.version);
         let gcfg = RuntimeConfig { workerd_bin: bin.path.clone(), ..cfg.clone() };
         // A generation on another workerd than the live one's: its failures
         // are the new workerd's, not the workers'.
@@ -250,7 +274,7 @@ pub async fn run(
         };
         refused.retain(|(n, v), _| workers.iter().any(|w| w.name == *n && w.version == *v));
         for _ in 0..MAX_ATTEMPTS {
-            let (serve, left_out) = select(&workers, &refused, current.as_ref().map(|g| g.workers.as_slice()));
+            let (serve, left_out) = select(workers, &refused, current.as_ref().map(|g| g.workers.as_slice()));
             if serve.is_empty() {
                 tracing::error!("every deployed worker is refused; serving none");
                 routes.store(Arc::new(RouteTable::default()));
@@ -266,7 +290,7 @@ pub async fn run(
             counter += 1;
             let dir = gen_root.join(counter.to_string());
             let keep = current.as_ref().map(|g| g.assets.clone()).unwrap_or_default();
-            match start_generation(&gcfg, &store, &serve, &dir, port, &keep, &res).await {
+            match start_generation(&gcfg, &store, &serve, &dir, port, &keep, res).await {
                 Ok((child, table)) => {
                     tracing::info!(
                         generation = counter,

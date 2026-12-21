@@ -13,6 +13,11 @@ struct HostClaim {
 /// half-way) may be taken over after this long.
 const STALE_CLAIM_MS: u64 = 5 * 60 * 1000;
 
+/// Marks a deleted worker's name as used, once its files are gone.
+fn deleted_key(name: &str) -> String {
+    format!("deleted/{name}")
+}
+
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -52,7 +57,9 @@ impl Store {
     ) -> Result<WorkerManifest> {
         let (manifest, previous) = self.prepare(manifest).await?;
         let name = &manifest.name;
-        if mode == DeployMode::Create && !self.list(&format!("workers/{name}/")).await?.is_empty() {
+        if mode == DeployMode::Create
+            && (self.get(&deleted_key(name)).await?.is_some() || !self.list(&format!("workers/{name}/")).await?.is_empty())
+        {
             return Err(Conflict(format!(
                 "worker {name} exists or existed: a new worker needs a name never used before"
             ))
@@ -85,6 +92,7 @@ impl Store {
             self.release_hosts(name, &claimed).await;
             return Err(e);
         }
+        self.bump_generation().await;
         self.release_dropped(previous, &manifest).await;
         Ok(manifest)
     }
@@ -98,11 +106,9 @@ impl Store {
         let mut manifest = manifest.clone();
         manifest.secrets = previous.as_ref().and_then(|p| p.secrets.clone());
         validate_manifest(&manifest)?;
-        if !manifest.workflows.is_empty() {
-            self.check_workflow_names(&manifest).await?;
-        }
-        let browser = self.cluster_settings().await?.browser.map(|b| b.worker);
         let others = self.list_workers().await?;
+        check_workflow_names(&manifest, &others)?;
+        let browser = self.cluster_settings().await?.browser.map(|b| b.worker);
         check_reach(&manifest, &others, browser.as_deref().unwrap_or(crate::DEFAULT_BROWSER_WORKER))?;
         Ok((manifest, previous))
     }
@@ -222,28 +228,6 @@ impl Store {
         Ok(())
     }
 
-    /// A Workflow's instances live under its name alone, so another worker
-    /// defining the same name would share them.
-    async fn check_workflow_names(&self, manifest: &WorkerManifest) -> Result<()> {
-        for other in self.list_workers().await? {
-            if other.name == manifest.name {
-                continue;
-            }
-            if let Some(w) = other
-                .workflows
-                .iter()
-                .find(|w| manifest.workflows.iter().any(|m| m.name == w.name))
-            {
-                return Err(Conflict(format!(
-                    "workflow {} is defined by worker {}",
-                    w.name, other.name
-                ))
-                .into());
-            }
-        }
-        Ok(())
-    }
-
     /// Make an existing manifest live again (rollback/forward). Code is
     /// already stored. The worker's secrets are kept, as by a deploy.
     pub async fn activate(&self, manifest: &WorkerManifest) -> Result<WorkerManifest> {
@@ -256,13 +240,11 @@ impl Store {
             self.release_hosts(name, &claimed).await;
             return Err(e);
         }
+        self.bump_generation().await;
         self.release_dropped(previous, &manifest).await;
         Ok(manifest)
     }
 
-    /// Takes the worker off every node, frees its hostnames and deletes its
-    /// secrets. Its versions and Durable Objects stay, so the name is never
-    /// handed to a new worker by a create-only deploy.
     /// Deletes the stored versions of `name` but its live one and the
     /// `keep` newest: what celeiro does for the system workers it updates,
     /// whose versions are large and come often. Returns how many it deleted.
@@ -281,16 +263,38 @@ impl Store {
         Ok(gone.len())
     }
 
+    /// Takes the worker off every node, frees its hostnames, and deletes its
+    /// secrets and every version. Its Durable Objects stay, so its name stays
+    /// taken (`deleted/<name>`): a create-only deploy never hands them to a
+    /// new worker. Run again, it finishes a delete that stopped half-way.
     pub async fn delete_worker(&self, name: &str) -> Result<()> {
         validate_worker_name(name)?;
         let previous = self.get_worker(name).await?;
-        self.delete(&format!("workers/{name}/manifest.json")).await?;
+        let files = format!("workers/{name}/");
+        // Before any file goes: what is left of a delete keeps the name too.
+        if previous.is_some() || !self.list_dirs(&files).await?.is_empty() {
+            let tombstone = serde_json::to_vec(&serde_json::json!({ "deleted_ms": now_ms() }))?;
+            self.put(&deleted_key(name), tombstone.into()).await?;
+        }
+        self.delete(&format!("{files}manifest.json")).await?;
+        self.bump_generation().await;
         if let Some(prev) = previous {
             self.release_hosts(name, &prev.hosts).await;
         }
         for key in self.list(&format!("secrets/{name}/")).await? {
             self.delete(&key).await?;
         }
-        Ok(())
+        self.delete_all(&files).await
     }
+}
+
+/// A Workflow's instances live under its name alone, so another worker
+/// defining the same name would share them.
+fn check_workflow_names(manifest: &WorkerManifest, others: &[WorkerManifest]) -> Result<()> {
+    for other in others.iter().filter(|o| o.name != manifest.name) {
+        if let Some(w) = other.workflows.iter().find(|w| manifest.workflows.iter().any(|m| m.name == w.name)) {
+            return Err(Conflict(format!("workflow {} is defined by worker {}", w.name, other.name)).into());
+        }
+    }
+    Ok(())
 }

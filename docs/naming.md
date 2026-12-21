@@ -14,9 +14,10 @@ guarantees, and a fourth for its own workers:
   another worker has it. Deleting a worker, or deploying without a host,
   frees it. Hosts are lowercase names or IPs, without a port.
 - **`--new` only creates** (SYS: `"create": true`). It fails if the name is
-  live *or was ever used*: a deleted worker's name keeps its versions and its
-  Durable Objects, so reusing it would hand one user another's state. Of
-  concurrent creates of one name, exactly one wins.
+  live *or was ever used*: a delete takes the worker's versions but leaves
+  its Durable Objects, and keeps the name in `deleted/<name>`, so reusing it
+  would hand one user another's state. Of concurrent creates of one name,
+  exactly one wins.
 - **Labels** (`--label owner=42`; `--label owner=` removes one; SYS:
   `"labels": {"owner": "42", "tier": null}`) are kept across deploys and
   rollbacks, shown by `celeiro list` and the dashboard, and filter

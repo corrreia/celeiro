@@ -174,6 +174,7 @@ impl Store {
             modified_ms: now,
         };
         self.put(&hyperdrive_key(id), serde_json::to_vec_pretty(&c)?.into()).await?;
+        self.bump_generation().await;
         Ok(c)
     }
 
@@ -195,6 +196,7 @@ impl Store {
         }
         self.delete(&hyperdrive_password_key(id)).await?;
         self.delete(&hyperdrive_key(id)).await?;
+        self.bump_generation().await;
         Ok(true)
     }
 
@@ -237,6 +239,7 @@ impl Store {
             created_ms: now_ms(),
         };
         self.put(&mtls_key(id), serde_json::to_vec_pretty(&c)?.into()).await?;
+        self.bump_generation().await;
         Ok(c)
     }
 
@@ -261,6 +264,7 @@ impl Store {
         }
         self.delete(&mtls_private_key(id)).await?;
         self.delete(&mtls_key(id)).await?;
+        self.bump_generation().await;
         Ok(true)
     }
 }
