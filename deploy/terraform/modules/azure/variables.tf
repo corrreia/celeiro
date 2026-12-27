@@ -41,9 +41,9 @@ variable "node_count" {
 }
 
 variable "vm_size" {
-  description = "Arm sizes (D*ps_v5...) need arch = arm64."
+  description = "Arm sizes (D*ps_v5...) need arch = arm64. Azure does not resize a VM with a temp disk (Standard_B2s, the default up to v0.6.0) to a size without one (the default now): on a cluster made with the old default, set vm_size to it."
   type        = string
-  default     = "Standard_B2s"
+  default     = "Standard_B2als_v2"
 }
 
 variable "arch" {
