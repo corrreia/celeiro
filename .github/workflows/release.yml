@@ -78,8 +78,9 @@ jobs:
       - name: Package
         run: |
           tar xzf celeiro-linux-amd64.tar.gz ./celeirod
+          # Both, before either is built: the API is bundled with the dashboard's esbuild.
+          for w in api dash; do npm ci --prefix system/$w; done
           for w in api dash; do
-            npm ci --prefix system/$w
             WORKERD_ESBUILD=$PWD/system/dash/node_modules/.bin/esbuild ./celeirod deploy -c system/$w --out celeiro-$w.tar.gz
             sha256sum celeiro-$w.tar.gz > celeiro-$w.tar.gz.sha256
           done
