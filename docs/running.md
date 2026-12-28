@@ -150,9 +150,9 @@ install by hand (or new VMs): 0.5 has no updater.
 
 ### The node binary is `celeirod`
 
-It was `celeiro` until this release; `celeiro` is now only
-[the CLI that speaks the API](api.md). Taking this release needs nothing:
-for one release the tarball carries the binary under both names, the image
+It was `celeiro` until 0.6.0; `celeiro` is now only
+[the CLI that speaks the API](api.md). Taking a 0.6 release needs nothing:
+its tarball carries the binary under both names, the image
 has `celeiro` as a symlink to `celeirod`, and every release directory ends
 up with both (an updater from before the rename writes `celeiro` only, and
 `celeiro-install` fills `celeirod` in). So a unit file of either age starts a
