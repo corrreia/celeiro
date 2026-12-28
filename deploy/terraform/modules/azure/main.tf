@@ -214,8 +214,9 @@ resource "azurerm_storage_account" "this" {
   # Point-in-time restore (docs/backup.md), which needs the other three, and
   # soft delete to outlast it.
   blob_properties {
-    versioning_enabled  = true
-    change_feed_enabled = true
+    versioning_enabled            = true
+    change_feed_enabled           = true
+    change_feed_retention_in_days = var.bucket_history_days + 1
     delete_retention_policy {
       days = var.bucket_history_days + 1
     }
