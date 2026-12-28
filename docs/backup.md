@@ -29,9 +29,9 @@ mistake (a deleted Worker, a bad migration); it is not a second copy.
 
 | Store | How |
 |---|---|
-| AWS, by `deploy/terraform` | on; `bucket_history_days` (7) |
+| AWS, by `deploy/terraform` | on for a bucket the module makes; `bucket_history_days` (7). With `create_bucket = false`, turn it on yourself, below |
 | Azure, by `deploy/terraform` | on, as point-in-time restore; `bucket_history_days` (7) |
-| Google Cloud | [soft delete](https://docs.cloud.google.com/storage/docs/soft-delete), on by default for 7 days |
+| Google Cloud | [soft delete](https://docs.cloud.google.com/storage/docs/soft-delete), on by default for 7 days. It brings back single objects (`gcloud storage restore`); putting the whole bucket back at an instant with it is untested, so also keep [copies made with the nodes stopped](#without-versioning) |
 | S3, RustFS, MinIO, Ceph RGW | turn on versioning, below. RustFS's docs ask for [at least four disks](https://docs.rustfs.com/features/versioning), but 1.1.0 took it on one |
 | Garage, Cloudflare R2 | [neither](https://garagehq.deuxfleurs.fr/documentation/reference-manual/s3-compatibility/) [has it](https://developers.cloudflare.com/r2/api/s3/api/): [stop the nodes](#without-versioning) |
 
@@ -67,7 +67,8 @@ paths too.
 ```sh
 T=$(date -u -d '1 minute ago' +%Y-%m-%dT%H:%M:%SZ)
 rclone sync "live,version_at=\"$T\":celeiro" backup:celeiro-backup -M \
-  --exclude '/nodes/**' --exclude '/workerd/v1/nodes/**'
+  --exclude '/nodes/**' --exclude '/workerd/v1/nodes/**' \
+  && date -u +%Y-%m-%dT%H:%M:%SZ >> celeiro-backups.log
 ```
 
 `version_at` belongs inside the source's name: as a flag it applies to the
@@ -75,7 +76,8 @@ destination too, and rclone refuses to write. Every write acknowledged by `T`
 is in the copy. Run it from cron, on a machine that is not a node, and alert
 when it exits non-zero: such a copy is incomplete. The next run copies only
 what changed. Turn on versioning in the backup bucket as well, or each run
-replaces your only copy.
+replaces your only copy. The last line of `celeiro-backups.log` is then when
+the backup bucket last held a complete one.
 
 This works on S3 and stores that list versions as it does. rclone has no such
 option for Google Cloud and Azure: there, stop the nodes, or go back
@@ -116,11 +118,21 @@ For a lost bucket, or to try a backup. Nothing is overwritten.
    rclone check backup:celeiro-backup live:celeiro-restored
    ```
 
+   If the last backup did not finish, `backup:celeiro-backup` mixes two. With
+   versioning there, read the last complete one, from the log, by writing the
+   source as `"backup,version_at=\"<time>\":celeiro-backup"` in both commands.
+
 2. On each node, in `/etc/celeiro/env`, set `CELEIRO_BUCKET` to the new
    bucket. Keep `CELEIRO_KMS` and `CELEIRO_KMS_KEY` as they were. The node's
    celeiro must be the version that wrote the backup or a later one.
 3. Start one node, `sudo systemctl start celeiro`, and [check](#check-it).
    Then start the others.
+
+With `deploy/terraform` on a cloud there is no node left to edit, and changing
+`bucket_name` would replace the bucket. Restore into the bucket the module
+makes: with `node_count = 0`, apply (which makes a lost bucket again, empty),
+copy the backup into it, then set `node_count = 1`, check, and go back to the
+full count. The module keeps the same key.
 
 ### Roll back in place
 
@@ -159,6 +171,8 @@ What to expect:
 
 - Alarms, crons, queues and Workflows go on from the instant of the copy. What
   was due since runs at once, and what had run since may run again.
+- API tokens, users and roles are back as they were too: delete again any token
+  or user removed since the copy, before you let traffic in.
 - `etag` changes for R2 objects larger than 5 MB or so, because the copy is
   uploaded in different parts. The bytes and metadata do not.
 - rclone does not copy an empty object whose key ends in `/` (a "folder").
@@ -182,14 +196,22 @@ and the deletion can be undone until then.
 
 If it is gone, start over with a new one:
 
-1. Set the new `CELEIRO_KMS` (and `CELEIRO_KMS_KEY`) on every node and restart
-   them.
-2. Delete `secrets/key.json`, the data key nobody can open any more:
-   `rclone deletefile live:celeiro/secrets/key.json`. **This is final** if the
-   old key turns up later, so copy the file somewhere first.
-3. Put each secret again: `celeirod secret put --name <worker> <KEY>`. The first
-   one makes a new data key. Create the Hyperdrive configs and upload the mTLS
-   certificates again.
+1. Copy the whole bucket, with the nodes stopped or [at an
+   instant](#with-versioning-while-the-cluster-runs). If the old key turns up
+   later, that copy is what it opens: the steps below overwrite the sealed
+   values.
+2. Write down the names of each Worker's secrets, `celeirod secret list --name
+   <worker>`: the first one you put again replaces the list.
+3. Set the new `CELEIRO_KMS` (and `CELEIRO_KMS_KEY`) on every node and restart
+   them. Set it in the shell where you run `celeirod` as well.
+4. Delete the data key nobody can open any more:
+   `rclone deletefile live:celeiro/secrets/key.json`.
+5. Put each secret again, its value on stdin: `celeirod secret put --name
+   <worker> <KEY>`. The first one makes a new data key.
+6. Create the Hyperdrive configs and upload the mTLS certificates again, and
+   give the OTLP exporter its headers: `celeirod settings otlp <endpoint>
+   --header name=value`, with the options you had, then see that your collector
+   gets data.
 
 The API's session key is one of these secrets, which celeiro made itself. Give
 it another, and everyone signs in again:
