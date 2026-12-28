@@ -125,6 +125,7 @@ deploy` does the same as `celeirod deploy` for a Worker's owner.
 | [Architecture](docs/architecture.md) | components, generations, bucket layout, crates |
 | [How the cluster works](docs/cluster.md) | nodes, storage, local disk, deploys, leases |
 | [Running nodes](docs/running.md) | systemd, ops port, ports, variables |
+| [Backups](docs/backup.md) | backing up the bucket and restoring it |
 | [Bindings, vars and secrets](docs/bindings.md) | `wrangler.jsonc` fields and per-binding differences |
 | [SYS](docs/sys.md) | API for system Workers |
 | [The API and its CLI](docs/api.md) | logins, Cloudflare's API paths, deploying from anywhere |

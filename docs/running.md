@@ -211,7 +211,8 @@ key. Nodes and whoever runs `celeirod secret put` set the same `CELEIRO_KMS`:
 | `gcp-kms://projects/<p>/locations/<l>/keyRings/<r>/cryptoKeys/<k>` | a Cloud KMS key | `roles/cloudkms.cryptoKeyEncrypterDecrypter`, through the bucket's token sources |
 | `azure-keyvault-key://<vault>/<key>` | an RSA key in Key Vault (RSA-OAEP-256) | wrap and unwrap on the key (Key Vault Crypto User), with `AZURE_CLIENT_ID`/`AZURE_TENANT_ID` and `AZURE_CLIENT_SECRET` or Workload Identity, else the VM's managed identity |
 
-Losing the master key loses every secret. Changing `CELEIRO_KMS` once the data
+Losing the master key loses every secret: keep a copy of a `local` one
+apart from the bucket ([backups](backup.md#losing-the-master-key)). Changing `CELEIRO_KMS` once the data
 key exists is not supported yet: the data key stays sealed by the KMS that
 made it.
 
