@@ -1,0 +1,26 @@
+# Every pull request runs the CI, so there are few: once a month, one per
+# ecosystem, and no rebase each time master moves. Security fixes don't wait
+# for the month, and come grouped too.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: monthly }
+    rebase-strategy: disabled
+    groups:
+      actions: { patterns: ["*"] }
+      actions-security: { applies-to: security-updates, patterns: ["*"] }
+  - package-ecosystem: cargo
+    directory: /
+    schedule: { interval: monthly }
+    rebase-strategy: disabled
+    groups:
+      cargo: { patterns: ["*"] }
+      cargo-security: { applies-to: security-updates, patterns: ["*"] }
+  - package-ecosystem: npm
+    directories: [/system/api, /system/dash, /cli]
+    schedule: { interval: monthly }
+    rebase-strategy: disabled
+    groups:
+      npm: { patterns: ["*"] }
+      npm-security: { applies-to: security-updates, patterns: ["*"] }
