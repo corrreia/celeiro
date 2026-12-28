@@ -73,4 +73,5 @@ commits.
 | [docs/metrics.md](docs/metrics.md) | every metric series, and the OTLP collector |
 | [docs/naming.md](docs/naming.md) | the shared namespace: Worker names, hosts, labels |
 | [docs/running.md](docs/running.md) | running nodes |
+| [docs/backup.md](docs/backup.md) | backing up the bucket, restoring it, losing the master key |
 | [docs/results.md](docs/results.md) | scale, load and failover results, and what broke |

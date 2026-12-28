@@ -210,6 +210,40 @@ resource "azurerm_storage_account" "this" {
   min_tls_version                 = "TLS1_2"
   allow_nested_items_to_be_public = false
   tags                            = var.tags
+
+  # Point-in-time restore (docs/backup.md), which needs the other three, and
+  # soft delete to outlast it.
+  blob_properties {
+    versioning_enabled  = true
+    change_feed_enabled = true
+    delete_retention_policy {
+      days = var.bucket_history_days + 1
+    }
+    restore_policy {
+      days = var.bucket_history_days
+    }
+    container_delete_retention_policy {
+      days = var.bucket_history_days + 1
+    }
+  }
+}
+
+# Azure keeps old versions forever otherwise. A version deleted here is
+# soft-deleted first, so it stays restorable for the days above.
+resource "azurerm_storage_management_policy" "this" {
+  storage_account_id = azurerm_storage_account.this.id
+  rule {
+    name    = "history"
+    enabled = true
+    filters {
+      blob_types = ["blockBlob"]
+    }
+    actions {
+      version {
+        delete_after_days_since_creation = var.bucket_history_days + 1
+      }
+    }
+  }
 }
 
 resource "azurerm_storage_container" "this" {

@@ -127,7 +127,8 @@ environment to user code.
 | Rate limits | counted per location | counted per node, in memory |
 | Node health and stats | internal | `nodes/<node>.json` heartbeats |
 
-One bucket is simple to run and back up. A crashed node's Durable Objects are
+One bucket is simple to run, and [backups](backup.md) are copies of it, as
+of one instant. A crashed node's Durable Objects are
 unreachable for up to 20 s, until its lease expires. Each KV namespace, D1
 database and queue shard has one object's throughput. The store bounds
 storage speed.

@@ -159,6 +159,16 @@ variable "create_bucket" {
   default     = true
 }
 
+variable "bucket_history_days" {
+  description = "Days the bucket keeps what was deleted or overwritten, to go back to (docs/backup.md). Only for a bucket made here."
+  type        = number
+  default     = 7
+  validation {
+    condition     = var.bucket_history_days >= 1
+    error_message = "at least 1 day"
+  }
+}
+
 variable "kms_key_arn" {
   description = "An existing KMS key to seal Workers' secrets. Default: a new one."
   type        = string
