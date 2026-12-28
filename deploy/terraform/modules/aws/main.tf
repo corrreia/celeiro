@@ -141,6 +141,48 @@ resource "aws_s3_bucket_public_access_block" "this" {
   restrict_public_buckets = true
 }
 
+# What was deleted or overwritten stays readable for bucket_history_days, so
+# the bucket can go back to how it was (docs/backup.md).
+resource "aws_s3_bucket_versioning" "this" {
+  count  = var.create_bucket ? 1 : 0
+  bucket = aws_s3_bucket.this[0].id
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
+resource "aws_s3_bucket_lifecycle_configuration" "this" {
+  count      = var.create_bucket ? 1 : 0
+  bucket     = aws_s3_bucket.this[0].id
+  depends_on = [aws_s3_bucket_versioning.this]
+
+  rule {
+    id     = "history"
+    status = "Enabled"
+    filter {}
+    noncurrent_version_expiration {
+      noncurrent_days = var.bucket_history_days
+    }
+    expiration {
+      expired_object_delete_marker = true
+    }
+  }
+  # Leases and heartbeats, rewritten every few seconds; no restore reads them.
+  dynamic "rule" {
+    for_each = { leases = "workerd/v1/nodes/", heartbeats = "nodes/" }
+    content {
+      id     = rule.key
+      status = "Enabled"
+      filter {
+        prefix = rule.value
+      }
+      noncurrent_version_expiration {
+        noncurrent_days = 1
+      }
+    }
+  }
+}
+
 resource "aws_kms_key" "this" {
   count               = var.kms_key_arn == null ? 1 : 0
   description         = "${var.name}: seals workers' secrets"
@@ -283,7 +325,7 @@ resource "aws_autoscaling_group" "node" {
   instance_refresh {
     strategy = "Rolling"
     preferences {
-      min_healthy_percentage = floor(100 * (var.node_count - 1) / var.node_count)
+      min_healthy_percentage = floor(100 * max(var.node_count - 1, 0) / max(var.node_count, 1))
       instance_warmup        = 90
     }
   }

@@ -154,6 +154,16 @@ variable "storage_replication_type" {
   default = "LRS"
 }
 
+variable "bucket_history_days" {
+  description = "Days the bucket keeps what was deleted or overwritten, to go back to (docs/backup.md)."
+  type        = number
+  default     = 7
+  validation {
+    condition     = var.bucket_history_days >= 1 && var.bucket_history_days <= 364
+    error_message = "1 to 364 days"
+  }
+}
+
 variable "key_vault_id" {
   description = "An existing Key Vault, RBAC mode, for the master key and the storage key. Default: a new one."
   type        = string

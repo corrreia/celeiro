@@ -39,6 +39,10 @@ run "public_by_default" {
     error_message = "a vault of its own"
   }
   assert {
+    condition     = one(azurerm_storage_account.this.blob_properties).versioning_enabled && one(one(azurerm_storage_account.this.blob_properties).restore_policy).days == 7 && one(one(azurerm_storage_account.this.blob_properties).delete_retention_policy).days == 8
+    error_message = "the storage account can go back a week"
+  }
+  assert {
     condition     = azurerm_linux_virtual_machine_scale_set.node.zone_balance && azurerm_linux_virtual_machine_scale_set.node.location == "westeurope"
     error_message = "three zones, the resource group's location"
   }

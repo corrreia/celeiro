@@ -32,6 +32,10 @@ run "public_by_default" {
     error_message = "a bucket and a key of its own"
   }
   assert {
+    condition     = aws_s3_bucket_versioning.this[0].versioning_configuration[0].status == "Enabled" && [for r in aws_s3_bucket_lifecycle_configuration.this[0].rule : one(r.noncurrent_version_expiration).noncurrent_days if r.id == "history"] == [7]
+    error_message = "the bucket keeps a week of history"
+  }
+  assert {
     condition     = length(aws_vpc_security_group_ingress_rule.from_lb) == 2
     error_message = "the balancer reaches :8080 and :8081"
   }
@@ -65,7 +69,7 @@ run "own_balancer_bucket_and_key" {
     error_message = "your balancer's group reaches the router"
   }
   assert {
-    condition     = length(aws_s3_bucket.this) == 0 && length(aws_kms_key.this) == 0
+    condition     = length(aws_s3_bucket.this) == 0 && length(aws_s3_bucket_versioning.this) == 0 && length(aws_s3_bucket_lifecycle_configuration.this) == 0 && length(aws_kms_key.this) == 0
     error_message = "the existing bucket and key, untouched"
   }
   assert {
@@ -107,5 +111,17 @@ run "installs_the_dashboard" {
   assert {
     condition     = module.bootstrap.env.CELEIRO_DASH_HOST == "dash.example.com" && !contains(keys(module.bootstrap.env), "CELEIRO_API_HOST")
     error_message = "the nodes are told the dashboard's hostname, and install it themselves"
+  }
+}
+
+# How a cluster is stopped to restore its bucket (docs/backup.md).
+run "no_nodes" {
+  command = plan
+  variables {
+    node_count = 0
+  }
+  assert {
+    condition     = aws_autoscaling_group.node.max_size == 0
+    error_message = "a group without nodes"
   }
 }

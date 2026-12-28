@@ -66,6 +66,7 @@ The modules take the same settings under the same names:
 | Load balancer (clouds) | `load_balancer`: `public` (default), `internal` (AWS, Azure) or `none`, then yours: `target_group_arns` (AWS), `instance_group` output (Google), `*_backend_pool_ids` (Azure) |
 | Who reaches the nodes (clouds) | `router_cidrs` (:8080), `ops_cidrs` (:8081), `ssh_cidrs` |
 | Bucket and key (clouds) | made, or yours: `create_bucket = false`, `kms_key_arn` (AWS), `kms_key_id` (Google), `key_vault_id` (Azure) |
+| Going back (AWS, Azure) | `bucket_history_days` (7): how long the bucket keeps what was deleted or overwritten ([backups](../../docs/backup.md)) |
 | Dashboard and API | `dashboard_host` (and `api_host`): the cluster installs both, and the `setup_url` output makes the first admin |
 | Labels | `tags` (`labels` on Google) on everything |
 | Outputs | `bucket` and `kms` for `celeirod deploy` and `celeirod secret put`, the address, and ids to build on: the nodes' identity (role, service account, managed identity), their security group or network tag, the group of VMs, the load balancer |
@@ -140,7 +141,9 @@ terraform apply -var bucket_name=my-celeiro
 Then deploy with the outputs: `CELEIRO_BUCKET`, and `CELEIRO_KMS` for
 `celeirod secret put`, from a machine with credentials for the bucket. State
 holds secrets (the Proxmox KMS key, the Azure account key): keep it in a
-private, encrypted backend.
+private, encrypted backend, and back it up: on Proxmox it may be the only
+copy of the key that opens the Workers' secrets
+([backups](../../docs/backup.md)).
 
 Proxmox needs `PROXMOX_VE_API_TOKEN` and SSH to the node as root (through
 your agent) to upload the user data as a snippet.
