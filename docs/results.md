@@ -116,6 +116,7 @@ counters, 8 in D1) and the check are those of [Failover](#failover).
 | workerd 1.20261209.1 → 1.20261223.1, by the cluster itself, a node every ~2 min | 21,000 | 0 | 48 calls |
 | celeiro 0.6.0 → a test build numbered 0.6.1, from a mirror, two of the three nodes | 19,800 | 0 | 44 calls to objects moving or a node stopping, and 295 refused by the node restarting, for ~8 s each |
 | Power cut to a node, three times | 8,000 | 0 | [below](#power-cuts) |
+| The store down for 10 s and for 60 s | 8,100 | 0 | [below](#the-store-goes-down) |
 
 The third node took 0.6.1 after the load had ended, while the bucket was being
 filled: 32 of 3,000 new objects and 2 of 40 uploads failed then, and none of
@@ -136,6 +137,25 @@ an error 14 s after the cut, so a client can retry. `deploy/terraform` and
 
 A call that fails this way may have been written: 10 were, over the three
 cuts. Make what you retry safe to repeat.
+
+### The store goes down
+
+RustFS killed with `kill -9` and started again later, under 60 requests a
+second to all three nodes:
+
+| Store away for | Requests | Writes lost | What failed |
+|---|---|---|---|
+| 10 s | 2,700 | 0 | every call to a Durable Object or D1 while it was away, and for 7 s after |
+| 60 s | 5,400 | 0 | the same, and for 4 s after |
+
+Calls fail at once, within a second. After ~9 s without the store each node's
+lease lapses, its workerd leaves the cluster and exits, and **every Worker
+answers 502 on every node, those that use no storage too**, until the store
+returns. `/readyz` answers 503 meanwhile. The nodes come back by themselves.
+Of the calls that failed, 14 had been written.
+
+So the cluster is only as available as its bucket: one RustFS on one
+machine is a single point of failure, however many nodes there are.
 
 ### Backup and restore
 
