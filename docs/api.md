@@ -156,8 +156,20 @@ A deploy through the API keeps the Worker's SYS grant and cannot give one:
 `celeiro` speaks this API; `celeirod` is the node, and the only binary
 that reads and writes the bucket itself.
 
+Each release on GitHub carries it as `celeiro-cli.tgz`, an npm package. With
+Node 22.18 or later:
+
 ```sh
-cd cli && npm ci && npm run build      # bin/celeiro.js runs it
+npm install -g --allow-remote=root https://github.com/corrreia/celeiro/releases/latest/download/celeiro-cli.tgz
+```
+
+The same command updates it. For one version, put `download/v<version>` in
+place of `latest/download`. npm 12 installs from a URL only with
+`--allow-remote`; its warning about esbuild's install script can be ignored.
+From a checkout: `cd cli && npm ci && npm run build`, and `bin/celeiro.js`
+runs it.
+
+```sh
 celeiro login dash.celeiro.example.com # shows a code; approve it in a browser
 celeiro deploy                         # the project in this directory
 celeiro workers list
