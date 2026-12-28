@@ -105,7 +105,7 @@ supported yet: `wrangler.toml`; probably never: `secrets_store_secrets`. See
 Two binaries: `celeirod`, the node, which also reads and writes the bucket
 itself and is what a cluster runs; and `celeiro`, the CLI in [`cli/`](cli),
 which deploys through the API from anywhere and needs no bucket credentials
-([the API and its CLI](docs/api.md)). The table is `celeirod`; `celeiro
+([installing and using it](docs/api.md#the-cli)). The table is `celeirod`; `celeiro
 deploy` does the same as `celeirod deploy` for a Worker's owner.
 
 | | |
