@@ -1,6 +1,7 @@
 # Every day: celeiro against workerd's latest release, as the nodes will run
 # it (crates/celeiro-runtime/src/updates.rs). The nodes refuse a workerd that
-# lacks a coupling; this finds out first, and opens an issue.
+# lacks a coupling; this finds out first, and opens an issue. Some workerd
+# releases have no Linux binary: there is nothing to test, or for nodes to take.
 name: workerd
 on:
   schedule:
@@ -15,24 +16,48 @@ jobs:
   latest:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Latest workerd
         id: v
         run: |
-          echo "version=$(curl -fsSI https://github.com/cloudflare/workerd/releases/latest | sed -n 's|^location: .*/tag/v\([^[:space:]]*\).*|\1|ip')" >> "$GITHUB_OUTPUT"
-      - run: WORKERD_VERSION=${{ steps.v.outputs.version }} ./scripts/fetch-workerd.sh
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+          releases=https://github.com/cloudflare/workerd/releases
+          version=$(curl -fsSI "$releases/latest" | sed -n 's|^location: .*/tag/v\([^[:space:]]*\).*|\1|ip')
+          [ -n "$version" ] || { echo "::error::no latest workerd release found"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          status=$(curl -sSIL --retry 3 -o /dev/null -w '%{http_code}' "$releases/download/v$version/workerd-linux-64.gz")
+          case "$status" in
+            200) echo "linux=true" >> "$GITHUB_OUTPUT" ;;
+            404) echo "::notice::workerd $version has no Linux binary; nothing to test" ;;
+            *) echo "::error::workerd $version: HTTP $status"; exit 1 ;;
+          esac
+      - name: Fetch workerd
+        if: steps.v.outputs.linux
+        env:
+          WORKERD_VERSION: ${{ steps.v.outputs.version }}
+        run: ./scripts/fetch-workerd.sh
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        if: steps.v.outputs.linux
+        with: { toolchain: stable }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: steps.v.outputs.linux
       - name: Couplings
+        id: couplings
+        if: steps.v.outputs.linux
         run: ./scripts/check-workerd.sh
       - name: Tests
+        id: tests
+        if: steps.v.outputs.linux
         run: cargo test
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: steps.v.outputs.linux
         with: { node-version: 24 }
       - name: Analytics Engine SQL
+        id: sql
+        if: steps.v.outputs.linux
         run: node --test 'crates/celeiro-runtime/src/config/*.test.mjs'
       - name: Open or update an issue
-        if: failure()
+        # Only when celeiro fails against it, not when a download does.
+        if: failure() && (steps.couplings.outcome == 'failure' || steps.tests.outcome == 'failure' || steps.sql.outcome == 'failure')
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.v.outputs.version }}
