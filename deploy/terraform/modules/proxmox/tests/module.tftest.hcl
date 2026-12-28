@@ -37,6 +37,10 @@ run "defaults" {
     condition     = strcontains(module.cloud_init[1].user_data, "\"hostname\": \"celeiro-2\"")
     error_message = "each VM named after itself"
   }
+  assert {
+    condition     = strcontains(module.cloud_init[0].user_data, "net.ipv4.tcp_retries2 = 5")
+    error_message = "calls to a node that lost power fail in seconds"
+  }
 }
 
 run "own_image_ula_and_extras" {

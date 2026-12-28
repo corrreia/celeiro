@@ -15,8 +15,8 @@ deploy/install-node.sh debian@node1 my.env   # repeat per node; all identical
 `my.env` holds `CELEIRO_BUCKET` and the bucket's credentials (`.env.example`
 lists every variable). The release goes to `/opt/celeiro/<version>`; the
 unit (`deploy/celeiro.service`) runs it as user `celeiro`, listens on `:8080`
-and `:8081`, and is restarted by systemd (workerd dies with it). From then
-on the node [updates itself](#updates).
+and `:8081`, and is restarted by systemd (workerd dies with it). `deploy/sysctl.conf`
+makes calls to a node that lost power fail in seconds. From then on the node [updates itself](#updates).
 
 Each node also has an ops port, `:8081`, for load balancers and uptime monitors:
 
