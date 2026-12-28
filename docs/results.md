@@ -1,8 +1,9 @@
 # What it has held
 
-Scale, load and failover tests of celeiro on one desktop, and what broke.
-Every node, the bucket and the load generator share one CPU and one disk, so
-these numbers are a floor, not a benchmark.
+Scale, load and failover tests of celeiro, and what broke. Most ran on one
+desktop, where every node, the bucket and the load generator share one CPU and
+one disk; [the last ones](#on-virtual-machines) on virtual machines. The
+numbers are a floor, not a benchmark.
 
 | | |
 |---|---|
@@ -95,11 +96,81 @@ What a client sees:
   (workerd drops the connection), 500 for D1. Other calls go on. Retry them,
   as [cluster.md](cluster.md#deploys-swap-workerd-and-objects-move) says.
 - **When a node dies**, its objects are unavailable until its 20 s lease ends,
-  then peers take them over; meanwhile calls hang 5–10 s and fail. Objects on
-  other nodes are not affected.
+  then peers take them over; meanwhile calls hang 5–10 s and fail (up to 14 s [when it loses
+  power](#power-cuts)). Objects on other nodes are not affected.
 - **The stopping node itself** refuses connections for about a second after
   its drain. A load balancer following `/readyz` has stopped sending to it
   by then.
+
+## On virtual machines
+
+2026-12-28, celeiro 0.6.0, on a Proxmox server busy with other work: three
+nodes set up by `deploy/terraform`'s cloud-init (2 CPUs, 2.5 GB each), a
+fourth VM with RustFS 1.1.0 on one disk, the cluster on an IPv6 ULA, and the
+load coming from another machine. The Worker, the keys (24 Durable Object
+counters, 8 in D1) and the check are those of [Failover](#failover).
+
+| Test | Requests | Writes lost | What failed |
+|---|---|---|---|
+| No disruption | 4,500 | 0 | nothing; p50 63 ms, p95 668 ms |
+| workerd 1.20261209.1 → 1.20261223.1, by the cluster itself, a node every ~2 min | 21,000 | 0 | 48 calls |
+| celeiro 0.6.0 → a test build numbered 0.6.1, from a mirror, two of the three nodes | 19,800 | 0 | 44 calls to objects moving or a node stopping, and 295 refused by the node restarting, for ~8 s each |
+| Power cut to a node, three times | 8,000 | 0 | [below](#power-cuts) |
+| The store down for 10 s and for 60 s | 8,100 | 0 | [below](#the-store-goes-down) |
+
+The third node took 0.6.1 after the load had ended, while the bucket was being
+filled: 32 of 3,000 new objects and 2 of 40 uploads failed then, and none of
+the 32 had been written. Waits between nodes were cut to 2 minutes for the
+test (`CELEIRO_UPDATE_SOAK`; 15 by default).
+
+### Power cuts
+
+The VM's process is killed, so nothing closes its connections, unlike the
+`kill -9` of celeiro above. Its objects came back on other nodes within 13
+to 18 s, and no acknowledged write was lost. But calls that a live node had
+already sent to the dead one got no answer: with Linux's defaults all 575 were
+still hanging when the client gave up at 60 s. With the TCP timeouts in
+[`deploy/sysctl.conf`](../deploy/sysctl.conf), the same test ended all 378 with
+an error 14 s after the cut, so a client can retry. `deploy/terraform` and
+`deploy/install-node.sh` now set them; a node set up before needs the file in
+`/etc/sysctl.d/`.
+
+A call that fails this way may have been written: 10 were, over the three
+cuts. Make what you retry safe to repeat.
+
+### The store goes down
+
+RustFS killed with `kill -9` and started again later, under 60 requests a
+second to all three nodes:
+
+| Store away for | Requests | Writes lost | What failed |
+|---|---|---|---|
+| 10 s | 2,700 | 0 | every call to a Durable Object or D1 while it was away, and for 7 s after |
+| 60 s | 5,400 | 0 | the same, and for 4 s after |
+
+Calls fail at once, within a second. After ~9 s without the store each node's
+lease lapses, its workerd leaves the cluster and exits, and **every Worker
+answers 502 on every node, those that use no storage too**, until the store
+returns. `/readyz` answers 503 meanwhile. The nodes come back by themselves.
+Of the calls that failed, 14 had been written.
+
+So the cluster is only as available as its bucket: one RustFS on one
+machine is a single point of failure, however many nodes there are.
+
+### Backup and restore
+
+A bucket with versioning (RustFS takes it on a single disk), copied as it was
+at one instant with rclone 1.72.1 (`version_at`), while 60 requests a second and
+a deploy went on, to another store on the same VM; then every node stopped
+and the copy restored into a new bucket.
+
+| | |
+|---|---|
+| Bucket | 6,419 objects, 1.9 GiB: 3,000 more Durable Objects, 40 files of 50 MB |
+| Copy | 294 s; meanwhile p50 went from ~80 ms to 1.2 s, with both stores on one disk |
+| Restore | 210 s, and 104 s to compare; the first node ready 9 s after its start |
+| Counters under load | 32 of 32 held every write acknowledged by that instant, and none from after it |
+| The 3,000 objects, the files with their metadata, KV, the secret, the dashboard | all intact |
 
 ## Where it broke
 

@@ -8,7 +8,7 @@
 set -euo pipefail
 host=$1 envfile=$2 bindir=${3:-dist}
 here=$(cd "$(dirname "$0")" && pwd)
-scp -q "$bindir/celeirod" "$bindir/workerd" "$here/celeiro.service" "$host:/tmp/"
+scp -q "$bindir/celeirod" "$bindir/workerd" "$here/celeiro.service" "$here/sysctl.conf" "$host:/tmp/"
 scp -q "$envfile" "$host:/tmp/celeiro.env"
 ssh "$host" 'sudo bash -euo pipefail' <<'REMOTE'
 id celeiro >/dev/null 2>&1 || useradd --system --home /var/lib/celeiro --shell /usr/sbin/nologin celeiro
@@ -24,7 +24,9 @@ chown -h celeiro:celeiro /opt/celeiro/current
 install -d -m 0750 -o root -g celeiro /etc/celeiro
 install -m 0640 -o root -g celeiro /tmp/celeiro.env /etc/celeiro/env
 install -m 0644 /tmp/celeiro.service /etc/systemd/system/celeiro.service
-rm -f /tmp/celeirod /tmp/workerd /tmp/celeiro.env /tmp/celeiro.service
+install -m 0644 /tmp/sysctl.conf /etc/sysctl.d/60-celeiro.conf
+rm -f /tmp/celeirod /tmp/workerd /tmp/celeiro.env /tmp/celeiro.service /tmp/sysctl.conf
+sysctl -q -p /etc/sysctl.d/60-celeiro.conf
 systemctl daemon-reload
 systemctl enable celeiro >/dev/null 2>&1
 systemctl restart celeiro

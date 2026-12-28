@@ -120,6 +120,7 @@ locals {
     [
       { path = "/usr/local/sbin/celeiro-install", permissions = "0755", content = local.install },
       { path = "/etc/systemd/system/celeiro.service", permissions = "0644", content = file("${path.module}/../../../celeiro.service") },
+      { path = "/etc/sysctl.d/60-celeiro.conf", permissions = "0644", content = file("${path.module}/../../../sysctl.conf") },
       {
         path        = "/etc/celeiro/env"
         permissions = "0600"
@@ -130,7 +131,7 @@ locals {
     var.files,
   )
   packages = concat(["curl", "ca-certificates"], var.packages)
-  start    = ["systemctl daemon-reload", "systemctl enable --now celeiro"]
+  start    = ["sysctl -q -p /etc/sysctl.d/60-celeiro.conf", "systemctl daemon-reload", "systemctl enable --now celeiro"]
 
   config = merge(var.hostname == null ? {} : { hostname = var.hostname, preserve_hostname = false }, {
     ssh_authorized_keys = var.ssh_authorized_keys
