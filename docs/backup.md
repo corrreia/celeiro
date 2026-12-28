@@ -129,10 +129,12 @@ For a lost bucket, or to try a backup. Nothing is overwritten.
    Then start the others.
 
 With `deploy/terraform` on a cloud there is no node left to edit, and changing
-`bucket_name` would replace the bucket. Restore into the bucket the module
-makes: with `node_count = 0`, apply (which makes a lost bucket again, empty),
-copy the backup into it, then set `node_count = 1`, check, and go back to the
-full count. The module keeps the same key.
+`bucket_name` would replace the bucket. If the bucket is **lost**: set
+`node_count = 0` and apply, which makes it again, empty; copy the backup into
+it; then set `node_count = 1`, check, and go back to the full count. The module
+keeps the same key. Do not do this to a bucket that still has data, as the copy
+overwrites it: [roll it back](#roll-back-in-place) instead. To try a backup, use
+a bucket and a machine outside this Terraform, [below](#try-it-before-you-need-it).
 
 ### Roll back in place
 
