@@ -32,7 +32,7 @@ mistake (a deleted Worker, a bad migration); it is not a second copy.
 | AWS, by `deploy/terraform` | on; `bucket_history_days` (7) |
 | Azure, by `deploy/terraform` | on, as point-in-time restore; `bucket_history_days` (7) |
 | Google Cloud | [soft delete](https://docs.cloud.google.com/storage/docs/soft-delete), on by default for 7 days |
-| S3, RustFS, MinIO, Ceph RGW | turn on versioning, below. RustFS asks for [at least four disks](https://docs.rustfs.com/features/versioning) |
+| S3, RustFS, MinIO, Ceph RGW | turn on versioning, below. RustFS's docs ask for [at least four disks](https://docs.rustfs.com/features/versioning), but 1.1.0 took it on one |
 | Garage, Cloudflare R2 | [neither](https://garagehq.deuxfleurs.fr/documentation/reference-manual/s3-compatibility/) [has it](https://developers.cloudflare.com/r2/api/s3/api/): [stop the nodes](#without-versioning) |
 
 ```sh
@@ -210,5 +210,11 @@ it another, and everyone signs in again:
 | An alarm due after the copy | fired on the restored node |
 | Another master key | secrets `null`, the rest intact; a new data key after the steps above |
 
+The same day on Proxmox: three nodes in VMs and a bucket on RustFS 1.1.0 with
+one disk, 1.9 GiB in 6,419 objects. A copy at an instant, with 60 requests a
+second and a deploy during it, took 294 s, and restoring it into a new bucket
+210 s, with 0 differences. 32 of 32 counters agreed with the instant of the
+copy; 3,000 Durable Objects and 40 files of 50 MB were intact.
+
 Not tested: a real cloud's bucket or KMS, Google Cloud's soft delete, Azure's
-point-in-time restore, and a bucket of real size.
+point-in-time restore, and buckets much larger than that.
